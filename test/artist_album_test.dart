@@ -112,6 +112,43 @@ void main() {
     });
   });
 
+  group('MusicApi.artistAlbums 分页（issue #188）', () {
+    test('按 page/pagesize 请求并解析列表', () async {
+      final api = MusicApi(
+        ApiClient(
+          client: MockClient((request) async {
+            expect(request.url.path, endsWith('/artist/albums'));
+            expect(request.url.queryParameters['id'], '3520');
+            expect(request.url.queryParameters['page'], '3');
+            expect(request.url.queryParameters['pagesize'], '30');
+            return jsonResponse({
+              'data': [
+                {
+                  'album_id': 1,
+                  'album_name': '专辑A',
+                  'publish_date': '2020-01-01',
+                },
+                {'album_name': '缺少 id 的脏数据'},
+                {
+                  'album_id': 2,
+                  'album_name': '专辑B',
+                  'sizable_cover':
+                      'https://imge.kugou.com/stdmusic/{size}/b.jpg',
+                },
+              ],
+            });
+          }),
+        ),
+      );
+
+      final albums = await api.artistAlbums('3520', page: 3, pageSize: 30);
+
+      expect(albums.length, 2, reason: '缺少 id 的条目应被过滤');
+      expect(albums.first.name, '专辑A');
+      expect(albums.last.coverUrl, contains('/480/'));
+    });
+  });
+
   group('MusicApi.albumDetail', () {
     test('解析已解包的数组响应', () async {
       final api = MusicApi(

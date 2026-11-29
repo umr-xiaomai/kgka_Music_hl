@@ -17,6 +17,7 @@ import 'services/cache_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
 import 'services/log_service.dart';
+import 'services/search_ui_settings.dart';
 import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
@@ -46,6 +47,8 @@ Future<void> main() async {
   // 先检测车机，再加载设置：首次安装时据检测结果决定车机模式默认值。
   await themeController.detectAutomotive(const DeviceInfoService());
   await themeController.load();
+  // 搜索页界面偏好（如热搜开关）：在首帧前读到本地值，避免闪烁。
+  await SearchUiSettings.instance.init();
 
   runApp(
     KaMusicApp(
