@@ -22,6 +22,49 @@ MusicApi apiWyy(Future<http.Response> Function(Uri) handler) {
 }
 
 void main() {
+  group('NetEaseSong fee 与 VIP 标识', () {
+    test('fee=1/4 标记 needsVip，fee=0/8 不标', () {
+      NetEaseSong vipSong(Object? fee) => NetEaseSong.fromJson({
+            'id': 1,
+            'name': 'T',
+            'ar': [{}],
+            'al': {},
+            'dt': 1000,
+            'fee': fee,
+          });
+      expect(vipSong(1).needsVip, isTrue);
+      expect(vipSong(4).needsVip, isTrue);
+      expect(vipSong(0).needsVip, isFalse, reason: '免费曲不标');
+      expect(vipSong(8).needsVip, isFalse, reason: '无版权曲解析不到地址，不发 VIP 标');
+      expect(vipSong(null).needsVip, isFalse, reason: '未知费用不误标');
+    });
+
+    test('fee 也可来自 privilege.fee（部分代理形态）', () {
+      final song = NetEaseSong.fromJson({
+        'id': 2,
+        'name': 'T2',
+        'ar': [],
+        'al': {},
+        'dt': 1000,
+        'privilege': {'fee': 1},
+      });
+      expect(song.fee, 1);
+      expect(song.toSong().needsVip, isTrue);
+    });
+
+    test('toSong 携带 needsVip 到 Song', () {
+      final song = NetEaseSong.fromJson({
+        'id': 3,
+        'name': 'T3',
+        'ar': [],
+        'al': {},
+        'dt': 1000,
+        'fee': 1,
+      }).toSong();
+      expect(song.needsVip, isTrue);
+    });
+  });
+
   group('MusicApi.neteaseSongUrl（issue #150 第一层修复）', () {
     test('免费全曲返回直链', () async {
       final api = apiWyy((uri) async {

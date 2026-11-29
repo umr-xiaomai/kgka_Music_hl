@@ -469,6 +469,7 @@ class Song {
     this.artists = const [],
     this.isCloudDrive = false,
     this.source = SongSource.kugou,
+    this.needsVip = false,
   });
 
   final String id;
@@ -479,6 +480,13 @@ class Song {
   final String? albumAudioId;
   final String? albumName;
   final String? coverUrl;
+
+  /// 该曲是否需要账号权益（VIP/付费）才能获取完整音频。
+  ///
+  /// 目前仅网易云源填充（网易 fee：1=VIP 曲，4=付费专辑，8=免费无版权
+  /// 视为不可用而非 VIP）：UI 在列表条目上显示「VIP」角标，下载/播放
+  /// 前即可预判。酷狗源的费用语义不同，保持 false。
+  final bool needsVip;
   final Duration? duration;
 
   /// 发行日期（精确到日）。
@@ -2374,6 +2382,7 @@ class NetEaseSong {
     required this.album,
     required this.duration,
     this.publishTime,
+    this.fee,
   });
 
   final int id;
@@ -2381,6 +2390,13 @@ class NetEaseSong {
   final List<NetEaseArtist> artists;
   final NetEaseAlbum album;
   final Duration duration;
+
+  /// 网易云收费类型：0=免费，1=VIP，4=需购买专辑，8=免费但无版权。
+  final int? fee;
+
+  /// 是否需要账号权益才有完整音频（fee 为 1/4 时）。fee=8 是无版权，
+  /// 表现是解析不到完整 URL（neteaseSongUrl 返回 null），不用 VIP 标。
+  bool get needsVip => fee == 1 || fee == 4;
 
   /// 发行时间（毫秒时间戳）。
   ///
@@ -2406,6 +2422,7 @@ class NetEaseSong {
           .where((a) => a.name.isNotEmpty)
           .toList(),
       source: SongSource.netease,
+      needsVip: needsVip,
     );
   }
 
@@ -2421,6 +2438,8 @@ class NetEaseSong {
       album: NetEaseAlbum.fromJson(asMap(json['al'])),
       duration: durationFromMilliseconds(json['dt']) ?? Duration.zero,
       publishTime: asInt(json['publishTime']),
+      // 详情接口的 fee 在歌曲层；部分代理也放到 privilege.fee，两处都认。
+      fee: asInt(json['fee']) ?? asInt(asMap(json['privilege'])['fee']),
     );
   }
 }
