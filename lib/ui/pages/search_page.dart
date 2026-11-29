@@ -1631,9 +1631,11 @@ class _SearchResults extends StatelessWidget {
                             ),
                             visualDensity: VisualDensity.compact,
                           ),
-                        if (!isExternal)
-                          IconButton(
-                            tooltip: '更多',
+                        // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
+                        // 可下载（wyy /song/url 解析），不再「仅支持播放」。
+                        // 收藏按钮保留仅酷狗：依赖酷狗账号收藏体系。
+                        IconButton(
+                          tooltip: '更多',
                             onPressed: () {
                               showSongActionSheet(
                                 context: context,
@@ -1648,20 +1650,22 @@ class _SearchResults extends StatelessWidget {
                                       song: song,
                                     ),
                                   ),
-                                  SongSheetAction(
-                                    icon: Icons.playlist_add_rounded,
-                                    title: '添加到歌单',
-                                    onTap: () => showAddToPlaylistSheet(
-                                      context: context,
-                                      auth: auth,
-                                      song: song,
+                                  if (!isExternal) ...[
+                                    SongSheetAction(
+                                      icon: Icons.playlist_add_rounded,
+                                      title: '添加到歌单',
+                                      onTap: () => showAddToPlaylistSheet(
+                                        context: context,
+                                        auth: auth,
+                                        song: song,
+                                      ),
                                     ),
-                                  ),
-                                  SongSheetAction(
-                                    icon: Icons.person_rounded,
-                                    title: '查看歌手',
-                                    onTap: () => onViewArtist(song),
-                                  ),
+                                    SongSheetAction(
+                                      icon: Icons.person_rounded,
+                                      title: '查看歌手',
+                                      onTap: () => onViewArtist(song),
+                                    ),
+                                  ],
                                   SongSheetAction(
                                     icon: Icons.info_outline_rounded,
                                     title: '详细信息',
@@ -1692,32 +1696,6 @@ class _SearchResults extends StatelessWidget {
                             },
                             icon: const Icon(Icons.more_horiz_rounded),
                             visualDensity: VisualDensity.compact,
-                          ),
-                        if (isExternal)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colorScheme.outlineVariant.withValues(
-                                  alpha: .5,
-                                ),
-                                borderRadius: BorderRadius.circular(AppRadius.xs),
-                              ),
-                              child: Text(
-                                song.source == SongSource.netease
-                                    ? '网易云'
-                                    : '外部',
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              ),
-                            ),
                           ),
                       ],
                     ),
