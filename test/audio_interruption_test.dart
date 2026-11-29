@@ -274,6 +274,15 @@ class _Api extends Fake implements MusicApi {
     bool hashOnly = false,
   }) => url!.future;
 
+  /// 网易云地址解析：测试歌曲均走此路径（source=netease），
+  /// 返回一个固定本地风格 URL，保持与旧硬编码外链路径等价。
+  @override
+  Future<PlayUrl?> neteaseSongUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+  }) async =>
+      PlayUrl(url: 'test://${song.hash}', hash: song.hash);
+
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
