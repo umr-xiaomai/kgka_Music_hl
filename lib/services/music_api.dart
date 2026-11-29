@@ -1310,6 +1310,66 @@ class MusicApi {
         .toList();
   }
 
+  /// 解析网易云歌曲的播放/下载地址（免登录，只覆盖免费全曲）。
+  ///
+  /// 走独立 wyy 服务器（NeteaseCloudMusicApi 风格）的 `/song/url`：
+  /// - 免费全曲返回完整 mp3/flac 直链（匿名解析约 128kbps）；
+  /// - VIP/版权曲返回 null 或 30~45 秒试听片段（`freeTrialInfo.end`
+  ///   明显小于时长），此时返回 null，调用方按不可播处理，
+  ///   不回落到旧的 163 外链（外链对这类曲同样只有试听/404，
+  ///   这正是 issue #150「不能听/只有试听」的根因）。
+  ///
+  /// [quality] 仅影响请求码率 hint：匿名解析通常固定 128k，
+  /// 请求 320k/flac 会在返回不符时自动按实际值回填。
+  Future<PlayUrl?> neteaseSongUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+  }) async {
+    final songId = song.id.isNotEmpty && !song.id.startsWith('ne_')
+        ? song.id
+        : (song.hash.startsWith('ne_') ? song.hash.substring(3) : song.id);
+    if (songId.isEmpty) return null;
+
+    final br = switch (quality) {
+      AudioQuality.lossless => 999000,
+      AudioQuality.high => 320000,
+      AudioQuality.standard => 128000,
+    };
+
+    final NetEaseUrlResult result;
+    try {
+      final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
+        queryParameters: {'id': songId, 'br': '$br'},
+        path: '/song/url',
+      );
+      // ApiClient._processResponse 会做顶层 unwrapData：
+      // 完整响应 {code, data:[...]} 被剥成 [...]，部分部署形态
+      // 则原样返回 Map。两种都要兼容。
+      final raw = await _client.getRaw(uri);
+      final items = asList(raw is Map ? raw['data'] : raw);
+      if (items.isEmpty || items.first is! Map) return null;
+      result = _parseNetEaseUrl(asMap(items.first));
+    } catch (_) {
+      return null;
+    }
+
+    if (result.url.isEmpty) return null;
+    if (result.isTrial) return null;
+    return PlayUrl(url: result.url, hash: song.hash);
+  }
+
+  NetEaseUrlResult _parseNetEaseUrl(Map<String, dynamic> item) {
+    final url = asString(item['url']) ?? '';
+    final trial = asMap(item['freeTrialInfo']);
+    final trialEnd = asInt(trial['end']);
+    // 试听片段判定：freeTrialInfo 携带有效 end 区间（秒）即片段。
+    // 真机实测 VIP 曲片段 end=30、免费曲 demo 片 end=45；
+    // 完整免费曲该字段为 null（或不带区间）。
+    // 不以文件大小兜底区分：短歌的 128k 完整文件也可以小于 1MB。
+    final isTrial = trialEnd != null && trialEnd > 0 && trialEnd <= 120;
+    return NetEaseUrlResult(url: url, isTrial: isTrial, size: asInt(item['size']));
+  }
+
   /// 搜索网易云歌曲。
   ///
   /// 使用独立的网易云 API（`wyy.music.api.hoilai.cn`）：
@@ -2234,4 +2294,18 @@ void _debugArtistLogObject(String label, Object? value) {
     debugPrint(text.substring(start, end));
   }
   debugPrint('[KA Music][artist] ==== end $label ====');
+}
+
+
+/// `/song/url`（wyy）单条结果的三元组。
+class NetEaseUrlResult {
+  const NetEaseUrlResult({
+    required this.url,
+    required this.isTrial,
+    this.size,
+  });
+
+  final String url;
+  final bool isTrial;
+  final int? size;
 }
