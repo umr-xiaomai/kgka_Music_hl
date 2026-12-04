@@ -13,6 +13,7 @@ import '../../controllers/local_music_controller.dart';
 import '../../services/app_update_service.dart';
 import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
+import '../../services/search_ui_settings.dart';
 import '../widgets/audio_effects_sheet.dart';
 import '../widgets/audio_quality_sheet.dart';
 import '../widgets/toast.dart';
@@ -602,6 +603,22 @@ class SettingsPage extends StatelessWidget {
                       subtitle: '全屏流体极光与悬浮磨砂质感（若翻动歌词或界面掉帧建议关闭）',
                       value: theme.liquidGlassEnabled,
                       onChanged: (value) => theme.setLiquidGlassEnabled(value),
+                    ),
+                    _SettingsDivider(),
+                    ValueListenableBuilder<bool>(
+                      valueListenable:
+                          SearchUiSettings.instance.showHotSearch,
+                      builder: (context, showHotSearch, _) {
+                        return _SettingsSwitchTile(
+                          icon: Icons.local_fire_department_rounded,
+                          iconColor: colorScheme.primary,
+                          title: '搜索页显示热搜',
+                          subtitle: '关闭后搜索页保持干净，仅显示搜索历史',
+                          value: showHotSearch,
+                          onChanged: (value) => SearchUiSettings.instance
+                              .setShowHotSearch(value),
+                        );
+                      },
                     ),
                   ],
                 ),
