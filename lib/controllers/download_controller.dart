@@ -651,14 +651,15 @@ class DownloadController extends ChangeNotifier {
   ///
   /// 旧实现直接把 `ne_` hash 送给酷狗端点 `/song/url`，必然解析失败
   /// （表现为网易云歌曲点下载一律报「没有可播放地址」）。此处按源分流；
-  /// VIP/版权曲（wyy 返回 null 或试听片段）给明确的失败原因。
+  /// VIP/版权曲、无版权、网络异常分别给出明确失败原因。
   Future<PlayUrl> _resolveNeteaseDownloadUrl(
     Song song,
     AudioQuality quality,
   ) async {
-    final url = await _api.neteaseSongUrl(song, quality: quality);
+    final result = await _api.neteaseSongUrlDetailed(song, quality: quality);
+    final url = result.playUrl;
     if (url == null || url.url.isEmpty) {
-      return const PlayUrl(url: '', hash: '');
+      throw Exception(result.userMessage);
     }
     return url;
   }

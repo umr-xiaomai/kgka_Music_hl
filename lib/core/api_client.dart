@@ -31,10 +31,28 @@ class ApiClient {
   /// 直接请求外部 URI（不经过 AppConfig.apiUri），返回原始 JSON。
   /// 用于跨平台 API 调用（如网易云 API、酷狗搜索提示）。
   Future<dynamic> getRaw(Uri uri, {Map<String, String>? headers}) {
-    return _sendWithRetry(() => _client.get(uri, headers: {
-          'Accept': 'application/json',
-          ...?headers,
-        }));
+    return _sendWithRetry(
+      () => _client.get(uri, headers: {
+        'Accept': 'application/json',
+        ...?headers,
+      }),
+      updateSession: false,
+    );
+  }
+
+  /// 直接请求外部 URI 并保留外层结构（不剥离 `data`）。
+  ///
+  /// 用于需要读取响应状态码/元数据的跨平台接口（如网易云 `/song/url`
+  /// 的 `code` 与 `data`）。不附带酷狗 session 头，不会影响本应用登录态。
+  Future<dynamic> getRawEnvelope(Uri uri, {Map<String, String>? headers}) {
+    return _sendWithRetry(
+      () => _client.get(uri, headers: {
+        'Accept': 'application/json',
+        ...?headers,
+      }),
+      unwrap: false,
+      updateSession: false,
+    );
   }
 
   /// GET 并保留响应外层结构（不剥离 `data`）。
@@ -92,6 +110,7 @@ class ApiClient {
     Future<http.Response> Function() request, {
     int maxRetries = 2,
     bool unwrap = true,
+    bool updateSession = true,
   }) async {
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -101,7 +120,11 @@ class ApiClient {
           await Future.delayed(Duration(milliseconds: 500 * (1 << attempt)));
           continue;
         }
-        return await _processResponse(response, unwrap: unwrap);
+        return await _processResponse(
+          response,
+          unwrap: unwrap,
+          updateSession: updateSession,
+        );
       } on http.ClientException {
         // 网络连接异常（连接超时、断网等），重试
         if (attempt < maxRetries) {
@@ -122,8 +145,11 @@ class ApiClient {
   Future<dynamic> _processResponse(
     http.Response response, {
     bool unwrap = true,
+    bool updateSession = true,
   }) {
-    final responseSessionId = response.headers['x-kg-session-id'];
+    final responseSessionId = updateSession
+        ? response.headers['x-kg-session-id']
+        : null;
     if (responseSessionId != null && responseSessionId.isNotEmpty) {
       sessionId = responseSessionId;
     }

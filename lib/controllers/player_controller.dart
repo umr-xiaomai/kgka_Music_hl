@@ -1001,7 +1001,7 @@ class PlayerController extends ChangeNotifier {
   /// 解析播放地址。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
-  /// - 网易云歌曲使用外链地址
+  /// - 网易云歌曲走 wyy `/song/url`（与下载同源）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
@@ -1012,18 +1012,7 @@ class PlayerController extends ChangeNotifier {
       return _api.cloudSongUrl(song);
     }
     if (song.source == SongSource.netease) {
-      // 网易云歌曲走 wyy 服务器的 /song/url 解析（与下载同源）：
-      // 免费全曲返回直链；VIP/版权曲返回 null 时按不可播处理，
-      // 不再回落历史硬编码外链——163 外链对非免费曲只有 404/试听，
-      // 表现为「放不出来/只有半首」，即 issue #150 的根因。
-      final neteaseUrl = await _api.neteaseSongUrl(
-        song,
-        quality: audioQuality,
-      );
-      if (neteaseUrl != null && neteaseUrl.url.isNotEmpty) {
-        return neteaseUrl;
-      }
-      throw Exception('该歌曲为网易 VIP/版权曲目，暂不支持播放');
+      return _resolveNeteasePlayUrl(song, audioQuality);
     }
 
     try {
@@ -1066,6 +1055,22 @@ class PlayerController extends ChangeNotifier {
       }
       rethrow;
     }
+  }
+
+  /// 网易云播放地址：统一走 wyy `/song/url`，失败按分类给出准确提示。
+  ///
+  /// 播放、切音质重载共用这一出口，避免某条路径继续使用旧 163 外链
+  /// （旧外链对非免费曲只有 404/试听）。
+  Future<PlayUrl> _resolveNeteasePlayUrl(
+    Song song,
+    AudioQuality quality,
+  ) async {
+    final result = await _api.neteaseSongUrlDetailed(song, quality: quality);
+    final playUrl = result.playUrl;
+    if (playUrl == null || playUrl.url.isEmpty) {
+      throw Exception(result.userMessage);
+    }
+    return playUrl;
   }
 
   /// 返回更低一档的音质；已是最低档时返回 null。
@@ -1819,10 +1824,9 @@ class PlayerController extends ChangeNotifier {
         if (song.isCloudDrive) {
           playUrl = await _api.cloudSongUrl(song);
         } else if (song.source == SongSource.netease) {
-          playUrl = PlayUrl(
-            url: 'https://music.163.com/song/media/outer/url?id=${song.id}.mp3',
-            hash: song.hash,
-          );
+          // 切音质同样走 wyy /song/url；不能回落旧 163 外链，否则正常
+          // 起播后切音质会再次拿到 404 / 试听片段，绕过试听过滤。
+          playUrl = await _resolveNeteasePlayUrl(song, quality);
         } else {
           playUrl = await _api.songUrl(
             song,

@@ -148,15 +148,24 @@ class DownloadService {
     return dir;
   }
 
-  /// 文件命名：{歌手}-{歌曲名}.{ext}
+  /// 文件命名：{歌手}-{歌曲名}{音源标识}.{ext}
+  ///
+  /// 跨音源同名歌曲（网易云 / 酷狗）不能共用文件名：同名时目标文件与
+  /// `.part` 会互相覆盖，断点续传也可能接到另一首歌的残留字节上。
   String fileNameFor(Song song, AudioQuality quality) {
     final ext = quality == AudioQuality.lossless ? 'flac' : 'mp3';
     final safeArtist = _sanitizeFileName(song.artist);
     final safeTitle = _sanitizeFileName(song.title);
-    final name = (safeArtist.isNotEmpty && safeTitle.isNotEmpty)
+    final base = (safeArtist.isNotEmpty && safeTitle.isNotEmpty)
         ? '$safeArtist-$safeTitle'
         : song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-    return '$name.$ext';
+    // 酷狗是默认音源，保持原文件名不变；其它音源加标签区分。
+    final sourceTag = switch (song.source) {
+      SongSource.netease => '[网易云]',
+      SongSource.local => '[本地]',
+      SongSource.kugou => '',
+    };
+    return '$base$sourceTag.$ext';
   }
 
   /// 移除文件名中不合法的字符。

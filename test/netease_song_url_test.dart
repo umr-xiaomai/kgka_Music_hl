@@ -99,7 +99,11 @@ void main() {
       );
 
       expect(url, isNotNull);
-      expect(url!.url, 'http://m802.music.126.net/demo/full.mp3');
+      expect(
+        url!.url,
+        'https://m802.music.126.net/demo/full.mp3',
+        reason: '可信 CDN 的 http 地址应升级为 https',
+      );
       expect(url.hash, 'ne_1436709403');
     });
 
@@ -212,7 +216,7 @@ void main() {
         return jsonResponse({
           'data': [
             {
-              'url': 'http://x/a.mp3',
+              'url': 'http://m800.music.126.net/a.mp3',
               'size': 720813,
             },
           ],
@@ -231,6 +235,108 @@ void main() {
       await api.neteaseSongUrl(song, quality: AudioQuality.lossless);
 
       expect(requested, [128000, 320000, 999000]);
+    });
+
+    const song = Song(
+      id: '347230',
+      title: 'T',
+      artist: 'A',
+      hash: 'ne_347230',
+      source: SongSource.netease,
+    );
+
+    test('不可信域名 / 非 http(s) 地址一律拒绝', () async {
+      final api = apiWyy((uri) async {
+        return jsonResponse({
+          'code': 200,
+          'data': [
+            {
+              'id': 347230,
+              'url': 'http://evil.example/steal.mp3',
+              'size': 720813,
+            },
+          ],
+        });
+      });
+
+      final result = await api.neteaseSongUrlDetailed(song);
+      expect(result.playUrl, isNull);
+      expect(result.failure, NeteaseUrlFailure.invalidResponse);
+      expect(result.userMessage, contains('返回异常'));
+    });
+
+    test('响应歌曲 ID 与请求不一致时拒绝（代理错位）', () async {
+      final api = apiWyy((uri) async {
+        return jsonResponse({
+          'code': 200,
+          'data': [
+            {
+              'id': 999999,
+              'url': 'http://m802.music.126.net/other.mp3',
+            },
+          ],
+        });
+      });
+
+      final result = await api.neteaseSongUrlDetailed(song);
+      expect(result.failure, NeteaseUrlFailure.invalidResponse);
+    });
+
+    test('只带 fragmentType 或 start>0 的片段同样判为试听', () async {
+      Future<NeteaseSongUrlResult> resolve(Map<String, dynamic> trial) {
+        final api = apiWyy((uri) async {
+          return jsonResponse({
+            'code': 200,
+            'data': [
+              {
+                'id': 347230,
+                'url': 'http://m802.music.126.net/trial.mp3',
+                'freeTrialInfo': trial,
+              },
+            ],
+          });
+        });
+        return api.neteaseSongUrlDetailed(song);
+      }
+
+      final byFragmentType = await resolve({'fragmentType': -1});
+      expect(byFragmentType.failure, NeteaseUrlFailure.vipOrTrial);
+
+      final byStart = await resolve({'start': 30, 'end': 0});
+      expect(byStart.failure, NeteaseUrlFailure.vipOrTrial);
+
+      final full = await resolve({'start': 0, 'end': 0});
+      expect(full.failure, NeteaseUrlFailure.none);
+    });
+
+    test('接口失败码分类：-404 无版权 / 502 网络异常', () async {
+      var code = -404;
+      final api = apiWyy((uri) async {
+        return jsonResponse({'code': code, 'data': []});
+      });
+
+      final missing = await api.neteaseSongUrlDetailed(song);
+      expect(missing.failure, NeteaseUrlFailure.unavailable);
+
+      code = 502;
+      final network = await api.neteaseSongUrlDetailed(song);
+      expect(network.failure, NeteaseUrlFailure.network);
+    });
+
+    test('网络异常与响应结构异常分开归类', () async {
+      final failing = apiWyy((uri) async {
+        throw Exception('network down');
+      });
+      expect(
+        (await failing.neteaseSongUrlDetailed(song)).failure,
+        NeteaseUrlFailure.network,
+      );
+
+      final empty = apiWyy((uri) async => jsonResponse({'code': 200}));
+      expect(
+        (await empty.neteaseSongUrlDetailed(song)).failure,
+        NeteaseUrlFailure.unavailable,
+      );
     });
   });
 }

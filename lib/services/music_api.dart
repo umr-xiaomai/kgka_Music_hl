@@ -1325,10 +1325,26 @@ class MusicApi {
     Song song, {
     AudioQuality quality = AudioQuality.standard,
   }) async {
+    final result = await neteaseSongUrlDetailed(song, quality: quality);
+    return result.playUrl;
+  }
+
+  /// 解析网易云地址并给出失败分类（VIP/无版权/网络/响应异常）。
+  ///
+  /// 相比 [neteaseSongUrl] 的 null，调用方据此给出准确提示，不再把网络
+  /// 故障、代理异常、无版权都统一报成「VIP/版权曲目」。
+  Future<NeteaseSongUrlResult> neteaseSongUrlDetailed(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+  }) async {
     final songId = song.id.isNotEmpty && !song.id.startsWith('ne_')
         ? song.id
         : (song.hash.startsWith('ne_') ? song.hash.substring(3) : song.id);
-    if (songId.isEmpty) return null;
+    if (songId.isEmpty) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
 
     final br = switch (quality) {
       AudioQuality.lossless => 999000,
@@ -1336,38 +1352,119 @@ class MusicApi {
       AudioQuality.standard => 128000,
     };
 
-    final NetEaseUrlResult result;
+    final dynamic raw;
     try {
       final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
         queryParameters: {'id': songId, 'br': '$br'},
         path: '/song/url',
       );
-      // ApiClient._processResponse 会做顶层 unwrapData：
-      // 完整响应 {code, data:[...]} 被剥成 [...]，部分部署形态
-      // 则原样返回 Map。两种都要兼容。
-      final raw = await _client.getRaw(uri);
-      final items = asList(raw is Map ? raw['data'] : raw);
-      if (items.isEmpty || items.first is! Map) return null;
-      result = _parseNetEaseUrl(asMap(items.first));
+      // getRawEnvelope 保留 {code,data} 外层结构（才能读到失败码），
+      // 且不写 ApiClient 的 session 状态：外部代理响应不会污染酷狗登录态。
+      raw = await _client.getRawEnvelope(uri);
     } catch (_) {
-      return null;
+      return const NeteaseSongUrlResult.failure(NeteaseUrlFailure.network);
     }
 
-    if (result.url.isEmpty) return null;
-    if (result.isTrial) return null;
-    return PlayUrl(url: result.url, hash: song.hash);
+    final root = raw is Map ? asMap(raw) : const <String, dynamic>{};
+    final code = asInt(root['code'] ?? root['status']);
+    if (code != null && code != 200) {
+      debugPrint('[KA Music][netease] song/url code=$code');
+      return NeteaseSongUrlResult.failure(
+        code == 404 || code == -404
+            ? NeteaseUrlFailure.unavailable
+            : NeteaseUrlFailure.network,
+      );
+    }
+    final items = asList(raw is Map ? root['data'] : raw);
+    if (items.isEmpty || items.first is! Map) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.unavailable,
+      );
+    }
+
+    final item = asMap(items.first);
+    // 响应歌曲 ID 必须与请求一致，防止代理返回错曲/错位结果。
+    final itemId = asInt(item['id']);
+    if (itemId != null && itemId.toString() != songId) {
+      debugPrint('[KA Music][netease] id mismatch $itemId != $songId');
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
+    final itemCode = asInt(item['code'] ?? item['status']);
+    if (itemCode != null && itemCode != 200) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.unavailable,
+      );
+    }
+
+    final rawUrl = asString(item['url']) ?? '';
+    if (rawUrl.isEmpty) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.unavailable,
+      );
+    }
+    final url = _trustedNeteaseUrl(rawUrl);
+    if (url == null) {
+      debugPrint('[KA Music][netease] reject untrusted url: $rawUrl');
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
+    if (_isNeteaseTrial(item)) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.vipOrTrial,
+      );
+    }
+
+    return NeteaseSongUrlResult.success(PlayUrl(url: url, hash: song.hash));
   }
 
-  NetEaseUrlResult _parseNetEaseUrl(Map<String, dynamic> item) {
-    final url = asString(item['url']) ?? '';
+  /// 网易云音频 CDN 允许的域名后缀。
+  ///
+  /// 只接受自家 CDN；被代理注入的任意外部地址、明文非白名单地址一律拒绝，
+  /// 避免把播放器/下载器/缓存指向不可信主机。
+  static const _neteaseTrustedHostSuffixes = [
+    '.music.126.net',
+    '.music.127.net',
+    '.126.net',
+    '.127.net',
+  ];
+
+  /// 校验并规范化网易云音频地址：白名单域名 + HTTPS。
+  ///
+  /// 网易云 CDN 常返回 http 直链，这里统一升级为 https（同一 CDN 支持）；
+  /// 非白名单域名或非 http(s) 协协议返回 null。
+  String? _trustedNeteaseUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return null;
+    final host = uri.host.toLowerCase();
+    final trusted = _neteaseTrustedHostSuffixes.any(
+      (suffix) => host == suffix.substring(1) || host.endsWith(suffix),
+    );
+    if (!trusted) return null;
+    return switch (uri.scheme) {
+      'https' => uri.toString(),
+      'http' => uri.replace(scheme: 'https').toString(),
+      _ => null,
+    };
+  }
+
+  /// 试听片段判定：`freeTrialInfo` 的任一区间字段（start / end /
+  /// fragmentType）有效即视为不完整片段。
+  ///
+  /// 旧实现只看 `end <= 120`，会漏掉 `start > 0`、只带 fragmentType、
+  /// 或 end 超过 120 秒的片段。空对象/全零视为完整曲目。
+  bool _isNeteaseTrial(Map<String, dynamic> item) {
     final trial = asMap(item['freeTrialInfo']);
-    final trialEnd = asInt(trial['end']);
-    // 试听片段判定：freeTrialInfo 携带有效 end 区间（秒）即片段。
-    // 真机实测 VIP 曲片段 end=30、免费曲 demo 片 end=45；
-    // 完整免费曲该字段为 null（或不带区间）。
-    // 不以文件大小兜底区分：短歌的 128k 完整文件也可以小于 1MB。
-    final isTrial = trialEnd != null && trialEnd > 0 && trialEnd <= 120;
-    return NetEaseUrlResult(url: url, isTrial: isTrial, size: asInt(item['size']));
+    if (trial.isEmpty) return false;
+    final start = asInt(trial['start']);
+    final end = asInt(trial['end']);
+    final fragmentType = asInt(trial['fragmentType']);
+    if (fragmentType != null && fragmentType != 0) return true;
+    if (start != null && start > 0) return true;
+    if (end != null && end > 0) return true;
+    return false;
   }
 
   /// 搜索网易云歌曲。
@@ -2297,15 +2394,48 @@ void _debugArtistLogObject(String label, Object? value) {
 }
 
 
-/// `/song/url`（wyy）单条结果的三元组。
-class NetEaseUrlResult {
-  const NetEaseUrlResult({
-    required this.url,
-    required this.isTrial,
-    this.size,
-  });
+/// 网易云地址解析的失败分类。
+///
+/// 让调用方能把「VIP/试听」「无版权」「网络/代理故障」「响应异常」
+/// 分开提示，而不是统一报成「VIP/版权曲目」。
+enum NeteaseUrlFailure {
+  /// 成功。
+  none,
 
-  final String url;
-  final bool isTrial;
-  final int? size;
+  /// VIP / 版权曲：只解析到试听片段。
+  vipOrTrial,
+
+  /// 无版权、已下架或地区限制（接口无地址 / 明确失败码）。
+  unavailable,
+
+  /// 网络或代理服务异常（连接失败、非预期状态码）。
+  network,
+
+  /// 响应结构异常、歌曲 ID 不匹配或地址不在可信白名单内。
+  invalidResponse,
+}
+
+/// `/song/url`（wyy）解析结果：成功时带 [playUrl]，失败时带分类。
+class NeteaseSongUrlResult {
+  const NeteaseSongUrlResult._(this.playUrl, this.failure);
+
+  const NeteaseSongUrlResult.success(PlayUrl url)
+      : this._(url, NeteaseUrlFailure.none);
+
+  const NeteaseSongUrlResult.failure(NeteaseUrlFailure failure)
+      : this._(null, failure);
+
+  final PlayUrl? playUrl;
+  final NeteaseUrlFailure failure;
+
+  bool get isSuccess => playUrl != null;
+
+  /// 面向用户的失败提示。
+  String get userMessage => switch (failure) {
+    NeteaseUrlFailure.none => '',
+    NeteaseUrlFailure.vipOrTrial => '该歌曲为网易云 VIP/版权曲目，暂不支持播放',
+    NeteaseUrlFailure.unavailable => '该歌曲暂无版权或已下架，暂时无法播放',
+    NeteaseUrlFailure.network => '网易云音源服务连接失败，请稍后重试',
+    NeteaseUrlFailure.invalidResponse => '网易云音源返回异常，请稍后重试',
+  };
 }
