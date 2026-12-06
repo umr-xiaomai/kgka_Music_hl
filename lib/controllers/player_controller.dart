@@ -318,7 +318,14 @@ class PlayerController extends ChangeNotifier {
       // 且设备事件可能缺席）。真机实测发现这条被动路径会让断连完全
       // 无归因，媒体键 PLAY 被放行到扬声器外放——必须在此完成归因。
       if (!value.playing && wasPlaying) {
-        unawaited(_detectUnexpectedEnginePause());
+        if (value.processingState == ProcessingState.completed) {
+          // 自然播完：先以 completion 归因，再跳过断连探测。若在扬声器/
+          // 路由为空的快照上把「播完停住」误记成 disconnect，会持久化
+          // playback.paused_by_disconnect 并阻断自动下一首与重启恢复。
+          _guard.recordPause(PauseCause.completion, _currentRouteSnapshot());
+        } else {
+          unawaited(_detectUnexpectedEnginePause());
+        }
       }
       _syncListeningTimeTracker();
       _syncDesktopPlayState();
@@ -943,9 +950,13 @@ class PlayerController extends ChangeNotifier {
     // 不再播放器自己起播：统一走 handler 的闸门出口（内部路径，
     // 用户意图已在公开入口处理，不重复触发 transport 回调）。
     await _audioHandler.playInternal(origin);
-    // 起播成功：清除断连标记（B6），当前路由已被闸门确认安全。
-    if (origin != PlayOrigin.automatic ||
-        _guard.lastPause != PauseCause.disconnect) {
+    // 真正起播成功 ⇒ 闸门已确认安全上下文（路由/焦点）：断连归因随之
+    // 解除，持久化标记一并清除。此前 automatic 恢复成功后仍保留标记，
+    // 导致下次重启继续被判为「断连暂停」而禁止自动播放。
+    if (audioPlayer.playing) {
+      if (_guard.lastPause == PauseCause.disconnect) {
+        _guard.resolveDisconnectHold();
+      }
       _persistDisconnectPause(false);
     }
     // 每次（重新）起播都刷新一次当前歌词元数据。车机重新连接、
@@ -2101,6 +2112,9 @@ class PlayerController extends ChangeNotifier {
   /// 媒体输出，则按「断连暂停」归因——阻断后续一切自动/系统来源的
   /// 扬声器外放（B2/B3 的最后一道兜底）。
   Future<void> _detectUnexpectedEnginePause() async {
+    // 自然播完不是断连：processingState 已到 completed 时直接忽略
+    // （兜底 playerState 与 processingState 两条事件流的到达顺序）。
+    if (audioPlayer.processingState == ProcessingState.completed) return;
     // 已有明确归因（用户暂停/断连/打断记录在先）时不覆盖。
     if (_guard.lastPause != null) return;
     // 我们自己刚发起的暂停（含其状态回调延迟到达）。
@@ -2151,9 +2165,14 @@ class PlayerController extends ChangeNotifier {
 
   /// 持久化/清除「因断连暂停」标记（B6）。
   void _persistDisconnectPause(bool paused) {
-    SharedPreferences.getInstance()
-        .then((prefs) => prefs.setBool(_disconnectPauseKey, paused))
-        .catchError((_) {});
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((prefs) => prefs.setBool(_disconnectPauseKey, paused))
+          .catchError((Object error) {
+            debugPrint('[KA Music][gate] persist disconnect failed: $error');
+            return false;
+          }),
+    );
   }
 
   /// 上次运行是否因耳机/蓝牙断开而暂停（用于启动时禁止自动播放）。

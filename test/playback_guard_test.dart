@@ -285,6 +285,27 @@ void main() {
       guard.recordPause(PauseCause.user, _speaker);
       expect(guard.recordRouteReady(_bluetooth), isFalse);
     });
+
+    test('断连恢复后清除归因，automatic 不再被旧断连挂起', () {
+      final guard = PlaybackGuard();
+      guard.recordPause(PauseCause.disconnect, _bluetooth);
+      expect(guard.recordRouteReady(_bluetooth), isTrue);
+      expect(
+        guard.lastPause,
+        isNull,
+        reason: '重连后仍保留 disconnect 归因会在重启时误禁自动播放',
+      );
+      // 归因已清除：后续路由暂时未知（如刚启动）也应按正常状态裁决。
+      expect(guard.decide(PlayOrigin.automatic, _unknown), PlayDecision.allow);
+    });
+
+    test('routeReady 未达成时保留断连挂起', () {
+      final guard = PlaybackGuard();
+      guard.recordPause(PauseCause.disconnect, _bluetooth);
+      // 路由仍是只有通话通道的蓝牙：不是可用媒体输出，保持挂起。
+      expect(guard.recordRouteReady(_callOnlyBluetooth), isFalse);
+      expect(guard.lastPause, PauseCause.disconnect);
+    });
   });
 
   group('recordUserPlay', () {

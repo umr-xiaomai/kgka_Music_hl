@@ -141,6 +141,15 @@ class _Player extends Fake implements AudioPlayer {
     states.add(PlayerState(value, ProcessingState.ready));
   }
 
+  /// 模拟真机上的自然播完：processingState 与 playing 在同一次
+  /// PlayerState 事件里一起落到 completed/false（真实实现如此）。
+  /// 不额外发 processingState 事件，避免触发自动切歌逻辑干扰断言。
+  void finishNaturally() {
+    _processingState = ProcessingState.completed;
+    _playing = false;
+    states.add(PlayerState(false, ProcessingState.completed));
+  }
+
   @override
   Stream<PlayerState> get playerStateStream => states.stream;
   @override
@@ -1204,6 +1213,59 @@ void main() {
       // 用户显式播放清除断连标记并正常起播。
       await routePlayer.play();
       expect(rebootHandler.audioPlayer.playing, isTrue);
+    });
+
+    test('扬声器上自然播完不被误判为断连暂停（B10）', () async {
+      await Future<void>.delayed(Duration.zero);
+      // 扬声器播放：路由「已知但没有外部输出」——正是误判的高危快照。
+      routeSession.currentDevices = {};
+      routeHandler.audioPlayer.setPlaying(true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // 自然播完：processingState=completed 与 playing=false 同一事件。
+      routeHandler.audioPlayer.finishNaturally();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isNot(true),
+        reason: '自然播完不是断连，不得落断连标记',
+      );
+
+      // 未建立断连挂起：系统媒体入口（车机/媒体键）可正常起播下一首。
+      await routeHandler.play();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+    });
+
+    test('重连自动恢复成功后清除断连持久化标记（B10）', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeSession.addBluetoothMediaDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(routeHandler.audioPlayer.playing, isFalse);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isTrue,
+        reason: '断连暂停先落盘',
+      );
+
+      // 耳机回连 → 自动恢复。
+      routeSession.addBluetoothMediaDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+      expect(routeHandler.automaticPlays, 1);
+
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isFalse,
+        reason: '恢复成功后必须清除标记，否则重启会再次禁止自动播放',
+      );
     });
   });
 }

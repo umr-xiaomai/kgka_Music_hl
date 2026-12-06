@@ -268,6 +268,12 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput == snapshot.hasExternalOutput ||
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
+          // 安全上下文已重建：断连归因必须随之清除。否则重连自动恢复
+          // 成功后归因仍是 disconnect，重启时会被当成「断连暂停」而
+          // 禁止自动播放（持久化标记也只有这里能被真正解除）。
+          _lastPause = null;
+          _routeAtPause = null;
+          notifyListeners();
           return true;
         }
         return false;
