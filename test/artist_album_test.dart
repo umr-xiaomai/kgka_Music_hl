@@ -177,6 +177,25 @@ void main() {
       expect(page.total, 90);
     });
 
+    test('保留嵌套 data 的列表和分页元数据', () async {
+      final api = apiReturning({
+        'status': 1,
+        'data': {
+          'albums': [
+            {'album_id': 1, 'album_name': '专辑A'},
+          ],
+          'total': 80,
+          'extra': {'page_total': 3},
+        },
+      });
+
+      final page = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
+
+      expect(page.albums.single.name, '专辑A');
+      expect(page.hasMore, isTrue);
+      expect(page.total, 80);
+    });
+
     test('没有 page_total 时用 total 推算分页', () async {
       final api = apiReturning({
         'data': [

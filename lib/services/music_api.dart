@@ -521,9 +521,11 @@ class MusicApi {
       'pagesize': pageSize,
       'sort': 'new',
     });
-    final json = asMap(raw);
-    final items = raw is List
-        ? raw
+    final envelope = asMap(raw);
+    final payload = envelope['data'] ?? raw;
+    final json = asMap(payload);
+    final items = payload is List
+        ? payload
         : asList(
             json['data'] ??
                 json['albums'] ??
@@ -536,11 +538,14 @@ class MusicApi {
         .where((album) => album.id.isNotEmpty)
         .toList();
 
-    final extra = asMap(json['extra']);
+    final extra = asMap(json['extra'] ?? envelope['extra']);
     final pageTotal = _positiveInt(
-      extra['page_total'] ?? extra['pageTotal'] ?? json['page_total'],
+      extra['page_total'] ??
+          extra['pageTotal'] ??
+          json['page_total'] ??
+          envelope['page_total'],
     );
-    final total = _positiveInt(json['total'] ?? extra['total']);
+    final total = _positiveInt(json['total'] ?? envelope['total'] ?? extra['total']);
     final bool hasMore;
     if (pageTotal != null) {
       hasMore = page < pageTotal;

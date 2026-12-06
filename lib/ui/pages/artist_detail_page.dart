@@ -77,6 +77,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       _detail = null;
       _songs.clear();
       _albums.clear();
+      _hasMoreAlbums = false;
       _nextPage = 1;
       _hasMore = true;
       _isInitialLoading = true;
@@ -287,7 +288,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           ),
                         ),
                       ),
-                    if (_albums.isNotEmpty)
+                    if (_albums.isNotEmpty || _hasMoreAlbums)
                       SliverToBoxAdapter(
                         child: _ArtistAlbumSection(
                           albums: _albums,
@@ -510,19 +511,24 @@ class _ArtistAlbumSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final action = onViewAll == null
+        ? null
+        : TextButton(onPressed: onViewAll, child: const Text('查看全部'));
+    const headerPadding = EdgeInsets.fromLTRB(18, 0, 18, 0);
+    if (albums.isEmpty) {
+      return Padding(
+        padding: headerPadding,
+        child: AppSectionHeader(title: '专辑', action: action),
+      );
+    }
     return AppHorizontalRail<ArtistAlbum>(
       title: '专辑 ${albums.length}',
       items: albums,
       height: 168,
       itemWidth: 120,
       topPadding: 4,
-      headerPadding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
-      action: onViewAll == null
-          ? null
-          : TextButton(
-              onPressed: onViewAll,
-              child: const Text('查看全部'),
-            ),
+      headerPadding: headerPadding,
+      action: action,
       itemBuilder: (context, album) => ArtistAlbumCard(
         album: album,
         onTap: () => onTap(album),

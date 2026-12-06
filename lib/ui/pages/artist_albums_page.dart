@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -5,7 +7,6 @@ import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/artist_album_card.dart';
-import '../widgets/toast.dart';
 import 'playlist_detail_page.dart';
 
 /// 歌手全部专辑页（issue #188：歌手页只显示最早 20 张且无法展开）。
@@ -48,12 +49,7 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
   var _nextPage = 1;
   var _hasMore = true;
   var _isLoading = false;
-  String? _errorMessage;
-
-  /// 数据代次：下拉刷新自增，作废所有在途的旧分页请求。
-  ///
-  /// 刷新会清空列表并把页码重置为 1；若旧请求仍在途中，它返回后会把
-  /// 旧页数据写进新列表、并把页码从 1 加到 2，造成第 1 页丢失或错页。
+  VoidCallback? _retryLoad;
   var _generation = 0;
 
   @override
@@ -74,20 +70,23 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
   }
 
   void _onScroll() {
-    if (!_scrollController.hasClients || !_hasMore || _isLoading) return;
+    if (!_scrollController.hasClients || _retryLoad != null) return;
     final position = _scrollController.position;
-    if (position.pixels >= position.maxScrollExtent - 600) {
+    if (position.hasContentDimensions && position.extentAfter <= 600) {
       _loadNextPage();
     }
   }
 
   Future<void> _loadNextPage() async {
     if (_isLoading || !_hasMore) return;
-    final generation = _generation;
-    final requestPage = _nextPage;
+    await _loadPage(_nextPage);
+  }
+
+  Future<void> _loadPage(int requestPage, {bool replace = false}) async {
+    final generation = ++_generation;
     setState(() {
       _isLoading = true;
-      _errorMessage = null;
+      _retryLoad = null;
     });
     try {
       final page = await widget.api.artistAlbumsPage(
@@ -97,6 +96,10 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
       );
       if (!mounted || generation != _generation) return;
       setState(() {
+        if (replace) {
+          _albums.clear();
+          _seenIds.clear();
+        }
         for (final album in page.albums) {
           if (_seenIds.add(album.id)) _albums.add(album);
         }
@@ -104,34 +107,16 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
         _nextPage = requestPage + 1;
         _isLoading = false;
       });
-    } catch (error) {
+    } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = error.toString();
+        _retryLoad = () => _loadPage(requestPage, replace: replace);
       });
-      if (_albums.isEmpty) {
-        Toast.error('专辑加载失败，请稍后重试');
-      }
     }
   }
 
-  /// 下拉刷新：作废旧代次、清空列表后重新拉第 1 页。
-  ///
-  /// 先把 `_isLoading` 复位，避免旧请求的进行中标志挡住真正的新第 1 页请求；
-  /// 旧响应因代次不匹配会被丢弃。
-  Future<void> _refresh() async {
-    _generation++;
-    setState(() {
-      _albums.clear();
-      _seenIds.clear();
-      _nextPage = 1;
-      _hasMore = true;
-      _isLoading = false;
-      _errorMessage = null;
-    });
-    await _loadNextPage();
-  }
+  Future<void> _refresh() => _loadPage(1, replace: true);
 
   void _openAlbum(ArtistAlbum album) {
     Navigator.of(context).push(
@@ -163,94 +148,106 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
     final size = MediaQuery.sizeOf(context);
     final columns = _columnsFor(size.width);
     final horizontalPadding = size.width >= 560 ? 24.0 : 16.0;
-    final crossSpacing = 14.0;
-    final itemWidth =
-        (size.width - horizontalPadding * 2 - crossSpacing * (columns - 1)) /
-            columns;
+    const crossSpacing = 14.0;
+    final itemWidth = math.max(
+      1.0,
+      (size.width - horizontalPadding * 2 - crossSpacing * (columns - 1)) /
+          columns,
+    );
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textHeight = math.max(
+      52.0,
+      (textScaler.scale(13) + textScaler.scale(12)) * 1.5 + 6,
+    );
+    final footer = _buildFooter(context);
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text('${widget.artistName} 的专辑'),
+      appBar: AppBar(title: Text('${widget.artistName} 的专辑')),
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            if (_albums.isNotEmpty)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  12,
+                  horizontalPadding,
+                  24,
+                ),
+                sliver: SliverGrid.builder(
+                  itemCount: _albums.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: crossSpacing,
+                    mainAxisSpacing: 16,
+                    mainAxisExtent: itemWidth + textHeight,
+                  ),
+                  itemBuilder: (context, index) {
+                    final album = _albums[index];
+                    return ArtistAlbumCard(
+                      album: album,
+                      width: itemWidth,
+                      onTap: () => _openAlbum(album),
+                    );
+                  },
+                ),
+              ),
+            if (footer != null)
+              if (_albums.isEmpty)
+                SliverFillRemaining(hasScrollBody: false, child: footer)
+              else
+                SliverToBoxAdapter(child: footer),
+          ],
+        ),
       ),
-      body: _buildBody(context, columns, horizontalPadding, crossSpacing,
-          itemWidth),
     );
   }
 
-  Widget _buildBody(
-    BuildContext context,
-    int columns,
-    double horizontalPadding,
-    double crossSpacing,
-    double itemWidth,
-  ) {
-    if (_albums.isEmpty) {
-      if (_isLoading) {
-        return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-      }
+  Widget? _buildFooter(BuildContext context) {
+    final retry = _retryLoad;
+    if (_isLoading) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: SizedBox.square(
+            dimension: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    if (retry != null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.album_outlined,
-              size: 48,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _errorMessage == null ? '暂无专辑' : '专辑加载失败',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            ),
-            if (_errorMessage != null) ...[
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _loadNextPage,
-                child: const Text('重试'),
-              ),
-            ],
+            const Text('专辑加载失败'),
+            TextButton(onPressed: retry, child: const Text('重试')),
           ],
         ),
       );
     }
-
-    final extraRows = _isLoading ? 1 : 0;
-    return RefreshIndicator(
-      onRefresh: _refresh,
-      child: GridView.builder(
-        controller: _scrollController,
-        padding: EdgeInsets.fromLTRB(
-          horizontalPadding,
-          12,
-          horizontalPadding,
-          24,
+    if (_hasMore) {
+      return Center(
+        child: TextButton(
+          onPressed: _loadNextPage,
+          child: const Text('加载更多专辑'),
         ),
-        physics: const AlwaysScrollableScrollPhysics(),
-        itemCount: _albums.length + extraRows,
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: crossSpacing,
-          mainAxisSpacing: 16,
-          childAspectRatio: itemWidth / (itemWidth + 52),
-        ),
-        itemBuilder: (context, index) {
-          if (index >= _albums.length) {
-            return const Center(
-              child: SizedBox.square(
-                dimension: 22,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            );
-          }
-          final album = _albums[index];
-          return ArtistAlbumCard(
-            album: album,
-            width: itemWidth,
-            onTap: () => _openAlbum(album),
-          );
-        },
+      );
+    }
+    if (_albums.isNotEmpty) return null;
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.album_outlined, size: 48, color: color),
+          const SizedBox(height: 12),
+          Text('暂无专辑', style: TextStyle(color: color)),
+        ],
       ),
     );
   }

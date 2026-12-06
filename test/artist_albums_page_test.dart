@@ -4,16 +4,31 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
+import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/ui/pages/artist_albums_page.dart';
+import 'package:kgka_music_hl/ui/pages/artist_detail_page.dart';
 
 /// 记录请求页码的假接口：第 1 页 30 张（满页 → 还有更多），第 2 页 5 张。
 class _Api extends Fake implements MusicApi {
-  _Api({this.firstPageSize = 30});
+  _Api({this.firstPageSize = 30, this.moreAfterFirstPage = false});
 
   final int firstPageSize;
+  final bool moreAfterFirstPage;
   final requestedPages = <int>[];
+
+  @override
+  Future<ArtistDetail> artistDetail(String id) async =>
+      ArtistDetail(id: id, name: '测试歌手');
+
+  @override
+  Future<List<Song>> artistAudios(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    String sort = 'hot',
+  }) async => const [];
 
   @override
   Future<ArtistAlbumPage> artistAlbumsPage(
@@ -26,9 +41,13 @@ class _Api extends Fake implements MusicApi {
       return ArtistAlbumPage(
         albums: List.generate(
           firstPageSize,
-          (i) => ArtistAlbum(id: 'a$i', name: '专辑A$i'),
+          (i) => ArtistAlbum(
+            id: 'a$i',
+            name: '专辑A$i',
+            publishDate: '2020-01-01',
+          ),
         ),
-        hasMore: firstPageSize >= pageSize,
+        hasMore: moreAfterFirstPage || firstPageSize >= pageSize,
       );
     }
     if (page == 2) {
@@ -49,6 +68,8 @@ class _RaceApi extends Fake implements MusicApi {
   final requestedPages = <int>[];
   final page2Requests = <Completer<ArtistAlbumPage>>[];
   var page1Generation = 0;
+  var failFirstPage = false;
+  var page1HasMore = true;
 
   @override
   Future<ArtistAlbumPage> artistAlbumsPage(
@@ -58,6 +79,7 @@ class _RaceApi extends Fake implements MusicApi {
   }) {
     requestedPages.add(page);
     if (page == 1) {
+      if (failFirstPage) return Future.error(StateError('刷新失败'));
       page1Generation++;
       return Future.value(
         ArtistAlbumPage(
@@ -68,7 +90,7 @@ class _RaceApi extends Fake implements MusicApi {
               name: '第$page1Generation次第1页-$i',
             ),
           ),
-          hasMore: true,
+          hasMore: page1HasMore,
         ),
       );
     }
@@ -84,6 +106,12 @@ class _RaceApi extends Fake implements MusicApi {
 class _Auth extends Fake implements AuthController {}
 
 class _Player extends ChangeNotifier implements PlayerController {
+  @override
+  bool get isPlaying => false;
+
+  @override
+  Song? get currentSong => null;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -113,12 +141,12 @@ void main() {
     expect(find.text('专辑A0'), findsOneWidget);
 
     // 滚到底触发下一页加载。
-    await tester.drag(find.byType(GridView), const Offset(0, -6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pumpAndSettle();
     expect(api.requestedPages, [1, 2], reason: '滚动到底应加载第 2 页');
 
     // 第 2 页不满页 → 不再请求第 3 页。
-    await tester.drag(find.byType(GridView), const Offset(0, -6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pumpAndSettle();
     expect(api.requestedPages, [1, 2]);
   });
@@ -145,6 +173,78 @@ void main() {
     expect(api.requestedPages, [1]);
   });
 
+  testWidgets('预览和首个专辑页为空时仍可进入并加载下一页', (tester) async {
+    ThemeController();
+    final api = _Api(firstPageSize: 0, moreAfterFirstPage: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ArtistDetailPage(
+          api: api,
+          auth: _Auth(),
+          player: _Player(),
+          artist: const ArtistRef(id: '3520', name: '测试歌手'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看全部'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('暂无专辑'), findsNothing);
+    await tester.tap(find.text('加载更多专辑'));
+    await tester.pumpAndSettle();
+
+    expect(api.requestedPages, [1, 1, 2]);
+    expect(find.text('专辑B0'), findsOneWidget);
+  });
+
+  testWidgets('大屏大字体下仍可点按钮加载下一页', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1600, 1200);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final api = _Api(firstPageSize: 1, moreAfterFirstPage: true);
+    await tester.pumpWidget(_page(api));
+    await tester.pumpAndSettle();
+
+    expect(find.text('2020-01-01'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('加载更多专辑'));
+    await tester.pumpAndSettle();
+    expect(api.requestedPages, [1, 2]);
+    expect(find.text('专辑B0'), findsOneWidget);
+  });
+
+  testWidgets('刷新失败保留现有专辑，重试请求第 1 页', (tester) async {
+    final api = _RaceApi();
+    await tester.pumpWidget(_page(api));
+    await tester.pumpAndSettle();
+
+    api.failFirstPage = true;
+    await tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pumpAndSettle();
+    expect(find.text('第1次第1页-0'), findsOneWidget);
+    expect(api.requestedPages, [1, 1]);
+
+    api.failFirstPage = false;
+    api.page1HasMore = false;
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(api.requestedPages, [1, 1, 1]);
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.text('第2次第1页-0'), findsOneWidget);
+  });
+
   testWidgets('下拉刷新会作废在途旧分页，旧响应不得回写列表或推进页码',
       (tester) async {
     final api = _RaceApi();
@@ -153,13 +253,13 @@ void main() {
     expect(api.requestedPages, [1]);
 
     // 滚到底：第 2 页请求挂起（模拟慢请求）。
-    await tester.drag(find.byType(GridView), const Offset(0, -6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pump();
     expect(api.requestedPages, [1, 2]);
     expect(api.page2Requests, hasLength(1));
 
     // 回到顶部（真实的下拉刷新发生在顶部）。
-    await tester.drag(find.byType(GridView), const Offset(0, 6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 6000));
     await tester.pump();
 
     // 分页仍在途中时下拉刷新：必须重新请求第 1 页，而不是被 _isLoading 挡住。
@@ -183,7 +283,7 @@ void main() {
     expect(find.text('旧分页脏数据'), findsNothing);
 
     // 页码未被旧响应推进：再次滚到底仍应请求第 2 页。
-    await tester.drag(find.byType(GridView), const Offset(0, -6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pump();
     expect(
       api.requestedPages,

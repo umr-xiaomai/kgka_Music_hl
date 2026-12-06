@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
@@ -10,11 +12,16 @@ import 'package:kgka_music_hl/ui/pages/search_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Fake implements MusicApi {
+  _Api({this.hotResponse});
+
+  final Future<List<SearchHotCategory>>? hotResponse;
   var hotRequests = 0;
 
   @override
   Future<List<SearchHotCategory>> searchHotKeywords() async {
     hotRequests++;
+    final response = hotResponse;
+    if (response != null) return response;
     return const [
       SearchHotCategory(name: '热歌', keywords: []),
     ];
@@ -78,5 +85,36 @@ void main() {
     await SearchUiSettings.instance.setShowHotSearch(true);
     await tester.pumpAndSettle();
     expect(api.hotRequests, 1);
+  });
+
+  testWidgets('热搜请求未完成时关闭再打开，继续等待原请求', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = SearchUiSettings.instance;
+    settings.showHotSearch.value = true;
+    ThemeController();
+    addTearDown(() => settings.showHotSearch.value = true);
+
+    final response = Completer<List<SearchHotCategory>>();
+    final api = _Api(hotResponse: response.future);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchPage(api: api, auth: _Auth(), player: _Player()),
+      ),
+    );
+    expect(api.hotRequests, 1);
+
+    await settings.setShowHotSearch(false);
+    await tester.pump();
+    expect(find.text('热搜'), findsNothing);
+
+    await settings.setShowHotSearch(true);
+    await tester.pump();
+    expect(api.hotRequests, 1, reason: '原请求未完成时重新打开不应重复请求');
+
+    response.complete(const [
+      SearchHotCategory(name: '热歌', keywords: []),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('热搜'), findsOneWidget);
   });
 }
