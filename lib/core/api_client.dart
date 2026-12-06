@@ -37,6 +37,20 @@ class ApiClient {
         }));
   }
 
+  /// GET 并保留响应外层结构（不剥离 `data`）。
+  ///
+  /// 分页接口（如 `/artist/albums`）的总数/总页数与列表同级，被
+  /// [unwrapData] 剥离后就读取不到分页元数据。
+  Future<dynamic> getEnvelope(
+    String path, [
+    Map<String, Object?> query = const {},
+  ]) {
+    return _sendWithRetry(
+      () => _client.get(AppConfig.apiUri(path, query), headers: _headers),
+      unwrap: false,
+    );
+  }
+
   Future<dynamic> post(
     String path, {
     Map<String, Object?> query = const {},
@@ -77,6 +91,7 @@ class ApiClient {
   Future<dynamic> _sendWithRetry(
     Future<http.Response> Function() request, {
     int maxRetries = 2,
+    bool unwrap = true,
   }) async {
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -86,7 +101,7 @@ class ApiClient {
           await Future.delayed(Duration(milliseconds: 500 * (1 << attempt)));
           continue;
         }
-        return await _processResponse(response);
+        return await _processResponse(response, unwrap: unwrap);
       } on http.ClientException {
         // 网络连接异常（连接超时、断网等），重试
         if (attempt < maxRetries) {
@@ -104,7 +119,10 @@ class ApiClient {
   }
 
   /// 处理响应：更新 sessionId、校验状态码、解码 JSON。
-  Future<dynamic> _processResponse(http.Response response) {
+  Future<dynamic> _processResponse(
+    http.Response response, {
+    bool unwrap = true,
+  }) {
     final responseSessionId = response.headers['x-kg-session-id'];
     if (responseSessionId != null && responseSessionId.isNotEmpty) {
       sessionId = responseSessionId;
@@ -117,7 +135,7 @@ class ApiClient {
     }
     try {
       final decoded = jsonDecode(response.body);
-      return Future.value(unwrapData(decoded));
+      return Future.value(unwrap ? unwrapData(decoded) : decoded);
     } on FormatException {
       return Future.value(response.body);
     }

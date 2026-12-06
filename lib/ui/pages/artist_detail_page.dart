@@ -7,6 +7,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../widgets/artist_album_card.dart';
 import '../widgets/artwork.dart';
 import '../widgets/expandable_intro.dart';
 import '../widgets/favorite_button.dart';
@@ -15,6 +16,7 @@ import '../widgets/now_playing_badge.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/song_action_sheets.dart';
 import '../adaptive_layout.dart';
+import 'artist_albums_page.dart';
 import 'playlist_detail_page.dart';
 
 class ArtistDetailPage extends StatefulWidget {
@@ -37,10 +39,14 @@ class ArtistDetailPage extends StatefulWidget {
 
 class _ArtistDetailPageState extends State<ArtistDetailPage> {
   static const _pageSize = 30;
+  static const _albumPreviewSize = 20;
 
   final _scrollController = ScrollController();
   final _songs = <Song>[];
   final _albums = <ArtistAlbum>[];
+  // 专辑数量分页（issue #188）：首次只取 20 张，超出部分在
+  // 「查看全部」页按页加载，避免歌手页首屏被大量专辑拖慢。
+  var _hasMoreAlbums = false;
 
   ArtistDetail? _detail;
   String? _resolvedArtistId;
@@ -71,6 +77,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       _detail = null;
       _songs.clear();
       _albums.clear();
+      _hasMoreAlbums = false;
       _nextPage = 1;
       _hasMore = true;
       _isInitialLoading = true;
@@ -123,17 +130,24 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
           pageSize: _pageSize,
           sort: 'hot',
         ),
-        widget.api.artistAlbums(artistId, pageSize: 20),
+        widget.api.artistAlbumsPage(
+          artistId,
+          page: 1,
+          pageSize: _albumPreviewSize,
+        ),
       ]);
       if (!mounted) return;
 
       final detail = results[0] as ArtistDetail;
       final songs = results[1] as List<Song>;
-      final albums = results[2] as List<ArtistAlbum>;
+      final albumPage = results[2] as ArtistAlbumPage;
       setState(() {
         _detail = detail;
         _songs.addAll(songs);
-        _albums.addAll(albums);
+        _albums.addAll(albumPage.albums);
+        // 用接口分页元数据判断是否还有更多专辑：按预览条目数判断会被
+        // 脏数据/不足一页的歌手误判，导致「查看全部」按钮消失。
+        _hasMoreAlbums = albumPage.hasMore;
         _nextPage = 2;
         _hasMore = songs.length == _pageSize;
         _isInitialLoading = false;
@@ -208,6 +222,23 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     );
   }
 
+  void _openAllAlbums() {
+    final artistId = _resolvedArtistId;
+    if (artistId == null || artistId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ArtistAlbumsPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          artistId: artistId,
+          artistName: _detail?.name ?? widget.artist.name,
+          initialAlbums: List<ArtistAlbum>.of(_albums),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -257,11 +288,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           ),
                         ),
                       ),
-                    if (_albums.isNotEmpty)
+                    if (_albums.isNotEmpty || _hasMoreAlbums)
                       SliverToBoxAdapter(
                         child: _ArtistAlbumSection(
                           albums: _albums,
                           onTap: _openAlbum,
+                          onViewAll: _hasMoreAlbums ? _openAllAlbums : null,
                         ),
                       ),
                     SliverToBoxAdapter(
@@ -465,21 +497,39 @@ class _ArtistPosterFallback extends StatelessWidget {
 
 /// 歌手专辑横向区块。
 class _ArtistAlbumSection extends StatelessWidget {
-  const _ArtistAlbumSection({required this.albums, required this.onTap});
+  const _ArtistAlbumSection({
+    required this.albums,
+    required this.onTap,
+    required this.onViewAll,
+  });
 
   final List<ArtistAlbum> albums;
   final ValueChanged<ArtistAlbum> onTap;
 
+  /// 仅当首屏 20 张可能不全时展示「查看全部」。
+  final VoidCallback? onViewAll;
+
   @override
   Widget build(BuildContext context) {
+    final action = onViewAll == null
+        ? null
+        : TextButton(onPressed: onViewAll, child: const Text('查看全部'));
+    const headerPadding = EdgeInsets.fromLTRB(18, 0, 18, 0);
+    if (albums.isEmpty) {
+      return Padding(
+        padding: headerPadding,
+        child: AppSectionHeader(title: '专辑', action: action),
+      );
+    }
     return AppHorizontalRail<ArtistAlbum>(
       title: '专辑 ${albums.length}',
       items: albums,
       height: 168,
       itemWidth: 120,
       topPadding: 4,
-      headerPadding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
-      itemBuilder: (context, album) => _ArtistAlbumCard(
+      headerPadding: headerPadding,
+      action: action,
+      itemBuilder: (context, album) => ArtistAlbumCard(
         album: album,
         onTap: () => onTap(album),
       ),
@@ -487,51 +537,6 @@ class _ArtistAlbumSection extends StatelessWidget {
   }
 }
 
-
-class _ArtistAlbumCard extends StatelessWidget {
-  const _ArtistAlbumCard({required this.album, required this.onTap});
-
-  final ArtistAlbum album;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: SizedBox(
-        width: 120,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              child: Artwork(url: album.coverUrl, size: 120),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              album.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-            ),
-            if (album.publishDate case final date?)
-              Text(
-                date,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class _SongSectionHeader extends StatelessWidget {
   const _SongSectionHeader({required this.count, required this.onPlayAll});

@@ -10,6 +10,7 @@ import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../../services/search_history_service.dart';
+import '../../services/search_ui_settings.dart';
 import '../widgets/artwork.dart';
 import '../widgets/song_artwork.dart';
 import '../widgets/mini_player.dart';
@@ -54,7 +55,7 @@ class _SearchPageState extends State<SearchPage> {
   Timer? _debounce;
 
   List<SearchHotCategory> _hotCategories = const [];
-  var _hotLoading = true;
+  var _hotLoading = false;
   List<String> _suggestions = const [];
   bool _suggestLoading = false;
   List<Song> _results = const [];
@@ -79,6 +80,10 @@ class _SearchPageState extends State<SearchPage> {
 
   // 搜索历史
   final _historyService = SearchHistoryService();
+  final _searchUi = SearchUiSettings.instance;
+
+  /// 是否展示热搜（设置项，默认开启）。关闭时搜索页不请求也不渲染热搜。
+  bool get _showHotSearch => _searchUi.showHotSearch.value;
   List<String> _searchHistory = const [];
 
   @override
@@ -86,6 +91,7 @@ class _SearchPageState extends State<SearchPage> {
     super.initState();
     _focusNode.requestFocus();
     _focusNode.addListener(_onFocusChanged);
+    _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
     _loadHotKeywords();
     _loadSearchHistory();
     _controller.addListener(_onTextChanged);
@@ -95,10 +101,17 @@ class _SearchPageState extends State<SearchPage> {
     if (mounted) setState(() {});
   }
 
+  void _onShowHotSearchChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _loadHotKeywords();
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
     _focusNode.removeListener(_onFocusChanged);
+    _searchUi.showHotSearch.removeListener(_onShowHotSearchChanged);
     _controller.dispose();
     _focusNode.dispose();
     _resultsScrollController.dispose();
@@ -106,6 +119,8 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadHotKeywords() async {
+    if (!_showHotSearch || _hotLoading || _hotCategories.isNotEmpty) return;
+    _hotLoading = true;
     try {
       final categories = await widget.api.searchHotKeywords();
       if (mounted) {
@@ -684,7 +699,7 @@ class _SearchPageState extends State<SearchPage> {
     }
 
     if (text.isEmpty) {
-      if (_hotLoading) {
+      if (_showHotSearch && _hotLoading) {
         return const _HotSearchSkeleton();
       }
 
@@ -741,7 +756,7 @@ class _SearchPageState extends State<SearchPage> {
               ),
               const SizedBox(height: 24),
             ],
-            if (_hotCategories.isNotEmpty) ...[
+            if (_showHotSearch && _hotCategories.isNotEmpty) ...[
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -815,7 +830,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
             const SizedBox(height: 24),
           ],
-          if (_hotCategories.isEmpty)
+          if (!_showHotSearch || _hotCategories.isEmpty)
             const SizedBox.shrink()
           else
             // 热搜面板内部使用 Column + Expanded 结构，

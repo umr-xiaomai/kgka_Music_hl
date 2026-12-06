@@ -112,6 +112,126 @@ void main() {
     });
   });
 
+  group('MusicApi.artistAlbums 分页（issue #188）', () {
+    test('按 page/pagesize 请求并解析列表', () async {
+      final api = MusicApi(
+        ApiClient(
+          client: MockClient((request) async {
+            expect(request.url.path, endsWith('/artist/albums'));
+            expect(request.url.queryParameters['id'], '3520');
+            expect(request.url.queryParameters['page'], '3');
+            expect(request.url.queryParameters['pagesize'], '30');
+            return jsonResponse({
+              'data': [
+                {
+                  'album_id': 1,
+                  'album_name': '专辑A',
+                  'publish_date': '2020-01-01',
+                },
+                {'album_name': '缺少 id 的脏数据'},
+                {
+                  'album_id': 2,
+                  'album_name': '专辑B',
+                  'sizable_cover':
+                      'https://imge.kugou.com/stdmusic/{size}/b.jpg',
+                },
+              ],
+            });
+          }),
+        ),
+      );
+
+      final albums = await api.artistAlbums('3520', page: 3, pageSize: 30);
+
+      expect(albums.length, 2, reason: '缺少 id 的条目应被过滤');
+      expect(albums.first.name, '专辑A');
+      expect(albums.last.coverUrl, contains('/480/'));
+    });
+
+    /// 构造只返回固定 JSON 的接口（`/artist/albums`）。
+    MusicApi apiReturning(Object body) {
+      return MusicApi(
+        ApiClient(
+          client: MockClient((request) async {
+            expect(request.url.path, endsWith('/artist/albums'));
+            return jsonResponse(body);
+          }),
+        ),
+      );
+    }
+
+    test('用 extra.page_total 判定分页：脏数据不会提前结束', () async {
+      final api = apiReturning({
+        'data': [
+          {'album_id': 1, 'album_name': '专辑A'},
+          {'album_name': '缺少 id 的脏数据'},
+        ],
+        'total': 90,
+        'extra': {'page_total': 3, 'page': 1, 'pagesize': 30},
+      });
+
+      final page = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
+
+      expect(page.albums, hasLength(1));
+      expect(page.hasMore, isTrue, reason: '过滤后只有 1 条，但接口还有 2 页');
+      expect(page.total, 90);
+    });
+
+    test('保留嵌套 data 的列表和分页元数据', () async {
+      final api = apiReturning({
+        'status': 1,
+        'data': {
+          'albums': [
+            {'album_id': 1, 'album_name': '专辑A'},
+          ],
+          'total': 80,
+          'extra': {'page_total': 3},
+        },
+      });
+
+      final page = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
+
+      expect(page.albums.single.name, '专辑A');
+      expect(page.hasMore, isTrue);
+      expect(page.total, 80);
+    });
+
+    test('没有 page_total 时用 total 推算分页', () async {
+      final api = apiReturning({
+        'data': [
+          {'album_id': 1, 'album_name': '专辑A'},
+        ],
+        'total': 45,
+      });
+
+      final first = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
+      final second = await api.artistAlbumsPage('3520', page: 2, pageSize: 30);
+
+      expect(first.hasMore, isTrue);
+      expect(second.hasMore, isFalse, reason: '第 2 页已覆盖 45 张中的最后部分');
+      expect(first.total, 45);
+    });
+
+    test('完全没有分页元数据时按过滤前条目数判断满页', () async {
+      final items = List<Object>.generate(
+        30,
+        (i) => i < 2
+            ? {'album_name': '脏数据$i'}
+            : {'album_id': i, 'album_name': '专辑$i'},
+      );
+      final api = apiReturning({'data': items});
+
+      final page = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
+
+      expect(page.albums, hasLength(28));
+      expect(
+        page.hasMore,
+        isTrue,
+        reason: '原始一页是满的，不能因过滤后的 28 条提前结束分页',
+      );
+    });
+  });
+
   group('MusicApi.albumDetail', () {
     test('解析已解包的数组响应', () async {
       final api = MusicApi(

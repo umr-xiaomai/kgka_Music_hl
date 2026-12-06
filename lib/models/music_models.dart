@@ -2546,6 +2546,25 @@ class ArtistAlbum {
   }
 }
 
+/// 歌手专辑分页结果。
+///
+/// 分页是否结束由接口元数据（`total` / `extra.page_total`）判定，不能用
+/// 「过滤后的条目数 == pageSize」：一页里混入缺少 album_id 的脏数据时，
+/// 过滤后的数量会小于 pageSize，真实存在的下一页被提前截断。
+class ArtistAlbumPage {
+  const ArtistAlbumPage({
+    this.albums = const [],
+    this.hasMore = false,
+    this.total,
+  });
+
+  final List<ArtistAlbum> albums;
+  final bool hasMore;
+
+  /// 专辑总数（接口未提供时为 null）。
+  final int? total;
+}
+
 /// 专辑详情（`/album/detail`）。
 class AlbumDetail {
   const AlbumDetail({
