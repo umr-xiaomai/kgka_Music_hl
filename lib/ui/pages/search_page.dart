@@ -92,7 +92,14 @@ class _SearchPageState extends State<SearchPage> {
     _focusNode.requestFocus();
     _focusNode.addListener(_onFocusChanged);
     _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
-    if (_showHotSearch) _loadHotKeywords();
+    if (_showHotSearch) {
+      _loadHotKeywords();
+    } else {
+      // 启动时开关为关：不请求，同时结束骨架屏状态。否则之后在设置页
+      // 重新打开时 `_hotLoading` 仍为 true，`!_hotLoading` 条件不成立，
+      // 不会拉取热搜，界面会永久停在 loading skeleton。
+      _hotLoading = false;
+    }
     _loadSearchHistory();
     _controller.addListener(_onTextChanged);
   }
@@ -103,12 +110,19 @@ class _SearchPageState extends State<SearchPage> {
 
   void _onShowHotSearchChanged() {
     if (!mounted) return;
-    setState(() {});
-    // 打开开关且尚未加载过：立即拉取热搜。
-    if (_showHotSearch && _hotCategories.isEmpty && !_hotLoading) {
-      _hotLoading = true;
-      _loadHotKeywords();
+    if (_showHotSearch) {
+      setState(() {});
+      // 打开开关且尚未加载过：立即拉取热搜。
+      if (_hotCategories.isEmpty && !_hotLoading) {
+        _hotLoading = true;
+        _loadHotKeywords();
+      }
+      return;
     }
+    // 关闭开关：结束骨架屏状态，重新打开可重新拉取。
+    setState(() {
+      if (_hotLoading) _hotLoading = false;
+    });
   }
 
   @override

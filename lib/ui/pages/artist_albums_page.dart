@@ -4,7 +4,6 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
-import '../design_tokens.dart';
 import '../widgets/artist_album_card.dart';
 import '../widgets/toast.dart';
 import 'playlist_detail_page.dart';
@@ -51,6 +50,12 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
   var _isLoading = false;
   String? _errorMessage;
 
+  /// 数据代次：下拉刷新自增，作废所有在途的旧分页请求。
+  ///
+  /// 刷新会清空列表并把页码重置为 1；若旧请求仍在途中，它返回后会把
+  /// 旧页数据写进新列表、并把页码从 1 加到 2，造成第 1 页丢失或错页。
+  var _generation = 0;
+
   @override
   void initState() {
     super.initState();
@@ -78,27 +83,29 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
 
   Future<void> _loadNextPage() async {
     if (_isLoading || !_hasMore) return;
+    final generation = _generation;
+    final requestPage = _nextPage;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
     try {
-      final page = await widget.api.artistAlbums(
+      final page = await widget.api.artistAlbumsPage(
         widget.artistId,
-        page: _nextPage,
+        page: requestPage,
         pageSize: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
-        for (final album in page) {
+        for (final album in page.albums) {
           if (_seenIds.add(album.id)) _albums.add(album);
         }
-        _hasMore = page.length == _pageSize;
-        _nextPage++;
+        _hasMore = page.hasMore;
+        _nextPage = requestPage + 1;
         _isLoading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _isLoading = false;
         _errorMessage = error.toString();
@@ -107,6 +114,23 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
         Toast.error('专辑加载失败，请稍后重试');
       }
     }
+  }
+
+  /// 下拉刷新：作废旧代次、清空列表后重新拉第 1 页。
+  ///
+  /// 先把 `_isLoading` 复位，避免旧请求的进行中标志挡住真正的新第 1 页请求；
+  /// 旧响应因代次不匹配会被丢弃。
+  Future<void> _refresh() async {
+    _generation++;
+    setState(() {
+      _albums.clear();
+      _seenIds.clear();
+      _nextPage = 1;
+      _hasMore = true;
+      _isLoading = false;
+      _errorMessage = null;
+    });
+    await _loadNextPage();
   }
 
   void _openAlbum(ArtistAlbum album) {
@@ -194,15 +218,7 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
 
     final extraRows = _isLoading ? 1 : 0;
     return RefreshIndicator(
-      onRefresh: () async {
-        setState(() {
-          _albums.clear();
-          _seenIds.clear();
-          _nextPage = 1;
-          _hasMore = true;
-        });
-        await _loadNextPage();
-      },
+      onRefresh: _refresh,
       child: GridView.builder(
         controller: _scrollController,
         padding: EdgeInsets.fromLTRB(

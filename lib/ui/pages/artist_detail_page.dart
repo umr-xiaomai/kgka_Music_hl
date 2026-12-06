@@ -129,7 +129,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
           pageSize: _pageSize,
           sort: 'hot',
         ),
-        widget.api.artistAlbums(
+        widget.api.artistAlbumsPage(
           artistId,
           page: 1,
           pageSize: _albumPreviewSize,
@@ -139,12 +139,14 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
       final detail = results[0] as ArtistDetail;
       final songs = results[1] as List<Song>;
-      final albums = results[2] as List<ArtistAlbum>;
+      final albumPage = results[2] as ArtistAlbumPage;
       setState(() {
         _detail = detail;
         _songs.addAll(songs);
-        _albums.addAll(albums);
-        _hasMoreAlbums = albums.length >= _albumPreviewSize;
+        _albums.addAll(albumPage.albums);
+        // 用接口分页元数据判断是否还有更多专辑：按预览条目数判断会被
+        // 脏数据/不足一页的歌手误判，导致「查看全部」按钮消失。
+        _hasMoreAlbums = albumPage.hasMore;
         _nextPage = 2;
         _hasMore = songs.length == _pageSize;
         _isInitialLoading = false;
