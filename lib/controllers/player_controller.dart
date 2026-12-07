@@ -266,8 +266,15 @@ class PlayerController extends ChangeNotifier {
     Future<AudioSession> Function()? audioSessionProvider,
   }) : _audioSessionProvider =
            audioSessionProvider ?? (() => AudioSession.instance) {
-    final settingsRestore = _restoreSettings();
-    unawaited(settingsRestore);
+    // 设置恢复完成（含跨重启断连标记）前，闸门不做任何裁决：
+    // 系统媒体入口可能在冷启动时抢先到达。
+    unawaited(() async {
+      try {
+        await _restoreSettings();
+      } finally {
+        if (!_settingsRestored.isCompleted) _settingsRestored.complete();
+      }
+    }());
     unawaited(_superLyric.registerPublisher());
     _audioHandler.attachTransportControls(
       onNext: next,
@@ -279,6 +286,7 @@ class PlayerController extends ChangeNotifier {
     _audioHandler.attachPlaybackGate(
       (origin) => _guard.decide(origin, _currentRouteSnapshot()),
     );
+    _audioHandler.attachGateReady(() => _settingsRestored.future);
     _desktopLyrics.setVisibilityChangedHandler(_handleDesktopLyricsVisibility);
     _positionSub = audioPlayer.positionStream.listen((value) {
       if (!_isSeeking) {
@@ -350,7 +358,7 @@ class PlayerController extends ChangeNotifier {
     });
     // 先恢复用户的打断设置，再配置 AudioSession，避免首次播放与
     // 异步会话配置竞态，导致点歌后停在暂停状态。
-    _audioSessionReady = settingsRestore.then(
+    _audioSessionReady = _settingsRestored.future.then(
       (_) => _setupAudioSessionListeners(),
     );
     unawaited(_audioSessionReady);
@@ -2123,18 +2131,36 @@ class PlayerController extends ChangeNotifier {
         DateTime.now().difference(selfPauseAt) < const Duration(seconds: 3)) {
       return;
     }
+    // 暂停前的路由与播放意图：必须“外部输出 -> 无外部输出”才是断连。
+    // 原本就在扬声器上被系统停掉，不能归因为断连（否则会误禁后续自动播放）。
+    final routeBefore = _currentRouteSnapshot();
+    final intentSerial = _playbackIntentSerial;
     debugPrint('[KA Music][gate] unexpected engine pause; probing route');
     final snapshot = await _routeMonitor.refresh();
-    if (snapshot.known && !snapshot.hasExternalOutput) {
+    // 异步查询期间可能已开始新播放/自然播完/已有归因：放弃本次判定。
+    if (intentSerial != _playbackIntentSerial ||
+        audioPlayer.playing ||
+        audioPlayer.processingState == ProcessingState.completed ||
+        _guard.lastPause != null) {
+      debugPrint('[KA Music][gate] pause probe superseded; skip');
+      return;
+    }
+    final lostExternal = routeBefore.known &&
+        routeBefore.hasExternalOutput &&
+        snapshot.known &&
+        !snapshot.hasExternalOutput;
+    if (lostExternal) {
       debugPrint(
-        '[KA Music][gate] route lost external output -> disconnect hold',
+        '[KA Music][gate] route lost external output '
+        '(${routeBefore.short} -> ${snapshot.short}) -> disconnect hold',
       );
       _cancelAutomaticResume();
       _guard.recordPause(PauseCause.disconnect, snapshot);
       _persistDisconnectPause(true);
     } else {
       debugPrint(
-        '[KA Music][gate] unexpected pause, route=${snapshot.short} (no action)',
+        '[KA Music][gate] unexpected pause, route=${routeBefore.short}'
+        ' -> ${snapshot.short} (no action)',
       );
     }
   }
@@ -2818,6 +2844,12 @@ class PlayerController extends ChangeNotifier {
     }
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ?? true;
+    // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则「开机自启播放」
+    // 与系统媒体入口会在扬声器上放行（B6 的跨重启语义）。
+    if (prefs.getBool(_disconnectPauseKey) ?? false) {
+      _guard.recordPause(PauseCause.disconnect, _currentRouteSnapshot());
+      debugPrint('[KA Music][gate] restored disconnect hold from disk');
+    }
     _audioHandler.setBluetoothLyricsTitleSync(
       bluetoothLyricsEnabled && bluetoothLyricsTitleSyncEnabled,
     );
@@ -3627,20 +3659,17 @@ class PlayerController extends ChangeNotifier {
   /// 在恢复队列后加载并准备播放当前歌曲（默认不自动播放，仅预加载）。
   ///
   /// [autoPlay] 为 true 时（“恢复上次播放列表”开机模式）加载完成后立即播放；
-  /// 但若上次运行因耳机/蓝牙断开而暂停（B6 持久化标记），降级为仅预加载，
-  /// 不得在扬声器上自动恢复。
+  /// 是否真的允许出声由统一闸门决定：冷启动恢复的断连挂起会在扬声器上
+  /// 推迟自动起播，路由已回到外部设备时则正常恢复。
   Future<void> prepareRestoredSong({
     bool autoPlay = false,
     Song? expectedSong,
   }) async {
+    await _settingsRestored.future;
     final song = expectedSong ?? currentSong;
     if (song == null ||
         (expectedSong != null && !identical(currentSong, expectedSong))) {
       return;
-    }
-    // B6：断连暂停标记跨重启生效。
-    if (autoPlay && await isPausedByDisconnect()) {
-      autoPlay = false;
     }
     final intentSerial = _playbackIntentSerial;
     final requestSerial = _beginSourceChange(

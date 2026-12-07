@@ -254,8 +254,8 @@ class PlaybackGuard extends ChangeNotifier {
   /// 外部输出路由重新确认可用（设备回连/插入）。
   ///
   /// 返回是否产生了「可自动恢复」的唤醒信号：
-  /// - 断连暂停：路由回来了，解除挂起（配合 autoResumeAfterInterruption
-  ///   决定是否真的恢复）；
+  /// - 断连暂停：路由回来了，可以尝试恢复（配合 autoResumeAfterInterruption
+  ///   决定是否真的恢复）；归因本身保留到起播确认后再清；
   /// - B4 场景：打断结束后的自动恢复因「路由尚未回到耳机」被 defer，
   ///   现在路由恢复——唤醒该次被推迟的恢复。
   bool recordRouteReady(AudioRouteSnapshot snapshot) {
@@ -268,11 +268,9 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput == snapshot.hasExternalOutput ||
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
-          // 安全上下文已重建：断连归因必须随之清除。否则重连自动恢复
-          // 成功后归因仍是 disconnect，重启时会被当成「断连暂停」而
-          // 禁止自动播放（持久化标记也只有这里能被真正解除）。
-          _lastPause = null;
-          _routeAtPause = null;
+          // 只给「可恢复」信号，不在这里清除归因：真正续播可能因焦点
+          // 占用/起播失败而未发生，提前清会让内存与磁盘标记不一致。
+          // 归因由 _startPlayback 在确认起播成功后统一清除。
           notifyListeners();
           return true;
         }

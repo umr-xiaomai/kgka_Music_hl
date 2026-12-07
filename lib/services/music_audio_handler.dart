@@ -77,6 +77,7 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPause = null;
     _onPlay = null;
     _gateDecide = null;
+    _gateReady = null;
   }
 
   /// 播放闸门：返回当前来源是否允许出声（B3 修复）。
@@ -89,6 +90,16 @@ class MusicAudioHandler extends BaseAudioHandler
   /// 由 PlayerController 注入播放闸门。
   void attachPlaybackGate(PlayDecision Function(PlayOrigin origin) decide) {
     _gateDecide = decide;
+  }
+
+  /// 闸门前置条件：等设置（含跨重启的断连标记）恢复后再做裁决。
+  ///
+  /// 系统媒体会话可能在冷启动设置尚未读完时到达，若直接裁决会因
+  /// 内存闸门为空而放行到扬声器。
+  Future<void> Function()? _gateReady;
+
+  void attachGateReady(Future<void> Function() ready) {
+    _gateReady = ready;
   }
 
   /// 当前歌曲是否已收藏（null 表示未接入收藏能力）。
@@ -316,6 +327,7 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   Future<void> _play(PlayOrigin origin, {required bool internal}) async {
+    await _gateReady?.call();
     final gate = _gateDecide;
     if (gate != null) {
       final decision = gate(origin);

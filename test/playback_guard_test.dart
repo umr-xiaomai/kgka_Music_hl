@@ -286,17 +286,19 @@ void main() {
       expect(guard.recordRouteReady(_bluetooth), isFalse);
     });
 
-    test('断连恢复后清除归因，automatic 不再被旧断连挂起', () {
+    test('断连恢复只发唤醒信号，归因保留到真正起播后再清', () {
       final guard = PlaybackGuard();
       guard.recordPause(PauseCause.disconnect, _bluetooth);
       expect(guard.recordRouteReady(_bluetooth), isTrue);
       expect(
         guard.lastPause,
-        isNull,
-        reason: '重连后仍保留 disconnect 归因会在重启时误禁自动播放',
+        PauseCause.disconnect,
+        reason: '提前清归因会在续播失败时造成内存与磁盘不一致',
       );
-      // 归因已清除：后续路由暂时未知（如刚启动）也应按正常状态裁决。
-      expect(guard.decide(PlayOrigin.automatic, _unknown), PlayDecision.allow);
+      // 路由已回外部输出，automatic 可以尝试续播。
+      expect(guard.decide(PlayOrigin.automatic, _bluetooth), PlayDecision.allow);
+      // 但扬声器上仍必须挂起，直到起播成功（_startPlayback 清归因）。
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.defer);
     });
 
     test('routeReady 未达成时保留断连挂起', () {
