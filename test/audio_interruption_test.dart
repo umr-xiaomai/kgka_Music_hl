@@ -1417,5 +1417,60 @@ void main() {
         reason: '恢复成功后必须清除标记，否则重启会再次禁止自动播放',
       );
     });
+
+    test('自然播完之后通话结束仍自动恢复（复审问题 4）', () async {
+      await Future<void>.delayed(Duration.zero);
+      // 先真正起播，再让这首歌自然播完（会话内非常常见的事件）。
+      await routePlayer.play();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      routeHandler.audioPlayer.finishNaturally();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      // 自动切下一首：走统一闸门出口重新起播。
+      await routePlayer.togglePlay();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+
+      // 来电：焦点丢失 → 暂停。
+      routeSession.interrupt(true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(routeHandler.audioPlayer.playing, isFalse);
+
+      // 通话结束：默认开启「打断结束自动恢复」。
+      routeSession.interrupt(false);
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(
+        routeHandler.audioPlayer.playing,
+        isTrue,
+        reason: '自然播完的陈旧归因不得吞掉打断恢复资格',
+      );
+    });
+
+    test('自然播完之后无事件的被动停止仍归因断连（复审问题 4）', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeSession.addBluetoothMediaDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      // 蓝牙耳机上播放 → 一首歌自然播完 → 下一首继续播。
+      await routePlayer.play();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      routeHandler.audioPlayer.finishNaturally();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await routePlayer.togglePlay();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+
+      // 模拟 MIUI：拔蓝牙既无 becomingNoisy 也无设备事件，AudioTrack 被系统停掉。
+      routeSession.currentDevices = {};
+      routeHandler.audioPlayer.setPlaying(false);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isTrue,
+        reason: '被动暂停兜底不能因上一首已播完而失效',
+      );
+    });
   });
 }

@@ -251,6 +251,26 @@ class PlaybackGuard extends ChangeNotifier {
     }
   }
 
+  /// 播放已真正起播：清除只描述「上一次为何停下」的非阻塞归因。
+  ///
+  /// [PauseCause.completion]（自然播完）与 [PauseCause.interruption]
+  /// （焦点被打断）都是事后解释，一旦成功起播就不再成立。若一直保留：
+  /// 播放器的被动暂停兜底会因为「已有归因」在会话内播完第一首歌后
+  /// 永久失效，来电结束的自动恢复资格也会被一并吞掉。
+  ///
+  /// [PauseCause.user]/[PauseCause.disconnect] 有各自的解锁路径
+  /// （[recordUserPlay] 与起播确认后的 [resolveDisconnectHold]），
+  /// 语义不同，不在此清除。
+  void markPlaybackStarted() {
+    if (_lastPause == PauseCause.completion ||
+        _lastPause == PauseCause.interruption) {
+      _lastPause = null;
+      _routeAtPause = null;
+      _resumeAfterInterruption = false;
+      notifyListeners();
+    }
+  }
+
   /// 外部输出路由重新确认可用（设备回连/插入）。
   ///
   /// 返回是否产生了「可自动恢复」的唤醒信号：

@@ -310,6 +310,56 @@ void main() {
     });
   });
 
+  group('markPlaybackStarted', () {
+    test('清除自然播完的陈旧归因，不再拦截后续归因与判定', () {
+      final guard = PlaybackGuard();
+      guard.recordPause(PauseCause.completion, _speaker);
+      expect(guard.lastPause, PauseCause.completion);
+
+      guard.markPlaybackStarted();
+
+      expect(guard.lastPause, isNull);
+      // 旧实现在此处保留 completion，导致断连探测与打断恢复永久失效。
+      expect(guard.recordRouteReady(_bluetooth), isFalse);
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.allow);
+    });
+
+    test('清除打断归因与恢复资格（成功起播即已恢复）', () {
+      final guard = PlaybackGuard();
+      guard.recordInterruptionBegin(
+        InterruptionPhase.transient,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(guard.resumeAfterInterruption, isTrue);
+
+      guard.markPlaybackStarted();
+
+      expect(guard.lastPause, isNull);
+      expect(guard.resumeAfterInterruption, isFalse);
+    });
+
+    test('保留用户暂停与断连挂起（各有独立解锁路径）', () {
+      final userGuard = PlaybackGuard();
+      userGuard.recordPause(PauseCause.user, _speaker);
+      userGuard.markPlaybackStarted();
+      expect(userGuard.lastPause, PauseCause.user);
+      expect(
+        userGuard.decide(PlayOrigin.automatic, _speaker),
+        PlayDecision.defer,
+      );
+
+      final disconnectGuard = PlaybackGuard();
+      disconnectGuard.recordPause(PauseCause.disconnect, _bluetooth);
+      disconnectGuard.markPlaybackStarted();
+      expect(disconnectGuard.lastPause, PauseCause.disconnect);
+      expect(
+        disconnectGuard.decide(PlayOrigin.automatic, _speaker),
+        PlayDecision.defer,
+      );
+    });
+  });
+
   group('recordUserPlay', () {
     test('清除用户/断连暂停状态（但不清除打断恢复资格）', () {
       final guard = PlaybackGuard();
