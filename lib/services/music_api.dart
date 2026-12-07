@@ -1375,17 +1375,44 @@ class MusicApi {
             : NeteaseUrlFailure.network,
       );
     }
-    final items = asList(raw is Map ? root['data'] : raw);
-    if (items.isEmpty || items.first is! Map) {
+    // 区分「服务明确返回不可用」与「响应结构异常」：
+    // data 缺失/空数组 = 服务说没有；data 不是数组、条目不是对象 = 结构异常。
+    final dataRaw = raw is Map ? root['data'] : raw;
+    if (dataRaw == null) {
       return const NeteaseSongUrlResult.failure(
         NeteaseUrlFailure.unavailable,
       );
     }
+    if (dataRaw is! List) {
+      debugPrint('[KA Music][netease] malformed data type: ${dataRaw.runtimeType}');
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
+    if (dataRaw.isEmpty) {
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.unavailable,
+      );
+    }
+    if (dataRaw.first is! Map) {
+      debugPrint('[KA Music][netease] malformed item type');
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
 
-    final item = asMap(items.first);
-    // 响应歌曲 ID 必须与请求一致，防止代理返回错曲/错位结果。
-    final itemId = asInt(item['id']);
-    if (itemId != null && itemId.toString() != songId) {
+    final item = asMap(dataRaw.first);
+    // 成功条目必须能确认「响应对应哪首歌」：缺 ID、非数字、非正数或与
+    // 请求不一致，即使地址在白名单内也不能播放（防止代理错位/脏响应）。
+    final rawId = item['id'];
+    final itemId = asInt(rawId);
+    if (rawId == null || itemId == null || itemId <= 0) {
+      debugPrint('[KA Music][netease] missing/invalid id: $rawId');
+      return const NeteaseSongUrlResult.failure(
+        NeteaseUrlFailure.invalidResponse,
+      );
+    }
+    if (itemId.toString() != songId) {
       debugPrint('[KA Music][netease] id mismatch $itemId != $songId');
       return const NeteaseSongUrlResult.failure(
         NeteaseUrlFailure.invalidResponse,

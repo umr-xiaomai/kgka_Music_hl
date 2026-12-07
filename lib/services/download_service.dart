@@ -148,10 +148,11 @@ class DownloadService {
     return dir;
   }
 
-  /// 文件命名：{歌手}-{歌曲名}{音源标识}.{ext}
+  /// 文件命名：{歌手}-{歌曲名}{音源}[{音质}]-{歌曲标识}.{ext}
   ///
-  /// 跨音源同名歌曲（网易云 / 酷狗）不能共用文件名：同名时目标文件与
-  /// `.part` 会互相覆盖，断点续传也可能接到另一首歌的残留字节上。
+  /// 不能只用「歌手-歌名」：同一音源下同名不同 ID 的两首歌，以及同一首歌
+  /// 的不同音质（无损被服务降级为 MP3 后与标准音质同扩展名）都会指向同一
+  /// 目标文件与 `.part`，造成互相覆盖或删除误伤。
   String fileNameFor(Song song, AudioQuality quality) {
     final ext = quality == AudioQuality.lossless ? 'flac' : 'mp3';
     final safeArtist = _sanitizeFileName(song.artist);
@@ -159,13 +160,25 @@ class DownloadService {
     final base = (safeArtist.isNotEmpty && safeTitle.isNotEmpty)
         ? '$safeArtist-$safeTitle'
         : song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-    // 酷狗是默认音源，保持原文件名不变；其它音源加标签区分。
+    // 酷狗是默认音源，不加来源标签；其它音源加标签区分。
     final sourceTag = switch (song.source) {
       SongSource.netease => '[网易云]',
       SongSource.local => '[本地]',
       SongSource.kugou => '',
     };
-    return '$base$sourceTag.$ext';
+    final qualityTag = switch (quality) {
+      AudioQuality.lossless => '无损',
+      AudioQuality.high => '高品',
+      AudioQuality.standard => '标准',
+    };
+    // 稳定歌曲标识：hash 唯一（网易云为 ne_<id>）；截取尾部避免文件名过长。
+    final identity = (song.hash.isNotEmpty ? song.hash : song.id)
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final shortId = identity.length > 10
+        ? identity.substring(identity.length - 10)
+        : identity;
+    final idTag = shortId.isEmpty ? '' : '-$shortId';
+    return '$base$sourceTag[$qualityTag]$idTag.$ext';
   }
 
   /// 移除文件名中不合法的字符。

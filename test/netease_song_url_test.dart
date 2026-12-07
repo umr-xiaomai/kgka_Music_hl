@@ -188,6 +188,7 @@ void main() {
           'code': 200,
           'data': [
             {
+              'id': 347230,
               'url': 'http://m802.music.126.net/demo/ok.mp3',
               'size': 720813,
             },
@@ -216,6 +217,7 @@ void main() {
         return jsonResponse({
           'data': [
             {
+              'id': 1,
               'url': 'http://m800.music.126.net/a.mp3',
               'size': 720813,
             },
@@ -280,6 +282,60 @@ void main() {
 
       final result = await api.neteaseSongUrlDetailed(song);
       expect(result.failure, NeteaseUrlFailure.invalidResponse);
+    });
+
+    test('缺失歌曲 ID 的成功条目按响应异常拒绝', () async {
+      final api = apiWyy((uri) async {
+        return jsonResponse({
+          'code': 200,
+          'data': [
+            {
+              'url': 'http://m802.music.126.net/no-id.mp3',
+              'size': 720813,
+            },
+          ],
+        });
+      });
+
+      final result = await api.neteaseSongUrlDetailed(song);
+      expect(result.playUrl, isNull);
+      expect(result.failure, NeteaseUrlFailure.invalidResponse);
+    });
+
+    test('非法（非数字）歌曲 ID 同样拒绝', () async {
+      final api = apiWyy((uri) async {
+        return jsonResponse({
+          'code': 200,
+          'data': [
+            {
+              'id': 'abc',
+              'url': 'http://m802.music.126.net/bad-id.mp3',
+            },
+          ],
+        });
+      });
+
+      final result = await api.neteaseSongUrlDetailed(song);
+      expect(result.playUrl, isNull);
+      expect(result.failure, NeteaseUrlFailure.invalidResponse);
+    });
+
+    test('data 结构异常与服务明确无可用分开归类', () async {
+      final malformed = apiWyy((uri) async {
+        return jsonResponse({'code': 200, 'data': 'oops'});
+      });
+      expect(
+        (await malformed.neteaseSongUrlDetailed(song)).failure,
+        NeteaseUrlFailure.invalidResponse,
+      );
+
+      final empty = apiWyy((uri) async {
+        return jsonResponse({'code': 200, 'data': []});
+      });
+      expect(
+        (await empty.neteaseSongUrlDetailed(song)).failure,
+        NeteaseUrlFailure.unavailable,
+      );
     });
 
     test('只带 fragmentType 或 start>0 的片段同样判为试听', () async {
