@@ -962,6 +962,9 @@ class PlayerController extends ChangeNotifier {
     // 解除，持久化标记一并清除。此前 automatic 恢复成功后仍保留标记，
     // 导致下次重启继续被判为「断连暂停」而禁止自动播放。
     if (audioPlayer.playing) {
+      // 起播确认：自然播完/打断这两类「上一次为何停下」的归因到此过期。
+      // 保留它们会让被动暂停兜底与打断恢复资格在会话内永久失效。
+      _guard.markPlaybackStarted();
       if (_guard.lastPause == PauseCause.disconnect) {
         _guard.resolveDisconnectHold();
       }
