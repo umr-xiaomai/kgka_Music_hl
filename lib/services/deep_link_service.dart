@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../controllers/auth_controller.dart';
 import '../controllers/player_controller.dart';
+import '../models/music_models.dart';
 import '../services/music_api.dart';
 import '../services/playback_guard.dart';
 import '../ui/widgets/toast.dart';
@@ -117,8 +118,20 @@ class DeepLinkService {
         onOpenPlayer?.call();
       } else if (actionHost == 'favorite') {
         // 小部件收藏按钮：切换当前歌曲收藏。
-        final song = player.currentSong;
-        if (song == null) return;
+        // 冷启动场景：队列与会话恢复是异步的，深链可能在恢复完成前到达。
+        // 等待两者就绪（最多 5 秒），避免 currentSong 为 null 静默失败、
+        // 或 auth 未恢复而误报「未登录」。
+        Song? song = player.currentSong;
+        var loggedIn = auth?.isLoggedIn ?? false;
+        for (var i = 0; i < 25 && (song == null || !loggedIn); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          song = player.currentSong;
+          loggedIn = auth?.isLoggedIn ?? false;
+        }
+        if (song == null) {
+          Toast.info('没有正在播放的歌曲');
+          return;
+        }
         if (auth == null || !auth.isLoggedIn) {
           Toast.info('请先在 App 内登录后再收藏');
           return;
