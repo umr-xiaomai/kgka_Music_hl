@@ -125,7 +125,16 @@ class FavoriteBadge extends StatelessWidget {
             color: (isDark ? const Color(0xFF1E2433) : Colors.white).withValues(
               alpha: .92,
             ),
-            shape: const CircleBorder(),
+            // 2dp 与唱片背景同色的描边：角标压在进度环上时形成清晰分层，
+            // 避免看起来像「糊在环上」。
+            shape: CircleBorder(
+              side: BorderSide(
+                color: isDark
+                    ? const Color(0xFF11161F)
+                    : Colors.white.withValues(alpha: .95),
+                width: 2,
+              ),
+            ),
             elevation: 2,
             shadowColor: Colors.black.withValues(alpha: .28),
             child: InkWell(
@@ -135,18 +144,20 @@ class FavoriteBadge extends StatelessWidget {
                   : null,
               child: SizedBox.square(
                 dimension: size,
-                child: Icon(
-                  liked
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                  size: size * .58,
-                  color: liked
-                      ? Colors.redAccent
-                      : (enabled
-                            ? colorScheme.onSurfaceVariant
-                            : colorScheme.onSurfaceVariant.withValues(
-                                alpha: .4,
-                              )),
+                child: Center(
+                  child: Icon(
+                    liked
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    size: size * .62,
+                    color: liked
+                        ? Colors.redAccent
+                        : (enabled
+                              ? colorScheme.onSurfaceVariant
+                              : colorScheme.onSurfaceVariant.withValues(
+                                  alpha: .4,
+                                )),
+                  ),
                 ),
               ),
             ),

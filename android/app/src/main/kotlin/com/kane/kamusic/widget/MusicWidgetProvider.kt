@@ -135,7 +135,12 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_time_total, "")
             }
 
-            views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context))
+            // 点击整块小部件直达播放页（与封面/标题一致）；
+            // 没有歌曲时 DeepLink 侧仍会打开 App 首页。
+            views.setOnClickPendingIntent(
+                R.id.widget_root,
+                deepLinkIntent(context, "kgka://player", 1),
+            )
             views.setOnClickPendingIntent(
                 R.id.widget_cover,
                 deepLinkIntent(context, "kgka://player", 10),
@@ -166,13 +171,6 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
         private const val FLAGS =
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-
-        private fun openAppIntent(context: Context): PendingIntent {
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?: Intent(context, MainActivity::class.java)
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            return PendingIntent.getActivity(context, 1, launch, FLAGS)
-        }
 
         private fun deepLinkIntent(
             context: Context,

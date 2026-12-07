@@ -7,6 +7,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../pages/player_page.dart';
+import 'badge_aware_progress_ring.dart';
 import 'favorite_button.dart';
 import 'song_artwork.dart';
 
@@ -208,18 +209,10 @@ class _MiniPlayerState extends State<MiniPlayer>
                                           ? (positionMs / durationMs)
                                           : 0.0)
                                       .clamp(0.0, 1.0);
-                                  return SizedBox.square(
-                                    dimension: 46,
-                                    child: CircularProgressIndicator(
-                                      value: progress,
-                                      strokeWidth: 2.2,
-                                      strokeCap: StrokeCap.round,
-                                      valueColor:
-                                          AlwaysStoppedAnimation<Color>(
-                                        colorScheme.primary,
-                                      ),
-                                      backgroundColor: Colors.transparent,
-                                    ),
+                                  return BadgeAwareProgressRing(
+                                    progress: progress,
+                                    color: colorScheme.primary,
+                                    size: 46,
                                   );
                                 },
                               ),
@@ -283,13 +276,15 @@ class _MiniPlayerState extends State<MiniPlayer>
                                   ),
                                 ),
                               ),
+                              // 收藏角标：压在唱片右下角、略微跨出 CD 边缘，
+                              // 加白描边与背景层叠，避免和进度环视觉粘连。
                               Positioned(
-                                right: 1,
-                                bottom: 1,
+                                right: -3,
+                                bottom: -3,
                                 child: FavoriteBadge(
                                   song: song,
                                   auth: widget.auth,
-                                  size: 22,
+                                  size: 26,
                                 ),
                               ),
                             ],

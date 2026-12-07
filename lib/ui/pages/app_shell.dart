@@ -12,6 +12,7 @@ import '../../services/cache_service.dart';
 import '../../services/app_events.dart';
 import '../../services/music_api.dart';
 import '../widgets/liquid_glass_ui.dart';
+import '../widgets/badge_aware_progress_ring.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
@@ -69,6 +70,12 @@ class _AppShellState extends State<AppShell>
       duration: const Duration(milliseconds: 300),
     );
     AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
+    // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
+    if (AppEvents.consumePendingOpenPlayer()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPlayer();
+      });
+    }
   }
 
   void _onOpenPlayerRequest() {
@@ -966,17 +973,10 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                         final progress =
                             (durationMs > 0 ? (positionMs / durationMs) : 0.0)
                                 .clamp(0.0, 1.0);
-                        return SizedBox.square(
-                          dimension: 46,
-                          child: CircularProgressIndicator(
-                            value: hasSong ? progress : 0.0,
-                            strokeWidth: 2.2,
-                            strokeCap: StrokeCap.round,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              colorScheme.primary,
-                            ),
-                            backgroundColor: Colors.transparent,
-                          ),
+                        return BadgeAwareProgressRing(
+                          progress: hasSong ? progress : 0.0,
+                          color: colorScheme.primary,
+                          size: 46,
                         );
                       },
                     ),
@@ -1047,16 +1047,18 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                               ),
                       ),
                     ),
-                    if (song != null)
-                      Positioned(
-                        right: -6,
-                        top: -6,
-                        child: FavoriteBadge(
-                          song: song,
-                          auth: widget.auth,
-                          size: 22,
+                      if (song != null)
+                        // 收藏角标：右下角、略跨出 CD，与进度环（左上起点）
+                        // 分置对角，避免遮挡。
+                        Positioned(
+                          right: -4,
+                          bottom: -4,
+                          child: FavoriteBadge(
+                            song: song,
+                            auth: widget.auth,
+                            size: 26,
+                          ),
                         ),
-                      ),
                   ],
                 ),
               ),
