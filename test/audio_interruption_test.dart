@@ -1275,6 +1275,44 @@ void main() {
       expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
     });
 
+    test('冷启动时耳机已连接：挂起不阻止外部路由上的自动恢复', () async {
+      // 上次因断连暂停落盘，但本次开机前耳机已经连上。
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('playback.paused_by_disconnect', true);
+
+      final rebootHandler = _Handler();
+      final rebootSession = _Session();
+      rebootSession.addBluetoothMediaDevice();
+      routePlayer.dispose();
+      routePlayer = PlayerController(
+        api,
+        rebootHandler,
+        audioSessionProvider: () async => rebootSession,
+      );
+      const song = Song(
+        id: '1',
+        title: 'Route',
+        artist: 'Artist',
+        hash: 'ROUTE',
+        source: SongSource.kugou,
+      );
+      routePlayer.currentSong = song;
+      api.url = Completer<PlayUrl>()
+        ..complete(const PlayUrl(url: 'https://example.test/a.mp3', hash: 'ROUTE'));
+      // 等设置恢复与路由确认（防抖 250ms）都完成。
+      await routePlayer.settingsRestored;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      // 外部路由上 automatic 不被挂起拦截：安全上下文已重建。
+      await routePlayer.playSong(song, queue: [song], userInitiated: false);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(rebootHandler.audioPlayer.playing, isTrue);
+
+      // 起播成功后标记清除，下次重启不再误判。
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
+    });
+
     test('扬声器上的被动停止不归因为断连（复审问题 2）', () async {
       await Future<void>.delayed(Duration.zero);
       routeSession.currentDevices = {}; // 按钮在扬声器上听歌
