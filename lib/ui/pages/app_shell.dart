@@ -9,6 +9,7 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../services/cache_service.dart';
+import '../../services/app_events.dart';
 import '../../services/music_api.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/favorite_button.dart';
@@ -67,10 +68,17 @@ class _AppShellState extends State<AppShell>
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
+    AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
+  }
+
+  void _onOpenPlayerRequest() {
+    if (!mounted) return;
+    _openPlayer();
   }
 
   @override
   void dispose() {
+    AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
     _playerController.dispose();
     super.dispose();
   }

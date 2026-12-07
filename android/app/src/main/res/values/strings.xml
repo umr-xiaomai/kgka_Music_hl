@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_music_small_desc">KaMusic 紧凑播放条（4x1）</string>
+    <string name="widget_music_medium_desc">KaMusic 正在播放（4x2）</string>
+    <string name="widget_music_large_desc">KaMusic 大卡播放（4x4）</string>
+</resources>

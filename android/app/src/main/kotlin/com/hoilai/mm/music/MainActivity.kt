@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.kane.kamusic.widget.BaseMusicWidgetProvider
+import com.kane.kamusic.widget.WidgetStateStore
 import com.ryanheise.audioservice.AudioServiceActivity
 import com.hchen.superlyricapi.SuperLyricHelper
 import com.hchen.superlyricapi.SuperLyricData
@@ -47,6 +49,7 @@ class MainActivity : AudioServiceActivity() {
     private var dynamicsProcessingSessionId: Int? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var deepLinkChannel: MethodChannel? = null
+    private var widgetChannel: MethodChannel? = null
     private var initialDeepLink: String? = null
 
     companion object {
@@ -106,6 +109,26 @@ class MainActivity : AudioServiceActivity() {
         intent?.dataString?.let {
             if (it.startsWith("kgka://")) {
                 initialDeepLink = it
+            }
+        }
+
+        // 桌面小部件状态同步：Flutter 推送当前歌曲/播放态/封面/收藏。
+        widgetChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "kgka_music_hl/widget"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "update" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args != null) {
+                            WidgetStateStore.save(this@MainActivity, args)
+                            BaseMusicWidgetProvider.updateAll(this@MainActivity)
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
             }
         }
 
