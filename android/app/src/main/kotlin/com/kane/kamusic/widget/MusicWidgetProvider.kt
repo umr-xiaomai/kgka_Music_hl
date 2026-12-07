@@ -26,7 +26,8 @@ import kotlin.math.min
  * - 点击封面/标题 → 打开播放页（kgka://player）；
  * - 上一首/播放暂停/下一首 → 发系统媒体按键，交给 audio_service 处理，
  *   自动继承 PlaybackGuard 的路由/焦点拦截规则；
- * - 收藏 → kgka://favorite，由 Flutter 侧切换收藏（未登录会提示）。
+ * - 收藏 → 后台 MediaSession 自定义动作 toggleFavorite（与系统媒体
+ *   通知的收藏按钮同通路），不切换前台；AudioService 未运行时忽略。
  */
 abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
@@ -157,7 +158,7 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(
                 R.id.widget_favorite,
-                deepLinkIntent(context, "kgka://favorite", 30),
+                favoriteIntent(context),
             )
 
             manager.updateAppWidget(widgetId, views)
@@ -193,6 +194,14 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             }
             return PendingIntent.getBroadcast(context, requestCode, intent, FLAGS)
+        }
+
+        // 收藏：后台 MediaSession 自定义动作，不打开 Activity。
+        private fun favoriteIntent(context: Context): PendingIntent {
+            val intent = Intent(WidgetFavoriteReceiver.ACTION).apply {
+                setClass(context, WidgetFavoriteReceiver::class.java)
+            }
+            return PendingIntent.getBroadcast(context, 30, intent, FLAGS)
         }
 
         private fun formatTime(ms: Long): String {
