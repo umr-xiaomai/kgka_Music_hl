@@ -39,9 +39,9 @@ void main() {
       expect(url.actualQualityLabel, '128K');
     });
 
-    test('缺失 br/ext 时返回空标签（不误报）', () {
+    test('无 br 且直链无扩展名时返回空标签（不误报）', () {
       final url = PlayUrl.fromJson({
-        'url': ['https://example.com/song.mp3'],
+        'url': ['https://example.com/song'],
         'hash': 'ABC',
       });
       expect(url.actualBr, isNull);
@@ -59,6 +59,50 @@ void main() {
       // 请求的是 FLAC 但服务端只给了 320K mp3 —— 这就是「假无损」
       expect(url.actualQualityLabel, '320K');
       expect(url.actualFormat, isNot('flac'));
+    });
+  });
+
+  group('酷狗直链格式推断（服务端不回码率）', () {
+    test('无 ext 字段时从直链后缀推断容器格式', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/path/song.flac?sign=abc&t=1'],
+        'hash': 'H',
+      });
+      expect(url.actualBr, isNull);
+      expect(url.actualFormat, 'flac');
+    });
+
+    test('请求无损却拿到 mp3 时提示降级', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+      });
+      expect(url.labelFor(AudioQuality.lossless), 'MP3');
+    });
+
+    test('请求无损确实拿到 flac 时不提示降级', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.flac'],
+        'hash': 'H',
+      });
+      expect(url.labelFor(AudioQuality.lossless), 'FLAC');
+    });
+
+    test('请求 320K 拿到 mp3 不产生无意义提示', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+      });
+      expect(url.labelFor(AudioQuality.high), '');
+    });
+
+    test('码率优先于格式推断', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 320,
+      });
+      expect(url.labelFor(AudioQuality.lossless), '320K');
     });
   });
 

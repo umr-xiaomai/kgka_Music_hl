@@ -1554,20 +1554,65 @@ class PlayUrl {
   final String? actualFormat;
 
   /// 根据实际码率推断人类可读的音质档位。
-  String get actualQualityLabel {
-    if (actualBr == null) return '';
-    if (actualBr! >= 900) return 'FLAC';
-    if (actualBr! >= 300) return '320K';
-    return '${actualBr}K';
+  String get actualQualityLabel =>
+      qualityLabelFor(br: actualBr, format: null, requested: null);
+
+  /// 实际音质标签：优先用服务端回传码率，缺失时退化为容器格式判断。
+  String labelFor(AudioQuality requested) =>
+      qualityLabelFor(br: actualBr, format: actualFormat, requested: requested);
+
+  /// 统一的实际档位推导（供控制器直接调用，免去临时构造对象）。
+  ///
+  /// - 有码率：按码率分档（网易云 `/song/url` 会返回 br）。
+  /// - 无码率、有格式：仅在**请求无损却拿到非无损容器**时才提示，
+  ///   否则返回空串——避免把「320K → MP3」这类无差别情况显示成降级。
+  static String qualityLabelFor({
+    int? br,
+    String? format,
+    AudioQuality? requested,
+  }) {
+    if (br != null) {
+      if (br >= 900) return 'FLAC';
+      if (br >= 300) return '320K';
+      return '${br}K';
+    }
+    final fmt = format?.toLowerCase();
+    if (fmt == null || fmt.isEmpty) return '';
+    if (fmt == 'flac') return 'FLAC';
+    if (requested == AudioQuality.lossless) return fmt.toUpperCase();
+    return '';
+  }
+
+  /// 从播放直链后缀推断容器格式。
+  ///
+  /// 酷狗 `/song/url` 的响应只有 url/hash/priv_status，没有格式字段，
+  /// 只能靠直链后缀判断，用于识别「请求无损却被降级成 mp3」的情况。
+  static String? formatFromUrl(String url) {
+    if (url.isEmpty) return null;
+    final path = Uri.tryParse(url)?.path ?? url;
+    final dot = path.lastIndexOf('.');
+    if (dot < 0 || dot == path.length - 1) return null;
+    final ext = path.substring(dot + 1).toLowerCase();
+    return switch (ext) {
+      'flac' => 'flac',
+      'mp3' => 'mp3',
+      'm4a' || 'mp4' => 'm4a',
+      'wav' => 'wav',
+      'ape' => 'ape',
+      _ => null,
+    };
   }
 
   factory PlayUrl.fromJson(Map<String, dynamic> json) {
     final urls = asList(json['url']).whereType<String>().toList();
+    final url = urls.isNotEmpty ? urls.first : '';
     return PlayUrl(
-      url: urls.isNotEmpty ? urls.first : '',
+      url: url,
       hash: asString(json['hash']) ?? '',
       actualBr: asInt(json['br'] ?? json['bitrate'] ?? json[' Bitrate']),
-      actualFormat: asString(json['ext'] ?? json['format'] ?? json['type']),
+      actualFormat:
+          asString(json['ext'] ?? json['format'] ?? json['type']) ??
+          formatFromUrl(url),
     );
   }
 }
