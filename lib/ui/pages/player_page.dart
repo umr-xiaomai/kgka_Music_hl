@@ -176,6 +176,15 @@ Future<void> _showAudioQualityPicker(
   Toast.success('已切换到 ${quality.label}');
 }
 
+/// 播放页菜单的音质子标题：显示实际码率与设置档位是否一致。
+String _actualQualitySubtitle(PlayerController player) {
+  final actual = player.currentActualQualityLabel;
+  if (actual.isEmpty) return '切换当前播放音质';
+  if (actual == player.audioQuality.badge) return '切换当前播放音质';
+  // 服务端降级了请求的档位（如请求无损但只返回 320K）
+  return '请求 ${player.audioQuality.badge}，实际 $actual';
+}
+
 class _PlayerBodyState extends State<_PlayerBody> {
   static const _posterPage = 0;
   static const _queuePage = 1;
@@ -698,7 +707,7 @@ class _LandscapeHeader extends StatelessWidget {
         SongSheetAction(
           icon: Icons.high_quality_rounded,
           title: '音质：${player.audioQuality.label}',
-          subtitle: '切换当前播放音质',
+          subtitle: _actualQualitySubtitle(player),
           onTap: () => _showAudioQualityPicker(context, player),
         ),
         SongSheetAction(

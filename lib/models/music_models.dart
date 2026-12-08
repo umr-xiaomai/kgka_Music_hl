@@ -1535,16 +1535,39 @@ class AlbumShopItem {
 }
 
 class PlayUrl {
-  const PlayUrl({required this.url, required this.hash});
+  const PlayUrl({
+    required this.url,
+    required this.hash,
+    this.actualBr,
+    this.actualFormat,
+  });
 
   final String url;
   final String hash;
+
+  /// 服务端实际返回的码率（如 128 / 320 / 999+）。
+  /// 为 null 表示接口未提供或未解析；服务端可能把请求的无损降级为 320K/128K，
+  /// UI 需以实际值展示，避免「假无损」。
+  final int? actualBr;
+
+  /// 服务端实际返回的格式（如 "mp3" / "flac"）。
+  final String? actualFormat;
+
+  /// 根据实际码率推断人类可读的音质档位。
+  String get actualQualityLabel {
+    if (actualBr == null) return '';
+    if (actualBr! >= 900) return 'FLAC';
+    if (actualBr! >= 300) return '320K';
+    return '${actualBr}K';
+  }
 
   factory PlayUrl.fromJson(Map<String, dynamic> json) {
     final urls = asList(json['url']).whereType<String>().toList();
     return PlayUrl(
       url: urls.isNotEmpty ? urls.first : '',
       hash: asString(json['hash']) ?? '',
+      actualBr: asInt(json['br'] ?? json['bitrate'] ?? json[' Bitrate']),
+      actualFormat: asString(json['ext'] ?? json['format'] ?? json['type']),
     );
   }
 }

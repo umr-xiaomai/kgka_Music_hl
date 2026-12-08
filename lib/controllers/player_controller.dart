@@ -480,14 +480,50 @@ class PlayerController extends ChangeNotifier {
   bool keepScreenOnEnabled = false;
   bool lyricBlurEnabled = false;
   bool playerGameEnabled = true;
-  AudioQuality audioQuality = AudioQuality.standard;
+  /// 默认 320K（高品音质）——P0 策略提升：
+  /// 128K 起播体验差，320K 在正常网络下起播速度差异可忽略。
+  /// 已设置过的用户从持久化读取，不受此默认值影响。
+  AudioQuality audioQuality = AudioQuality.high;
+
+  /// 按曲记忆本会话内「上次成功起播的档位」（P0 策略）。
+  /// key = song.hash（网易云为 ne_ 前缀 hash）。
+  /// 同曲重播直接用有效档，不再重复试探降级链。
+  /// 仅内存不落盘：跨会话版权/网络状况可能变化，旧记忆可能已失效。
+  final _effectiveQuality = <String, AudioQuality>{};
+
+  /// 下载音质：独立于播放音质（P0 策略）。
+  /// 下载是持久性动作，应尽可能取最高可用；
+  /// 播放音质关注的是即时流畅度，两者语义不同，不应耦合。
+  /// 默认无损；下载控制器内部有降级链，实际码率不足无损时自动回退。
+  /// 后续可扩展为独立设置项（setter 已预留）。
+  // ignore: prefer_final_fields
+  AudioQuality _downloadQuality = AudioQuality.lossless;
+  AudioQuality get downloadQuality => _downloadQuality;
+
+  /// 当前歌曲服务端实际返回的码率（null = 接口未提供）。
+  int? _currentActualBr;
+  int? get currentActualBr => _currentActualBr;
+
+  /// 当前歌曲服务端实际返回的格式（"mp3"/"flac"，null = 未知）。
+  String? _currentActualFormat;
+  String? get currentActualFormat => _currentActualFormat;
+
+  /// 当前歌曲实际音质标签：与设置档位不一致时显示（如「实际 320K」）。
+  String get currentActualQualityLabel {
+    if (_currentActualBr == null) return '';
+    if (_currentActualBr! >= 900) return 'FLAC';
+    if (_currentActualBr! >= 300) return '320K';
+    return '${_currentActualBr}K';
+  }
 
   bool get isPersonalFmActive => _isPersonalFmActive;
 
   bool get isLoadingPersonalFm => _isLoadingPersonalFm;
 
   /// 是否开启音质智能切换（播放失败时自动降级重试）。
-  bool smartQualityEnabled = false;
+  /// P0 策略：默认开启，让首次失败的降级自动生效。
+  /// 已设置过的用户从持久化读取，不受此默认值影响。
+  bool smartQualityEnabled = true;
   bool autoPlayOnStartupEnabled = false;
   bool resumeLastPlaylistOnStartupEnabled = false;
   double playbackSpeed = 1.0;
@@ -835,6 +871,9 @@ class PlayerController extends ChangeNotifier {
         }
         url = playUrl.url;
         networkUrl = playUrl.url;
+        // P0：记录服务端实际返回的码率/格式，供 UI 显示真实音质。
+        _currentActualBr = playUrl.actualBr;
+        _currentActualFormat = playUrl.actualFormat;
       }
       if (requestSerial != _playRequestSerial) return;
 
@@ -1061,6 +1100,9 @@ class PlayerController extends ChangeNotifier {
   /// - 网易云歌曲走 wyy `/song/url`（与下载同源）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
+  ///
+  /// [smartQualityEnabled] 时按曲记忆有效档位（会话内），同曲重播
+  /// 直接用上次成功的那档，不再重复试探降级链。
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
     if (song.source == SongSource.local) {
       return PlayUrl(url: song.id, hash: song.hash);
@@ -1072,27 +1114,44 @@ class PlayerController extends ChangeNotifier {
       return _resolveNeteasePlayUrl(song, audioQuality);
     }
 
+    // 按曲记忆：上次成功起播的档位直接使用，跳过试探。
+    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
+    final remembered = _effectiveQuality[songKey];
+    final requestQuality =
+        smartQualityEnabled && remembered != null && remembered.index < audioQuality.index
+        ? remembered
+        : audioQuality;
+
     try {
       final playUrl = await _api.songUrl(
         song,
-        quality: audioQuality,
+        quality: requestQuality,
         hashOnly: _isPersonalFmActive,
       );
       if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
+        _effectiveQuality[songKey] = requestQuality;
         return playUrl;
       }
       // 返回空地址：按智能音质策略降级重试
-      final fallback = _nextLowerQuality(audioQuality);
+      final fallback = _nextLowerQuality(requestQuality);
       if (fallback == null) return playUrl;
-      return await _api.songUrl(
+      final retryUrl = await _api.songUrl(
         song,
         quality: fallback,
         hashOnly: _isPersonalFmActive,
       );
+      if (retryUrl.url.isNotEmpty) {
+        _effectiveQuality[songKey] = fallback;
+        debugPrint(
+          '[KaMusic][smart-quality] ${requestQuality.badge} 空地址，'
+          '已降级为 ${fallback.badge}（记入本曲有效档位）',
+        );
+      }
+      return retryUrl;
     } catch (error) {
       if (!smartQualityEnabled) rethrow;
       // 网络请求失败：尝试降级重试
-      final fallback = _nextLowerQuality(audioQuality);
+      final fallback = _nextLowerQuality(requestQuality);
       if (fallback == null) rethrow;
       try {
         final retryUrl = await _api.songUrl(
@@ -1101,9 +1160,15 @@ class PlayerController extends ChangeNotifier {
           hashOnly: _isPersonalFmActive,
         );
         if (retryUrl.url.isNotEmpty) {
+          _effectiveQuality[songKey] = fallback;
           debugPrint(
+<<<<<<< HEAD
             '[KA Music][smart-quality] ${audioQuality.badge} 失败，'
             '已降级为 ${fallback.badge}',
+=======
+            '[KaMusic][smart-quality] ${requestQuality.badge} 失败，'
+            '已降级为 ${fallback.badge}（记入本曲有效档位）',
+>>>>>>> 4f4a49e (feat(quality): 音质策略 P0——默认 320K、智能降级记忆、实际码率显示、下载解耦（v1.4.0）)
           );
           return retryUrl;
         }
