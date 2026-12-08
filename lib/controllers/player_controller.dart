@@ -509,12 +509,11 @@ class PlayerController extends ChangeNotifier {
   String? get currentActualFormat => _currentActualFormat;
 
   /// 当前歌曲实际音质标签：与设置档位不一致时显示（如「实际 320K」）。
-  String get currentActualQualityLabel {
-    if (_currentActualBr == null) return '';
-    if (_currentActualBr! >= 900) return 'FLAC';
-    if (_currentActualBr! >= 300) return '320K';
-    return '${_currentActualBr}K';
-  }
+  String get currentActualQualityLabel => PlayUrl.qualityLabelFor(
+    br: _currentActualBr,
+    format: _currentActualFormat,
+    requested: audioQuality,
+  );
 
   bool get isPersonalFmActive => _isPersonalFmActive;
 
@@ -1972,6 +1971,9 @@ class PlayerController extends ChangeNotifier {
         }
         url = playUrl.url;
         networkUrl = playUrl.url;
+        // 切音质同样刷新实际档位，避免副标题沿用切换前的状态。
+        _currentActualBr = playUrl.actualBr;
+        _currentActualFormat = playUrl.actualFormat;
       }
       await _serializeSourceChange(() async {
         if (requestSerial != _playRequestSerial) return;

@@ -39,16 +39,16 @@ void main() {
 
   test('更新的 Release 返回版本信息并优先 arm64 安装包', () async {
     final service = AppUpdateService(
-      _Api(() async => release(tag: 'v1.4.2', assets: [
+      _Api(() async => release(tag: 'v1.4.3', assets: [
             {
-              'name': 'KaMusic_1.4.2_arm.apk',
+              'name': 'KaMusic_1.4.3_arm.apk',
               'browser_download_url':
-                  'https://github.com/kane250/KaMusic/releases/download/v1.4.2/arm.apk',
+                  'https://github.com/kane250/KaMusic/releases/download/v1.4.3/arm.apk',
             },
             {
-              'name': 'KaMusic_1.4.2_arm64.apk',
+              'name': 'KaMusic_1.4.3_arm64.apk',
               'browser_download_url':
-                  'https://github.com/kane250/KaMusic/releases/download/v1.4.2/arm64.apk',
+                  'https://github.com/kane250/KaMusic/releases/download/v1.4.3/arm64.apk',
             },
           ])),
     );
@@ -56,14 +56,14 @@ void main() {
     final update = await service.checkForUpdate();
 
     expect(update, isNotNull);
-    expect(update!.versionName, '1.4.2');
-    expect(update.versionCode, 10402);
+    expect(update!.versionName, '1.4.3');
+    expect(update.versionCode, 10403);
     expect(update.downloadUrl, contains('arm64.apk'));
     expect(update.forceUpdate, isFalse);
   });
 
   test('与当前版本相同或更旧时不提示更新', () async {
-    final same = AppUpdateService(_Api(() async => release(tag: 'v1.4.1')));
+    final same = AppUpdateService(_Api(() async => release(tag: 'v1.4.2')));
     expect(await same.checkForUpdate(), isNull);
 
     final older = AppUpdateService(_Api(() async => release(tag: 'v1.3.3')));
@@ -77,7 +77,7 @@ void main() {
     expect(await noTag.checkForUpdate(), isNull);
 
     final noAsset = AppUpdateService(
-      _Api(() async => release(tag: 'v1.4.2')),
+      _Api(() async => release(tag: 'v1.4.3')),
     );
     final update = await noAsset.checkForUpdate();
     expect(update, isNotNull);
