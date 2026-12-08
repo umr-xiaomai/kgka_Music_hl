@@ -16,6 +16,7 @@ import '../services/audio_effects_service.dart';
 import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
+import '../services/file_cache_store.dart';
 import '../services/music_api.dart';
 import '../services/local_lyrics_service.dart';
 import '../services/music_audio_handler.dart';
@@ -3170,8 +3171,30 @@ class PlayerController extends ChangeNotifier {
   /// SharedPreferences 的多次写入不是原子的，一旦进程在中间被杀，
   /// 重启后就会出现「当前歌曲存在但队列丢了」的残缺状态，表现为
   /// 无法在歌单内切歌（下一首永远是它自己），必须重新进歌单点播。
+  /// 队列快照的落盘载体。
+  ///
+  /// 曾经存在 SharedPreferences 里，但 Windows 版 `shared_preferences`
+  /// 每次写入都会全量 `json.encode` + `writeAsStringSync` 重写整个首选项文件。
+  /// 队列动辄 1664 首（约 600~800 KB），叠加歌词等缓存后首选项文件达到 2.9 MB，
+  /// 于是每次切歌保存快照会同步阻塞 UI 约 140 ms（实测：队列序列化 40 ms +
+  /// 全量编码 85 ms + 同步写盘 22 ms），表现为切歌瞬间卡顿。
+  ///
+  /// 改为独立文件异步写入：只写这一个快照，不再触碰其它数据。
+  late final FileCacheStore _stateStore = FileCacheStore();
+
+  /// 队列快照在 [FileCacheStore] 中的键。
+  static const String _stateStoreKey = 'playback.state_snapshot';
+
+  /// 播放进度在 [FileCacheStore] 中的键。
+  static const String _positionStoreKey = 'playback.current_position';
+
+  /// 立即持久化播放队列、当前歌曲和播放模式。
+  ///
+  /// 队列、当前歌曲、播放模式必须作为**同一个 JSON 快照**写入：
+  /// 分多次写不是原子的，一旦进程在中间被杀，重启后就会出现
+  /// 「当前歌曲存在但队列丢了」的残缺状态，表现为无法在歌单内切歌
+  /// （下一首永远是它自己），必须重新进歌单点播。
   Future<void> _persistQueueState() async {
-    final prefs = await SharedPreferences.getInstance();
     final song = currentSong;
     final snapshot = jsonEncode({
       'mode': playbackMode.name,
@@ -3179,17 +3202,31 @@ class PlayerController extends ChangeNotifier {
       'queue': queue.map((s) => s.toCache()).toList(),
       if (_queueOrigin != null) 'origin': _queueOrigin!.toJson(),
     });
-    // 先写快照（单次原子写入），再更新进度。
-    await prefs.setString(_stateKey, snapshot);
+    // 单条原子写（文件侧先写 .tmp 再 rename），不阻塞其它首选项。
+    final wrote = await _stateStore.writeString(_stateStoreKey, snapshot);
+    if (!wrote) {
+      // 文件写失败时退回首选项，保证至少能恢复队列。
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_stateKey, snapshot);
+      } catch (error) {
+        debugPrint('[KA Music][playback] queue snapshot save failed: $error');
+      }
+    }
+
     // 进度单独保存：高频更新时无需重写整个队列。
     // 恢复音源尚未加载时不能用播放器的 0 位置覆盖磁盘里待恢复的进度。
+    //
+    // 同样写文件而非 SharedPreferences：Windows 版每次 setString 都会全量
+    // 重编码并同步写盘（首选项文件 3 MB 时单次约 140 ms），而进度每 5 秒
+    // 就要写一次，放在首选项里等于周期性地卡 UI。
     final record = _buildPositionRecord();
     if (record != null) {
-      await prefs.setString(_currentPositionKey, record);
+      await _stateStore.writeString(_positionStoreKey, record);
     } else if (song == null && _audioHandler.loadedSong == null) {
       // 确实没有任何歌曲时才清除记录；有当前歌曲但音源未加载时保持原值，
       // 否则退到后台会把磁盘上待恢复的进度（如 120 秒）抹成 0。
-      await prefs.remove(_currentPositionKey);
+      await _stateStore.remove(_positionStoreKey);
     }
     // 旧版本的分散字段不再写入：歌单动辄上千首，写多份副本会显著拖慢
     // 主线程外的序列化，也更容易在写入中途被杀导致状态残缺。
@@ -3210,9 +3247,9 @@ class PlayerController extends ChangeNotifier {
   void _saveCurrentPosition() {
     final payload = _buildPositionRecord();
     if (payload == null) return;
-    SharedPreferences.getInstance().then((prefs) async {
-      await prefs.setString(_currentPositionKey, payload);
-    });
+    // 写独立文件：进度每 5 秒写一次，若走 SharedPreferences 会周期性
+    // 触发整个首选项文件（数 MB）的全量重编码与同步写盘。
+    unawaited(_stateStore.writeString(_positionStoreKey, payload));
   }
 
   /// 生成要落盘的进度记录；null 表示保持磁盘原值不改写。
@@ -3228,8 +3265,16 @@ class PlayerController extends ChangeNotifier {
   }
 
   /// 读取磁盘上保存的播放进度，返回 null 表示没有可用进度。
-  Duration? _readSavedPosition(SharedPreferences prefs, String? songHash) {
-    return parseSavedPosition(prefs.get(_currentPositionKey), songHash);
+  ///
+  /// 新版存在独立文件里；旧版在首选项中，读不到时回退，保证升级后
+  /// 仍能恢复上次的播放位置。
+  Future<Duration?> _readSavedPosition(
+    SharedPreferences prefs,
+    String? songHash,
+  ) async {
+    final stored = await _stateStore.readString(_positionStoreKey);
+    final raw = stored ?? prefs.get(_currentPositionKey);
+    return parseSavedPosition(raw, songHash);
   }
 
   /// 停止定时保存播放进度。
@@ -3269,7 +3314,9 @@ class PlayerController extends ChangeNotifier {
     QueueOrigin? restoredOrigin;
 
     // 优先读快照：队列/当前歌曲/模式是同一次写入，不会出现残缺组合。
-    final snapshotJson = prefs.getString(_stateKey);
+    // 新版快照存在独立文件里；旧版在首选项中，读不到时回退，保证升级不丢队列。
+    String? snapshotJson = await _stateStore.readString(_stateStoreKey);
+    snapshotJson ??= prefs.getString(_stateKey);
     if (snapshotJson != null && snapshotJson.isNotEmpty) {
       try {
         final decoded = jsonDecode(snapshotJson);
@@ -3349,7 +3396,7 @@ class PlayerController extends ChangeNotifier {
 
     // 恢复播放进度：只接受与当前歌曲 hash 匹配的记录。
     // 旧版本只存毫秒值（int），升级后仍兼容读取。
-    final savedPosition = _readSavedPosition(prefs, currentSong?.hash);
+    final savedPosition = await _readSavedPosition(prefs, currentSong?.hash);
     if (savedPosition != null && savedPosition > Duration.zero) {
       position = savedPosition;
       positionNotifier.value = position;
