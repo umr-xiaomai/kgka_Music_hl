@@ -87,7 +87,7 @@
             android:background="@drawable/widget_icon_bg"
             android:contentDescription="上一首"
             android:padding="9dp"
-            android:src="@drawable/ic_widget_prev" />
+            android:src="@drawable/audio_service_skip_previous" />
 
         <ImageView
             android:id="@+id/widget_play"
@@ -98,7 +98,7 @@
             android:background="@drawable/widget_icon_bg"
             android:contentDescription="播放/暂停"
             android:padding="11dp"
-            android:src="@drawable/ic_widget_play" />
+            android:src="@drawable/audio_service_play_arrow" />
 
         <ImageView
             android:id="@+id/widget_next"
@@ -107,7 +107,7 @@
             android:background="@drawable/widget_icon_bg"
             android:contentDescription="下一首"
             android:padding="9dp"
-            android:src="@drawable/ic_widget_next" />
+            android:src="@drawable/audio_service_skip_next" />
 
         <ImageView
             android:id="@+id/widget_favorite"

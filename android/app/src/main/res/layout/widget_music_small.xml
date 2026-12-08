@@ -52,5 +52,5 @@
         android:background="@drawable/widget_icon_bg"
         android:contentDescription="播放/暂停"
         android:padding="9dp"
-        android:src="@drawable/ic_widget_play" />
+        android:src="@drawable/audio_service_play_arrow" />
 </LinearLayout>
