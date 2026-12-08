@@ -20,6 +20,7 @@ import '../services/music_api.dart';
 import '../services/network_probe.dart';
 import '../services/local_lyrics_service.dart';
 import '../services/quality_policy.dart';
+import '../services/url_warm_cache.dart';
 import '../services/music_audio_handler.dart';
 import '../services/audio_route_monitor.dart';
 import '../services/playback_guard.dart';
@@ -539,6 +540,15 @@ class PlayerController extends ChangeNotifier {
 
   /// 网络类型探测（短 TTL 缓存，避免连续切歌重复查询）。
   final NetworkProbe _networkProbe = NetworkProbe();
+
+  /// 下一首播放地址预热（P2）：切歌时直接命中，省一次解析往返。
+  final UrlWarmCache _warmCache = UrlWarmCache();
+
+  /// 正在预取的歌曲 hash，避免同一首重复发起。
+  final Set<String> _prefetching = <String>{};
+
+  /// 最近一次解析实际请求的档位（起播后预取复用同一档位）。
+  AudioQuality? _lastResolvedQuality;
   bool autoPlayOnStartupEnabled = false;
   bool resumeLastPlaylistOnStartupEnabled = false;
   double playbackSpeed = 1.0;
@@ -938,6 +948,9 @@ class PlayerController extends ChangeNotifier {
         // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
         unawaited(_historyService.record(song));
         unawaited(_statsService.recordPlay(song));
+        // 起播确认后再预取下一首：此刻队列与 currentIndex 才是最终状态，
+        // 在解析阶段预取会因队列尚未定稿而预热错曲目。
+        _scheduleNextPrefetch(_lastResolvedQuality ?? audioQuality);
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
           _schedulePlayCache(song, audioQuality, networkUrl);
@@ -1127,13 +1140,74 @@ class PlayerController extends ChangeNotifier {
       return QualityDecision(requested: requested, effective: requested);
     }
     final network = await _networkProbe.current();
-    return decideQuality(
+    final decision = decideQuality(
       requested: requested,
       network: network,
       bluetoothOutput: _routeMonitor.current.hasBluetoothOutput,
       adaptiveEnabled: adaptiveQualityEnabled,
       allowLosslessOnBluetooth: allowLosslessOnBluetooth,
     );
+    if (decision.downgraded) {
+      // 本地埋点：只累加计数，不上传。
+      unawaited(_statsService.recordQualityOutcome(adaptiveDowngrades: 1));
+    }
+    return decision;
+  }
+
+  /// 预取下一首的播放地址（P2）。
+  ///
+  /// 只做地址解析，不下载音频、不改任何播放状态：解析结果放进
+  /// [UrlWarmCache]，下一次切到该曲时直接命中，省一次网络往返。
+  /// 失败静默忽略——预取永远不能影响主播放流程。
+  void _scheduleNextPrefetch(AudioQuality quality) {
+    final next = _nextSongForPrefetch();
+    if (next == null) return;
+    final key = next.hash.isNotEmpty ? next.hash : next.id;
+    if (key.isEmpty || !_prefetching.add(key)) return;
+    unawaited(_statsService.recordQualityOutcome(prefetchAttempts: 1));
+    unawaited(() async {
+      try {
+        // 下一首本地已有下载/缓存时不需要预热地址。
+        final local = await downloadController?.localPathFor(next, quality);
+        if (local != null) return;
+        final PlayUrl url;
+        if (next.source == SongSource.netease) {
+          url = await _resolveNeteasePlayUrl(next, quality);
+        } else if (next.source == SongSource.kugou && !next.isCloudDrive) {
+          url = await _api.songUrl(
+            next,
+            quality: quality,
+            hashOnly: _isPersonalFmActive,
+          );
+        } else {
+          return;
+        }
+        if (url.url.isEmpty) return;
+        _warmCache.store(key, quality, url);
+        debugPrint('[KaMusic][prefetch] warm ${next.title} (${quality.badge})');
+      } catch (error) {
+        debugPrint('[KaMusic][prefetch] skip ${next.title}: $error');
+      } finally {
+        _prefetching.remove(key);
+      }
+    }());
+  }
+
+  /// 取队列里的下一首（仅用于预取）。
+  ///
+  /// 随机播放的「下一首」由 [ShuffleCycle] 抽取且会推进内部状态，
+  /// 预取不能去抽（会打乱真正的播放顺序），因此随机模式下直接不预取；
+  /// 私人 FM 的下一批歌曲要等当前批次播完才拉取，同样跳过。
+  Song? _nextSongForPrefetch() {
+    if (playbackMode == PlaybackMode.shuffle) return null;
+    if (_isPersonalFmActive) return null;
+    final list = queue;
+    if (list.length < 2) return null;
+    final index = currentIndex;
+    if (index < 0) return null;
+    if (index < list.length - 1) return list[index + 1];
+    // 列表末尾：列表循环会回到第一首，单曲循环则原地重播。
+    return playbackMode == PlaybackMode.playlistLoop ? list.first : null;
   }
 
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
@@ -1145,6 +1219,14 @@ class PlayerController extends ChangeNotifier {
     }
     // 自适应降档：移动网络/蓝牙下把无损降到 320K（只降不升）。
     final planned = (await _decideQuality(audioQuality)).effective;
+    _lastResolvedQuality = planned;
+    // 预取命中：直接复用预热地址，省掉一次解析往返。
+    final warm = _warmCache.take(song.hash, planned);
+    if (warm != null) {
+      debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
+      unawaited(_statsService.recordQualityOutcome(prefetchHits: 1));
+      return warm;
+    }
     if (song.source == SongSource.netease) {
       return _resolveNeteasePlayUrl(song, planned);
     }
@@ -1984,6 +2066,7 @@ class PlayerController extends ChangeNotifier {
 
     // 切音质同样走自适应策略：蓝牙/移动网络下不会真的去拉无损。
     final planned = (await _decideQuality(quality)).effective;
+    _lastResolvedQuality = planned;
 
     final intentSerial = _playbackIntentSerial;
     final resumePlayback =

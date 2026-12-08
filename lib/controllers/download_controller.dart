@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_config.dart';
 import '../models/music_models.dart';
 import '../services/download_service.dart';
 import '../services/download_metadata_writer.dart';
@@ -104,6 +105,8 @@ class DownloadController extends ChangeNotifier {
   static const _downloadsIndexKey = 'ka_music_downloads_index';
   static const _playCacheIndexKey = 'ka_music_play_cache_index';
   static const _playCacheLimitKey = 'settings.play_cache_limit';
+  static const _playLosslessCacheLimitKey =
+      'settings.play_lossless_cache_limit';
   static const _saveLyricsFileKey = 'settings.download_save_lyrics_file';
   static const _playbackFileCheckTimeout = Duration(milliseconds: 400);
 
@@ -116,8 +119,11 @@ class DownloadController extends ChangeNotifier {
   Future<void>? _initializationFuture;
   final Completer<void> _downloadIndexReady = Completer<void>();
 
-  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB
+  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB（有损池）
   int get playCacheLimit => _playCacheLimit;
+
+  int _playLosslessCacheLimit = AppConfig.playLosslessCacheMaxBytes;
+  int get playLosslessCacheLimit => _playLosslessCacheLimit;
 
   bool _saveLyricsFile = false;
   bool get saveLyricsFile => _saveLyricsFile;
@@ -138,6 +144,15 @@ class DownloadController extends ChangeNotifier {
     await _prunePlayCache(excludePaths: const {});
   }
 
+  /// 设置无损缓存独立预算（P2）。
+  Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
+    _playLosslessCacheLimit = limitInBytes;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_playLosslessCacheLimitKey, limitInBytes);
+    notifyListeners();
+    await _prunePlayCache(excludePaths: const {});
+  }
+
   /// 启动时加载索引并校验文件存在性。
   Future<void> initialize() {
     return _initializationFuture ??= _initialize();
@@ -147,6 +162,9 @@ class DownloadController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
+      _playLosslessCacheLimit =
+          prefs.getInt(_playLosslessCacheLimitKey) ??
+          AppConfig.playLosslessCacheMaxBytes;
       _saveLyricsFile = prefs.getBool(_saveLyricsFileKey) ?? false;
       await _loadDownloads();
     } catch (error) {
@@ -800,20 +818,28 @@ class DownloadController extends ChangeNotifier {
   }
 
   Future<void> _prunePlayCache({Set<String> excludePaths = const {}}) async {
-    final entries =
-        _playCache.values
-            .map(
-              (e) => (
-                cacheKey: e.cacheKey,
-                filePath: e.filePath,
-                cachedAt: e.cachedAt,
-              ),
-            )
-            .toList()
-          ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
+    // 无损与有损分池淘汰（P2）：避免无损把有损缓存挤空，反之亦然。
+    List<({String cacheKey, String filePath, DateTime cachedAt})> entriesOf(
+      bool lossless,
+    ) => _playCache.values
+        .where((e) => (e.quality == AudioQuality.lossless) == lossless)
+        .map(
+          (e) => (
+            cacheKey: e.cacheKey,
+            filePath: e.filePath,
+            cachedAt: e.cachedAt,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
     await _service.prunePlayCache(
-      entries,
+      entriesOf(true),
+      maxBytes: _playLosslessCacheLimit,
+      excludePaths: excludePaths,
+    );
+    await _service.prunePlayCache(
+      entriesOf(false),
       maxBytes: _playCacheLimit,
       excludePaths: excludePaths,
     );

@@ -146,6 +146,29 @@ class _StatsContent extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 24),
+        _SectionHeader(title: '音质与预取'),
+        const SizedBox(height: 8),
+        _StatsCard(
+          children: [
+            _StatRow(
+              icon: Icons.high_quality_outlined,
+              iconColor: Theme.of(context).colorScheme.primary,
+              title: '自动降档次数',
+              value: '${stats.adaptiveDowngrades} 次',
+            ),
+            const _StatsDivider(),
+            _StatRow(
+              icon: Icons.bolt_outlined,
+              iconColor: Theme.of(context).colorScheme.primary,
+              title: '下一首预取',
+              value: stats.prefetchAttempts == 0
+                  ? '尚未预取'
+                  : '命中 ${stats.prefetchHits} / ${stats.prefetchAttempts} 次'
+                        '（${((stats.prefetchHitRate ?? 0) * 100).round()}%）',
+            ),
+          ],
+        ),
         if (stats.topArtists.isNotEmpty) ...[
           const SizedBox(height: 24),
           _SectionHeader(title: '最常听歌手 Top 10'),
