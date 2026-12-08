@@ -17,7 +17,9 @@ import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
 import '../services/music_api.dart';
+import '../services/network_probe.dart';
 import '../services/local_lyrics_service.dart';
+import '../services/quality_policy.dart';
 import '../services/music_audio_handler.dart';
 import '../services/audio_route_monitor.dart';
 import '../services/playback_guard.dart';
@@ -187,6 +189,9 @@ class PlayerController extends ChangeNotifier {
       'settings.desktop_lyrics_enabled';
   static const _desktopLyricsSettingsKey = 'settings.desktop_lyrics_settings';
   static const _smartQualitySettingKey = 'settings.smart_quality_enabled';
+  static const _adaptiveQualitySettingKey = 'settings.adaptive_quality_enabled';
+  static const _allowLosslessOnBluetoothSettingKey =
+      'settings.allow_lossless_on_bluetooth';
   static const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
   static const _resumeLastPlaylistOnStartupSettingKey =
       'settings.resume_last_playlist_on_startup';
@@ -523,6 +528,17 @@ class PlayerController extends ChangeNotifier {
   /// P0 策略：默认开启，让首次失败的降级自动生效。
   /// 已设置过的用户从持久化读取，不受此默认值影响。
   bool smartQualityEnabled = true;
+
+  /// 自适应降档（P1）：移动网络或蓝牙输出时把无损自动降到 320K。
+  /// 只降不升，用户设置在 Wi-Fi + 有线/扬声器下始终按原样生效。
+  bool adaptiveQualityEnabled = true;
+
+  /// 蓝牙输出时仍然请求无损。默认关闭：A2DP 链路本身有损，
+  /// 无损经蓝牙传输没有实际收益，还会增加缓冲与弱网卡顿。
+  bool allowLosslessOnBluetooth = false;
+
+  /// 网络类型探测（短 TTL 缓存，避免连续切歌重复查询）。
+  final NetworkProbe _networkProbe = NetworkProbe();
   bool autoPlayOnStartupEnabled = false;
   bool resumeLastPlaylistOnStartupEnabled = false;
   double playbackSpeed = 1.0;
@@ -1102,6 +1118,24 @@ class PlayerController extends ChangeNotifier {
   ///
   /// [smartQualityEnabled] 时按曲记忆有效档位（会话内），同曲重播
   /// 直接用上次成功的那档，不再重复试探降级链。
+  /// 结合当前网络与输出路由，算出本次实际请求的档位。
+  ///
+  /// 自适应降档关闭、或用户本来就没选无损时直接返回原档位，
+  /// 不查网络也不看路由，避免无谓的系统调用。
+  Future<QualityDecision> _decideQuality(AudioQuality requested) async {
+    if (!adaptiveQualityEnabled || requested != AudioQuality.lossless) {
+      return QualityDecision(requested: requested, effective: requested);
+    }
+    final network = await _networkProbe.current();
+    return decideQuality(
+      requested: requested,
+      network: network,
+      bluetoothOutput: _routeMonitor.current.hasBluetoothOutput,
+      adaptiveEnabled: adaptiveQualityEnabled,
+      allowLosslessOnBluetooth: allowLosslessOnBluetooth,
+    );
+  }
+
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
     if (song.source == SongSource.local) {
       return PlayUrl(url: song.id, hash: song.hash);
@@ -1109,17 +1143,19 @@ class PlayerController extends ChangeNotifier {
     if (song.isCloudDrive) {
       return _api.cloudSongUrl(song);
     }
+    // 自适应降档：移动网络/蓝牙下把无损降到 320K（只降不升）。
+    final planned = (await _decideQuality(audioQuality)).effective;
     if (song.source == SongSource.netease) {
-      return _resolveNeteasePlayUrl(song, audioQuality);
+      return _resolveNeteasePlayUrl(song, planned);
     }
 
     // 按曲记忆：上次成功起播的档位直接使用，跳过试探。
     final songKey = song.hash.isNotEmpty ? song.hash : song.id;
     final remembered = _effectiveQuality[songKey];
     final requestQuality =
-        smartQualityEnabled && remembered != null && remembered.index < audioQuality.index
+        smartQualityEnabled && remembered != null && remembered.index < planned.index
         ? remembered
-        : audioQuality;
+        : planned;
 
     try {
       final playUrl = await _api.songUrl(
@@ -1312,6 +1348,24 @@ class PlayerController extends ChangeNotifier {
     smartQualityEnabled = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_smartQualitySettingKey, enabled);
+    notifyListeners();
+  }
+
+  /// 开关自适应降档（移动网络/蓝牙下把无损降到 320K）。
+  Future<void> setAdaptiveQualityEnabled(bool enabled) async {
+    if (adaptiveQualityEnabled == enabled) return;
+    adaptiveQualityEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_adaptiveQualitySettingKey, enabled);
+    notifyListeners();
+  }
+
+  /// 蓝牙输出时是否仍按用户设置请求无损。
+  Future<void> setAllowLosslessOnBluetooth(bool enabled) async {
+    if (allowLosslessOnBluetooth == enabled) return;
+    allowLosslessOnBluetooth = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_allowLosslessOnBluetoothSettingKey, enabled);
     notifyListeners();
   }
 
@@ -1928,6 +1982,9 @@ class PlayerController extends ChangeNotifier {
       return;
     }
 
+    // 切音质同样走自适应策略：蓝牙/移动网络下不会真的去拉无损。
+    final planned = (await _decideQuality(quality)).effective;
+
     final intentSerial = _playbackIntentSerial;
     final resumePlayback =
         audioPlayer.playing || _pendingPlaybackIntent == intentSerial;
@@ -1958,11 +2015,11 @@ class PlayerController extends ChangeNotifier {
         } else if (song.source == SongSource.netease) {
           // 切音质同样走 wyy /song/url；不能回落旧 163 外链，否则正常
           // 起播后切音质会再次拿到 404 / 试听片段，绕过试听过滤。
-          playUrl = await _resolveNeteasePlayUrl(song, quality);
+          playUrl = await _resolveNeteasePlayUrl(song, planned);
         } else {
           playUrl = await _api.songUrl(
             song,
-            quality: quality,
+            quality: planned,
             hashOnly: _isPersonalFmActive,
           );
         }
@@ -2001,7 +2058,7 @@ class PlayerController extends ChangeNotifier {
         // 切音质稳定播放后再后台缓存
         final cacheUrl = networkUrl;
         if (cacheUrl != null) {
-          _schedulePlayCache(song, quality, cacheUrl);
+          _schedulePlayCache(song, planned, cacheUrl);
         }
       });
     } catch (error) {
@@ -2882,6 +2939,11 @@ class PlayerController extends ChangeNotifier {
     );
     smartQualityEnabled =
         prefs.getBool(_smartQualitySettingKey) ?? smartQualityEnabled;
+    adaptiveQualityEnabled =
+        prefs.getBool(_adaptiveQualitySettingKey) ?? adaptiveQualityEnabled;
+    allowLosslessOnBluetooth =
+        prefs.getBool(_allowLosslessOnBluetoothSettingKey) ??
+        allowLosslessOnBluetooth;
     autoPlayOnStartupEnabled =
         prefs.getBool(_autoPlayOnStartupSettingKey) ?? autoPlayOnStartupEnabled;
     resumeLastPlaylistOnStartupEnabled =
