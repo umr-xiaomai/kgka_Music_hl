@@ -1572,15 +1572,28 @@ class PlayUrl {
     AudioQuality? requested,
   }) {
     if (br != null) {
-      if (br >= 900) return 'FLAC';
-      if (br >= 300) return '320K';
-      return '${br}K';
+      final label = br >= 900
+          ? 'FLAC'
+          : (br >= 300 ? '320K' : '${br}K');
+      // 只在「实际低于请求」时提示；相等或更好都不该占据副标题。
+      if (requested != null && _qualityRank(label) >= _qualityRank(requested.badge)) {
+        return '';
+      }
+      return label;
     }
     final fmt = format?.toLowerCase();
     if (fmt == null || fmt.isEmpty) return '';
-    if (fmt == 'flac') return 'FLAC';
-    if (requested == AudioQuality.lossless) return fmt.toUpperCase();
-    return '';
+    // 无码率时只能判断容器格式，仅「请求无损却拿到非无损容器」才有信息量。
+    if (requested != AudioQuality.lossless) return '';
+    return fmt == 'flac' ? '' : fmt.toUpperCase();
+  }
+
+  /// 档位排序：无损 > 320K > 其它。
+  static int _qualityRank(String label) {
+    final upper = label.toUpperCase();
+    if (upper == 'FLAC') return 3;
+    if (upper == '320K') return 2;
+    return 1;
   }
 
   /// 从播放直链后缀推断容器格式。

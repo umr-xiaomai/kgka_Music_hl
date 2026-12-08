@@ -85,7 +85,7 @@ void main() {
         'url': ['https://example.com/song.flac'],
         'hash': 'H',
       });
-      expect(url.labelFor(AudioQuality.lossless), 'FLAC');
+      expect(url.labelFor(AudioQuality.lossless), '');
     });
 
     test('请求 320K 拿到 mp3 不产生无意义提示', () {
@@ -103,6 +103,32 @@ void main() {
         'br': 320,
       });
       expect(url.labelFor(AudioQuality.lossless), '320K');
+    });
+
+    test('请求 320K 却拿到 flac 属升级，不提示', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.flac'],
+        'hash': 'H',
+      });
+      expect(url.labelFor(AudioQuality.high), '');
+    });
+
+    test('请求 320K 实际只有 128K 时提示降级', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 128,
+      });
+      expect(url.labelFor(AudioQuality.high), '128K');
+    });
+
+    test('请求无损实际 flac（br 已升格）不提示', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.flac'],
+        'hash': 'H',
+        'br': 999,
+      });
+      expect(url.labelFor(AudioQuality.lossless), '');
     });
   });
 
