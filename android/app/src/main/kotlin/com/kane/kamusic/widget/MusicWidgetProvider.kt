@@ -211,7 +211,10 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
         }
 
         private fun coverBitmap(path: String, targetPx: Int): Bitmap? {
-            val cacheKey = "$path@$targetPx"
+            // 缓存键带上文件修改时间：即使路径相同（旧版固定文件名），
+            // 文件内容更新后也会重新解码，避免切歌后仍显示上一张封面。
+            val stamp = try { File(path).lastModified() } catch (_: Throwable) { 0L }
+            val cacheKey = "$path@$targetPx@$stamp"
             coverCache[cacheKey]?.let { if (!it.isRecycled) return it }
             return try {
                 val file = File(path)

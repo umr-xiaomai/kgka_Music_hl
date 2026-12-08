@@ -30,6 +30,7 @@ class WidgetSyncService {
   Timer? _debounce;
   Timer? _progressTimer;
   bool _pushing = false;
+  bool _pushQueued = false;
   bool _started = false;
 
   String? _coverSongKey;
@@ -59,7 +60,12 @@ class WidgetSyncService {
   }
 
   Future<void> _push() async {
-    if (_pushing) return;
+    // 切歌瞬间若上一首封面仍在下载，丢弃本次会造成小部件封面/标题停在上一首。
+    // 排队标记保证当前完成后立即再推一次。
+    if (_pushing) {
+      _pushQueued = true;
+      return;
+    }
     _pushing = true;
     try {
       final song = player.currentSong;
@@ -82,6 +88,10 @@ class WidgetSyncService {
       // 小部件同步失败不影响播放主流程。
     } finally {
       _pushing = false;
+      if (_pushQueued) {
+        _pushQueued = false;
+        _schedulePush();
+      }
     }
   }
 
@@ -98,7 +108,10 @@ class WidgetSyncService {
 
     try {
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/kamusic_widget_cover.jpg');
+      // 每首歌一个独立文件名：原生按「路径+尺寸」缓存 Bitmap，复用同一路径
+      // 会让切歌后仍显示上一首封面（4x4 大卡复现过）。
+      final safeKey = key.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      final file = File('${dir.path}/kamusic_widget_cover_$safeKey.jpg');
       final response = await http
           .get(
             Uri.parse(url),
@@ -107,6 +120,7 @@ class WidgetSyncService {
           .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         await file.writeAsBytes(response.bodyBytes, flush: true);
+        _deleteOldCover(except: file.path);
         _coverSongKey = key;
         _coverPath = file.path;
         return _coverPath;
@@ -117,5 +131,15 @@ class WidgetSyncService {
     _coverSongKey = key;
     _coverPath = null;
     return null;
+  }
+
+  /// 清理上一首的封面文件，避免缓存目录无限增长。
+  void _deleteOldCover({required String except}) {
+    final old = _coverPath;
+    if (old == null || old == except) return;
+    try {
+      final file = File(old);
+      if (file.existsSync()) file.deleteSync();
+    } catch (_) {}
   }
 }
