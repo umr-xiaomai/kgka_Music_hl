@@ -176,6 +176,18 @@ Future<void> _showAudioQualityPicker(
   Toast.success('已切换到 ${quality.label}');
 }
 
+/// 网格操作项的音质副标题：一行内同时表达设置档位与服务端真实回传档位。
+///
+/// 网格副标题只有一行，不能照搬横屏列表版的「请求 X，实际 Y」；
+/// 降级时（如请求无损只回 320K）显示 `FLAC → 320K`，
+/// 一致或接口未返回码率时只显示设置档位，避免无信息量的提示挤占空间。
+String _gridQualitySubtitle(PlayerController player) {
+  final badge = player.audioQuality.badge;
+  final actual = player.currentActualQualityLabel;
+  if (actual.isEmpty || actual == badge) return badge;
+  return '$badge → $actual';
+}
+
 /// 播放页菜单的音质子标题：显示实际码率与设置档位是否一致。
 String _actualQualitySubtitle(PlayerController player) {
   final actual = player.currentActualQualityLabel;
@@ -1421,7 +1433,7 @@ class _TopBar extends StatelessWidget {
         SongSheetAction(
           icon: Icons.high_quality_rounded,
           title: '音质',
-          subtitle: player.audioQuality.badge,
+          subtitle: _gridQualitySubtitle(player),
           isGrid: true,
           onTap: () => _showAudioQualityPicker(context, player),
         ),
@@ -1561,7 +1573,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
         SongSheetAction(
           icon: Icons.high_quality_rounded,
           title: '音质',
-          subtitle: widget.player.audioQuality.badge,
+          subtitle: _gridQualitySubtitle(widget.player),
           isGrid: true,
           onTap: () => _showAudioQualityPicker(context, widget.player),
         ),
