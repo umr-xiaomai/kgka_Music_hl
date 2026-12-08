@@ -1199,15 +1199,18 @@ class PlayerController extends ChangeNotifier {
   /// 预取不能去抽（会打乱真正的播放顺序），因此随机模式下直接不预取；
   /// 私人 FM 的下一批歌曲要等当前批次播完才拉取，同样跳过。
   Song? _nextSongForPrefetch() {
-    if (playbackMode == PlaybackMode.shuffle) return null;
+    // 只有列表循环能确定「下一首就是队列里的下一项」：
+    // 随机播放由 ShuffleCycle 抽取（抽取会推进状态，不能预取），
+    // 单曲循环的下一首是原地重播、私人 FM 要等当前批次播完再拉，都不适合预取。
+    if (playbackMode != PlaybackMode.playlistLoop) return null;
     if (_isPersonalFmActive) return null;
     final list = queue;
     if (list.length < 2) return null;
     final index = currentIndex;
     if (index < 0) return null;
     if (index < list.length - 1) return list[index + 1];
-    // 列表末尾：列表循环会回到第一首，单曲循环则原地重播。
-    return playbackMode == PlaybackMode.playlistLoop ? list.first : null;
+    // 列表循环到末尾会回到第一首。
+    return list.first;
   }
 
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
