@@ -586,7 +586,7 @@ class _CloudSongRow extends StatelessWidget {
                                 : '下载',
                             onTap: () => player.downloadController!.download(
                               song,
-                              player.audioQuality,
+                              player.downloadQuality,
                             ),
                           ),
                       ],
