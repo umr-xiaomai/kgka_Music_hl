@@ -7,6 +7,7 @@ import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/services/search_ui_settings.dart';
 import 'package:kgka_music_hl/ui/pages/search_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,7 +48,7 @@ class _Player extends ChangeNotifier implements PlayerController {
   @override
   Duration get duration => Duration.zero;
   @override
-  Future<void> togglePlay() async {}
+  Future<void> togglePlay({PlayOrigin origin = PlayOrigin.systemMedia}) async {}
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
