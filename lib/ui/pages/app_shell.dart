@@ -950,12 +950,22 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: SizedBox.square(
-                dimension: 46,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.center,
-                  children: [
+              child: SizedBox(
+                height: 60, // 与导航栏同高：ClipRRect 会裁掉一切凸出，CD 必须在栏内居中
+                child: SizedBox(
+                  width: 96,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                    Positioned(
+                      left: 12,
+                      top: 7,
+                      child: SizedBox.square(
+                        dimension: 46,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          children: [
                     // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
                     // 高频 position 独立订阅，避免整条底栏随进度重建；
                     // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
@@ -1047,20 +1057,24 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                               ),
                       ),
                     ),
-                      if (song != null)
-                        // 收藏角标：右下角、略跨出 CD，与进度环（左上起点）
-                        // 分置对角，避免遮挡。
-                        Positioned(
-                          right: -4,
-                          bottom: -4,
-                          child: FavoriteBadge(
-                            song: song,
-                            auth: widget.auth,
-                            size: 26,
-                          ),
+                          ],
                         ),
-                  ],
-                ),
+                      ),
+                    ),
+                    // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠。
+                    if (song != null)
+                      Positioned(
+                        right: 0,
+                        top: 17,
+                        child: FavoriteBadge(
+                          song: song,
+                          auth: widget.auth,
+                          size: 26,
+                        ),
+                      ),
+                      ],
+                    ),
+                  ),
               ),
             ),
           ),

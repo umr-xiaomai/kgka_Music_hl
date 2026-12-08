@@ -108,7 +108,8 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
             views.setImageViewResource(
                 R.id.widget_play,
-                if (state.playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+                if (state.playing) R.drawable.audio_service_pause
+                else R.drawable.audio_service_play_arrow,
             )
             views.setImageViewResource(
                 R.id.widget_favorite,

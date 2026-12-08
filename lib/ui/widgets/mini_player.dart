@@ -120,11 +120,20 @@ class _MiniPlayerState extends State<MiniPlayer>
 
           return Align(
             alignment: Alignment.bottomCenter,
-            child: Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
+            child: SizedBox(
+              width: 96,
+              height: 78,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    left: 12,
+                    top: 10,
+                    child: Container(
+                      width: 58,
+                      height: 58,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
                 // iOS 26 超柔焦散深度悬浮阴影
                 boxShadow: [
                   BoxShadow(
@@ -230,76 +239,79 @@ class _MiniPlayerState extends State<MiniPlayer>
                                     ),
                                   ],
                                 ),
-                                child: ClipOval(
-                                  child: RepaintBoundary(
-                                    child: RotationTransition(
-                                      turns: _rotationController,
-                                      child: Stack(
-                                        alignment: Alignment.center,
-                                        children: [
-                                          SongArtwork(
-                                            song: song,
-                                            size: 38,
-                                            borderRadius: 38,
-                                          ),
-                                          // 唱片同心圆边缘纹理
-                                          DecoratedBox(
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: Colors.white.withValues(alpha: .25),
-                                                width: 0.8,
-                                              ),
-                                            ),
-                                            child: const SizedBox.expand(),
-                                          ),
-                                          // 中心轴孔微光
-                                          Center(
-                                            child: Container(
-                                              width: 6,
-                                              height: 6,
-                                              decoration: BoxDecoration(
-                                                color: isDark
-                                                    ? const Color(0xFF0F131A)
-                                                    : Colors.white,
-                                                shape: BoxShape.circle,
-                                                border: Border.all(
-                                                  color: Colors.white.withValues(alpha: .6),
-                                                  width: 0.8,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              // 收藏角标：压在唱片右下角、略微跨出 CD 边缘，
-                              // 加白描边与背景层叠，避免和进度环视觉粘连。
-                              Positioned(
-                                right: -3,
-                                bottom: -3,
-                                child: FavoriteBadge(
-                                  song: song,
-                                  auth: widget.auth,
-                                  size: 26,
-                                ),
-                              ),
-                            ],
+                child: ClipOval(
+                  child: RepaintBoundary(
+                    child: RotationTransition(
+                      turns: _rotationController,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SongArtwork(
+                            song: song,
+                            size: 38,
+                            borderRadius: 38,
                           ),
-                        ),
+                          // 唱片同心圆边缘纹理
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: .25),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                          // 中心轴孔微光
+                          Center(
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF0F131A)
+                                    : Colors.white,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: .6),
+                                  width: 0.8,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
-          );
-        },
-      ),
-    ),
-    );
+              ), // 内层 46 Stack 的 CD 容器结束
+            ],
+          ), // 内层 46 Stack 结束
+        ), // SizedBox.square(46)
+      ), // Center
+    ), // GestureDetector
+    ), // DecoratedBox（渐变底盘）
+    ), // BackdropFilter
+    ), // ClipOval
+    ), // 58 Container 结束
+  ), // Positioned(CD) 结束
+                  // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠、零遮挡。
+                  Positioned(
+                    right: 0,
+                    top: 26, // 与 58 碟中心(39)对齐 39-13=26
+                    child: FavoriteBadge(
+                      song: song,
+                      auth: widget.auth,
+                      size: 26,
+                    ),
+                  ),
+    ], // Stack children
+    ), // 外层 Stack
+    ), // SizedBox 84x78
+    ); // Align return 结束
+          }, // builder 结束
+        ), // AnimatedBuilder
+      ), // ExcludeSemantics
+    ); // RepaintBoundary
   }
 }
