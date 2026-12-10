@@ -5,6 +5,8 @@ import '../../models/music_models.dart';
 import '../../services/comment_models.dart';
 import '../../services/kugou_comment_service.dart';
 import '../../services/netease_comment_service.dart';
+import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import '../widgets/retryable_network_image.dart';
 import '../widgets/toast.dart';
 
@@ -16,9 +18,9 @@ void openCommentPage(BuildContext context, Song song) {
     Toast.error('目前只支持查看酷狗 / 网易云评论');
     return;
   }
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(builder: (_) => CommentPage(song: song)),
-  );
+  Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => CommentPage(song: song)));
 }
 
 /// 当前歌曲是否支持查看评论（酷狗 / 网易云）。
@@ -96,7 +98,7 @@ class _CommentPageState extends State<CommentPage> {
         appBar: AppBar(
           centerTitle: false,
           title: Text(
-            '${widget.song.title} 的评论',
+            widget.song.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -135,8 +137,17 @@ class _CommentPageState extends State<CommentPage> {
     final tabs = _service.tabs;
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
+          child: AppPageTitle(
+            eyebrow: '听友评论',
+            title: '评论',
+            subtitle:
+                '${widget.song.artist} · ${widget.song.source == SongSource.netease ? '网易云' : '酷狗'}',
+          ),
+        ),
         _buildTabBar(tabs),
-        const Divider(height: 1),
+        const SizedBox(height: 12),
         Expanded(
           // 只构建当前页签：网易云图片 CDN 并发稍高就会限流拒掉部分请求，
           // 两个页签同时构建会在开页瞬间打出去几十个图片请求，
@@ -159,56 +170,20 @@ class _CommentPageState extends State<CommentPage> {
 
   Widget _buildTabBar(List<CommentTab> tabs) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
-        children: [
-          for (var i = 0; i < tabs.length; i++)
-            _tabButton(label: tabs[i].label, total: _totals[i], index: i),
-        ],
-      ),
-    );
-  }
-
-  Widget _tabButton({
-    required String label,
-    required int? total,
-    required int index,
-  }) {
-    final theme = Theme.of(context);
-    final active = _tabIndex == index;
-    final color = active
-        ? theme.colorScheme.primary
-        : theme.colorScheme.onSurfaceVariant;
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: () {
-        if (_tabIndex == index) return;
-        setState(() => _tabIndex = index);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              total == null ? label : '$label ($total)',
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: color,
-                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 4),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              height: 3,
-              width: active ? 22 : 0,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(99),
-              ),
-            ),
-          ],
-        ),
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      child: AppSegmentedControl<int>(
+        values: List<int>.generate(tabs.length, (index) => index),
+        selected: _tabIndex,
+        labelBuilder: (index) {
+          final total = _totals[index];
+          return total == null
+              ? tabs[index].label
+              : '${tabs[index].label} ($total)';
+        },
+        onSelected: (index) {
+          if (_tabIndex == index) return;
+          setState(() => _tabIndex = index);
+        },
       ),
     );
   }
@@ -342,10 +317,9 @@ class _CommentTabState extends State<_CommentTab> {
             Icon(
               Icons.comment_outlined,
               size: 48,
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurfaceVariant
-                  .withValues(alpha: .42),
+              color: Theme.of(
+                context,
+              ).colorScheme.onSurfaceVariant.withValues(alpha: .42),
             ),
             const SizedBox(height: 12),
             Text(
@@ -482,7 +456,7 @@ class _CommentTile extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _UserAvatar(url: comment.avatar, size: 40, radius: 6),
+          _UserAvatar(url: comment.avatar, size: 40, radius: 12),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -691,8 +665,13 @@ class _ZoomableCommentImageState extends State<_ZoomableCommentImage> {
     const scale = 2.5;
     final position = details.localPosition;
     _transformController.value = Matrix4.identity()
-      ..translate(-position.dx * (scale - 1), -position.dy * (scale - 1))
-      ..scale(scale);
+      ..translateByDouble(
+        -position.dx * (scale - 1),
+        -position.dy * (scale - 1),
+        0,
+        1,
+      )
+      ..scaleByDouble(scale, scale, scale, 1);
   }
 
   @override
@@ -746,11 +725,9 @@ class _ReplyBlock extends StatelessWidget {
     final remaining = replyCount - shownCount;
     final canOpen = comment.canLoadMoreReplies;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: .55),
-        borderRadius: BorderRadius.circular(8),
-      ),
+    return AppPanel(
+      color: scheme.surfaceContainerLow,
+      borderRadius: AppRadius.md,
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -759,7 +736,7 @@ class _ReplyBlock extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _UserAvatar(url: firstReply.avatar, size: 22, radius: 4),
+                _UserAvatar(url: firstReply.avatar, size: 22, radius: 8),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Column(
@@ -933,7 +910,6 @@ class _RepliesSheetState extends State<_RepliesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final height = MediaQuery.sizeOf(context).height * .7;
     return SizedBox(
       height: height,
@@ -942,11 +918,9 @@ class _RepliesSheetState extends State<_RepliesSheet> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text(
-              '全部回复（${widget.comment.replyCount ?? _replies.length}）',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+            child: AppSectionHeader(
+              title: '全部回复',
+              subtitle: '${widget.comment.replyCount ?? _replies.length} 条',
             ),
           ),
           const Divider(height: 1),
@@ -1023,7 +997,7 @@ class _RepliesSheetState extends State<_RepliesSheet> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _UserAvatar(url: reply.avatar, size: 28, radius: 4),
+              _UserAvatar(url: reply.avatar, size: 28, radius: 8),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(

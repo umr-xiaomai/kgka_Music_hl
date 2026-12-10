@@ -4,6 +4,8 @@ import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../../services/playlist_import_service.dart';
+import '../design_tokens.dart';
+import 'app_section.dart';
 import 'toast.dart';
 
 Future<void> showImportPlaylistSheet({
@@ -191,12 +193,50 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('导入歌单', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 6),
-              const Text('在 QQ 音乐或网易云分享歌单，复制链接粘贴到这里。QQ 歌单需设为公开。'),
-              const SizedBox(height: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: .10),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.playlist_add_rounded,
+                      size: 21,
+                      color: colors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '导入歌单',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '在 QQ 音乐或网易云分享歌单，复制链接粘贴到这里。QQ 歌单需设为公开。',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                height: 1.4,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
               if (_step == _ImportStep.input ||
                   _step == _ImportStep.parsing) ...[
+                const AppSectionHeader(title: '分享链接'),
+                const SizedBox(height: 10),
                 TextField(
                   controller: _controller,
                   enabled: _step != _ImportStep.parsing,
@@ -204,29 +244,59 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                   minLines: 3,
                   decoration: const InputDecoration(
                     hintText: '粘贴歌单分享链接或整段分享文本',
-                    border: OutlineInputBorder(),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.all(
+                        Radius.circular(AppRadius.lg),
+                      ),
+                      borderSide: BorderSide.none,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 FilledButton.icon(
                   onPressed: _step == _ImportStep.parsing ? null : _parse,
                   icon: const Icon(Icons.link_rounded),
                   label: Text(_step == _ImportStep.parsing ? '解析中…' : '解析歌单'),
                 ),
               ] else if (result != null) ...[
-                Text(
-                  result.playlistName,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                Text('${tracks.length} 首歌曲 · ${result.sourcePlatform}'),
-                if ((result.totalSongCount ?? tracks.length) > tracks.length)
-                  Text(
-                    '原歌单共 ${result.totalSongCount} 首，其中部分歌曲不可读取。',
-                    style: TextStyle(color: colors.error),
+                AppPanel(
+                  padding: const EdgeInsets.all(14),
+                  borderRadius: AppRadius.lg,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        result.playlistName,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${tracks.length} 首歌曲 · ${result.sourcePlatform}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if ((result.totalSongCount ?? tracks.length) >
+                          tracks.length) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '原歌单共 ${result.totalSongCount} 首，其中部分歌曲不可读取。',
+                          style: TextStyle(color: colors.error),
+                        ),
+                      ],
+                    ],
                   ),
-                const SizedBox(height: 8),
-                const Text('按歌名、歌手和时长匹配曲库，跳过目标歌单中已有歌曲；未匹配项会列出。'),
-                const SizedBox(height: 12),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '按歌名、歌手和时长匹配曲库，跳过目标歌单中已有歌曲；未匹配项会列出。',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
                 if (_step == _ImportStep.parsed) ...[
                   DropdownButtonFormField<String>(
                     initialValue: _selectedListId,
@@ -317,7 +387,23 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
               ],
               if (_error case final message?) ...[
                 const SizedBox(height: 10),
-                Text(message, style: TextStyle(color: colors.error)),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colors.error.withValues(alpha: .08),
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: Border.all(
+                      color: colors.error.withValues(alpha: .22),
+                    ),
+                  ),
+                  child: Text(
+                    message,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ],
             ],
           ),

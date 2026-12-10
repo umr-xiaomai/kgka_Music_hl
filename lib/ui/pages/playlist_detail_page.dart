@@ -966,9 +966,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               leading: const Icon(Icons.save_alt_rounded),
               title: const Text('导出完整歌单为 TXT'),
               subtitle: const Text('按原顺序保存歌名、歌手和时长'),
-              onTap: () => Navigator.of(sheetContext).pop(
-                _PlaylistShareAction.exportTxt,
-              ),
+              onTap: () => Navigator.of(
+                sheetContext,
+              ).pop(_PlaylistShareAction.exportTxt),
             ),
             ListTile(
               leading: const Icon(Icons.copy_rounded),
@@ -1239,7 +1239,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                     SliverAppBar(
                       pinned: true,
                       stretch: !_isSearching,
-                      expandedHeight: _isSearching ? 0 : 198,
+                      expandedHeight: _isSearching ? 0 : 208,
                       surfaceTintColor: Colors.transparent,
                       backgroundColor: Colors.transparent,
                       title: _isSearching
@@ -1452,7 +1452,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                     song,
                                     List<Song>.of(visibleSongs),
                                   ),
-                                  onAddToPlaylist: () => _addSongToPlaylist(song),
+                                  onAddToPlaylist: () =>
+                                      _addSongToPlaylist(song),
                                   onDelete: () => _removeSong(song),
                                   onViewArtist: () => _openArtist(song),
                                 ),
@@ -1477,6 +1478,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                               onTap: _openSimilarPlaylist,
                             ),
                           ),
+                        const SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: AppLayout.detailBottomPadding,
+                          ),
+                        ),
                       ],
                     ],
                   ],
@@ -1485,7 +1491,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: bottomInset + 10,
+                bottom: bottomInset + AppLayout.miniPlayerGap,
                 child: _selectionMode
                     ? _SelectionBar(
                         selectedCount: _selectedCount,
@@ -1499,10 +1505,16 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                       )
                     : MiniPlayer(player: widget.player, auth: widget.auth),
               ),
-              if (!_selectionMode && !_isInitialLoading && _errorMessage == null)
+              if (!_selectionMode &&
+                  !_isInitialLoading &&
+                  _errorMessage == null)
                 Positioned(
                   left: 20,
-                  bottom: bottomInset + 18,
+                  bottom:
+                      bottomInset +
+                      AppLayout.miniPlayerHeight +
+                      AppLayout.miniPlayerGap +
+                      8,
                   child: ListenableBuilder(
                     listenable: widget.player,
                     builder: (context, _) {
@@ -1523,7 +1535,13 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
                 right: 20,
-                bottom: bottomInset + (_selectionMode ? 78 : 18),
+                bottom:
+                    bottomInset +
+                    (_selectionMode
+                        ? 78
+                        : AppLayout.miniPlayerHeight +
+                              AppLayout.miniPlayerGap +
+                              8),
                 child: ScrollToTopButton(controller: _scrollController),
               ),
             ],
@@ -1571,14 +1589,14 @@ class _SimilarPlaylistCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(AppRadius.md),
+      borderRadius: BorderRadius.circular(AppRadius.lg),
       child: SizedBox(
         width: 120,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderRadius: BorderRadius.circular(AppRadius.lg),
               child: Artwork(url: playlist.coverUrl, size: 120),
             ),
             const SizedBox(height: 6),
@@ -1668,63 +1686,68 @@ class _HeroHeader extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 380;
-            final artworkSize = compact ? 90.0 : 102.0;
+        padding: const EdgeInsets.fromLTRB(16, 56, 16, 12),
+        child: AppPanel(
+          padding: const EdgeInsets.all(14),
+          color: colorScheme.surface.withValues(alpha: .96),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 380;
+              final artworkSize = compact ? 82.0 : 94.0;
 
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Artwork(
-                  url: info.coverUrl,
-                  size: artworkSize,
-                  borderRadius: 16,
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Text(
-                        info.title,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                          height: 1.05,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        info.subtitle?.trim().isNotEmpty == true
-                            ? info.subtitle!
-                            : _detailMeta(info),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        _detailMeta(info),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Artwork(
+                    url: info.coverUrl,
+                    size: artworkSize,
+                    borderRadius: AppRadius.lg,
                   ),
-                ),
-              ],
-            );
-          },
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          info.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w800,
+                                height: 1.12,
+                              ),
+                        ),
+                        const SizedBox(height: 7),
+                        Text(
+                          info.subtitle?.trim().isNotEmpty == true
+                              ? info.subtitle!
+                              : _detailMeta(info),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          _detailMeta(info),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -2059,7 +2082,9 @@ class _SongRowPrototype extends StatelessWidget {
             children: [
               Text(
                 '曲目',
-                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 3),
               Text('歌手', style: textTheme.bodyMedium),
@@ -2109,7 +2134,8 @@ class _SongRow extends StatelessWidget {
       child: AnimatedBuilder(
         animation: player,
         builder: (context, _) {
-          final active = player.currentSong?.matchesPlaybackTrack(song) ?? false;
+          final active =
+              player.currentSong?.matchesPlaybackTrack(song) ?? false;
           final activeColor = colorScheme.primary;
           return InkWell(
             borderRadius: BorderRadius.circular(AppRadius.lg),
@@ -2386,10 +2412,8 @@ class _SelectionBar extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: LiquidGlassCard(
-        borderRadius: AppRadius.xl,
+      child: AppPanel(
         padding: const EdgeInsets.fromLTRB(8, 4, 12, 4),
-        enableTouchFlex: false,
         child: Row(
           children: [
             TextButton(

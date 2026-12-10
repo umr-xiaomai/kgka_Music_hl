@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/artwork.dart';
 import '../widgets/mini_player.dart';
@@ -313,7 +314,7 @@ class _RankPageState extends State<RankPage> {
                             sliver: SliverList.separated(
                               itemCount: _songs.length,
                               separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 4),
                               itemBuilder: (context, index) {
                                 final song = _songs[index];
                                 return _RankSongRow(
@@ -329,9 +330,7 @@ class _RankPageState extends State<RankPage> {
                               },
                             ),
                           ),
-                        const SliverToBoxAdapter(
-                          child: SizedBox(height: 150),
-                        ),
+                        const SliverToBoxAdapter(child: SizedBox(height: 150)),
                       ],
                     ],
                   ),
@@ -389,8 +388,8 @@ class _BoardSelector extends StatefulWidget {
 }
 
 class _BoardSelectorState extends State<_BoardSelector> {
-  /// 每项宽度 84 + 间距 12，用于把选中项滚进可视区。
-  static const _itemExtent = 96.0;
+  /// 每项宽度 146 + 间距 8，用于把选中项滚进可视区。
+  static const _itemExtent = 154.0;
 
   @override
   void didUpdateWidget(covariant _BoardSelector oldWidget) {
@@ -419,13 +418,13 @@ class _BoardSelectorState extends State<_BoardSelector> {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 116,
+      height: 58,
       child: ListView.separated(
         controller: widget.controller,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
         itemCount: widget.boards.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
           final board = widget.boards[index];
           return _BoardChip(
@@ -453,48 +452,53 @@ class _BoardChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 84,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadius.lg),
-                border: Border.all(
-                  color: selected
-                      ? colorScheme.primary
-                      : Colors.transparent,
-                  width: 2,
-                ),
-              ),
-              child: Artwork(
-                url: board.coverUrl,
-                size: 68,
-                borderRadius: 12,
-                icon: Icons.leaderboard_rounded,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              board.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+    return SizedBox(
+      width: 146,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: AnimatedContainer(
+            duration: AppMotion.fast,
+            curve: AppMotion.ease,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            decoration: BoxDecoration(
+              color: selected
+                  ? colorScheme.primary.withValues(alpha: .10)
+                  : colorScheme.surface,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(
                 color: selected
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
+                    ? colorScheme.primary.withValues(alpha: .55)
+                    : colorScheme.outlineVariant,
               ),
             ),
-          ],
+            child: Row(
+              children: [
+                Artwork(
+                  url: board.coverUrl,
+                  size: 30,
+                  borderRadius: AppRadius.sm,
+                  icon: Icons.leaderboard_rounded,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    board.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: selected
+                          ? colorScheme.onSurface
+                          : colorScheme.onSurfaceVariant,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -525,21 +529,21 @@ class _RankActions extends StatelessWidget {
         : (count > 0 ? '$count 首歌曲' : '暂无歌曲');
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            board?.name ?? '排行榜',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontSize: 20,
-              fontWeight: FontWeight.w900,
+          AppSectionHeader(
+            title: board?.name ?? '排行榜',
+            subtitle: subtitle,
+            action: FilledButton.icon(
+              onPressed: onPlayAll,
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('播放全部'),
             ),
           ),
           if (board != null && board!.previewSongs.isNotEmpty) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: 10),
             Text(
               board!.previewSongs.take(3).join(' · '),
               maxLines: 1,
@@ -549,29 +553,6 @@ class _RankActions extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  subtitle,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: onPlayAll,
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: const Text('播放全部'),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  shape: const StadiumBorder(),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -815,9 +796,9 @@ class _RankEmpty extends StatelessWidget {
             Text(
               title,
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 6),
             Text(

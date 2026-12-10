@@ -4,13 +4,10 @@ import 'package:flutter/services.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 
 /// 打开歌曲详细信息页（与「查看评论」同层级，从歌曲操作弹层进入）。
-void openSongDetailPage(
-  BuildContext context,
-  Song song, {
-  MusicApi? api,
-}) {
+void openSongDetailPage(BuildContext context, Song song, {MusicApi? api}) {
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => SongDetailPage(song: song, api: api),
@@ -99,11 +96,17 @@ class _SongDetailPageState extends State<SongDetailPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg,
-          AppSpacing.sm,
+          AppSpacing.md,
           AppSpacing.lg,
           AppSpacing.xl,
         ),
         children: [
+          AppPageTitle(
+            eyebrow: '歌曲信息',
+            title: song.title,
+            subtitle: song.artist,
+          ),
+          const SizedBox(height: AppSpacing.xl),
           _InfoGroup(
             title: '基本信息',
             tiles: [
@@ -210,32 +213,19 @@ class _InfoGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: AppSpacing.sm, bottom: AppSpacing.sm),
-          child: Text(
-            title,
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: scheme.primary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        Material(
-          color: scheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          clipBehavior: Clip.antiAlias,
+        AppSectionHeader(title: title),
+        const SizedBox(height: AppSpacing.sm),
+        AppPanel(
+          padding: EdgeInsets.zero,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               for (var i = 0; i < tiles.length; i++) ...[
                 tiles[i],
-                if (i != tiles.length - 1)
-                  const Divider(height: 1, indent: 56),
+                if (i != tiles.length - 1) const Divider(height: 1, indent: 56),
               ],
             ],
           ),
@@ -263,13 +253,22 @@ class _InfoTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return ListTile(
-      leading: Icon(icon, color: colorScheme.onSurfaceVariant),
-      title: Text(label),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Icon(icon, color: colorScheme.onSurfaceVariant, size: 20),
+      title: Text(
+        label,
+        style: Theme.of(
+          context,
+        ).textTheme.labelMedium?.copyWith(color: colorScheme.onSurfaceVariant),
+      ),
       subtitle: Text(
         value,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: colorScheme.onSurface, fontWeight: FontWeight.w600),
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: colorScheme.onSurface,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       trailing: copyable
           ? Icon(

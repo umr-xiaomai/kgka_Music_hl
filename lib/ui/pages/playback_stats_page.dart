@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../widgets/app_feedback.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 
 import '../../controllers/player_controller.dart';
 import '../../services/playback_stats_service.dart';
@@ -63,13 +64,17 @@ class _PlaybackStatsPageState extends State<PlaybackStatsPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('播放统计'),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         actions: [
           FutureBuilder<PlaybackStats>(
             future: _future,
             builder: (context, snapshot) {
               final hasData = snapshot.hasData;
               final stats = snapshot.data;
-              final hasStats = hasData && stats != null &&
+              final hasStats =
+                  hasData &&
+                  stats != null &&
                   (stats.totalPlays > 0 ||
                       stats.totalListenTime > Duration.zero);
               return IconButton(
@@ -95,10 +100,10 @@ class _PlaybackStatsPageState extends State<PlaybackStatsPage> {
             if (stats.totalPlays == 0 &&
                 stats.totalListenTime == Duration.zero) {
               return const AppEmptyState(
-      icon: Icons.bar_chart_rounded,
-      title: '暂无播放统计',
-      subtitle: '播放歌曲后会在这里看到统计数据',
-    );
+                icon: Icons.bar_chart_rounded,
+                title: '暂无播放统计',
+                subtitle: '播放歌曲后会在这里看到统计数据',
+              );
             }
             return _StatsContent(stats: stats);
           },
@@ -116,7 +121,7 @@ class _StatsContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
       children: [
         _SectionHeader(title: '总览'),
         const SizedBox(height: 8),
@@ -198,14 +203,7 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-          color: Theme.of(context).colorScheme.primary,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.8,
-        ),
-      ),
+      child: AppSectionHeader(title: title),
     );
   }
 }
@@ -217,14 +215,12 @@ class _StatsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
+    final radius = BorderRadius.circular(AppRadius.lg);
+    return AppPanel(
+      borderRadius: AppRadius.lg,
+      padding: EdgeInsets.zero,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: radius,
         child: Column(children: children),
       ),
     );
@@ -247,26 +243,32 @@ class _StatRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
-          SizedBox(
-            width: 32,
-            child: Icon(icon, size: 22, color: iconColor),
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: .10),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(icon, size: 19, color: iconColor),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Expanded(
             child: Text(
               title,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
             ),
           ),
+          const SizedBox(width: 12),
           Text(
             value,
-            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-              fontWeight: FontWeight.w800,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w700,
               color: iconColor,
             ),
           ),
@@ -294,32 +296,38 @@ class _RankRow extends StatelessWidget {
     final rankColor = isTop3 ? colorScheme.primary : colorScheme.outline;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
-          SizedBox(
-            width: 28,
+          Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: rankColor.withValues(alpha: isTop3 ? .12 : .07),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
             child: Text(
               '$rank',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w900,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w800,
                 color: rankColor,
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 11),
           Expanded(
             child: Text(
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           Text(
             '$count 次',
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -341,10 +349,8 @@ class _StatsDivider extends StatelessWidget {
     return Divider(
       height: 1,
       indent: 62,
-      color: Theme.of(context)
-          .colorScheme
-          .outlineVariant
-          .withValues(alpha: .4),
+      endIndent: 14,
+      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .7),
     );
   }
 }

@@ -168,89 +168,107 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
                 slivers: [
                   SliverAppBar(
                     pinned: true,
-                    expandedHeight: 198,
+                    expandedHeight: 174,
                     surfaceTintColor: Colors.transparent,
                     backgroundColor: Colors.transparent,
                     title: const Text(
                       '云盘',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     flexibleSpace: FlexibleSpaceBar(
                       stretchModes: const [StretchMode.zoomBackground],
                       background: _CloudHeader(info: _info),
                     ),
                   ),
-                if (_isInitialLoading)
-                  const _CloudSkeleton()
-                else if (_errorMessage case final message?)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: _CloudError(message: message, onRetry: _loadInitial),
-                  )
-                else ...[
-                  SliverToBoxAdapter(
-                    child: _Actions(
-                      count: _info?.totalCount ?? _songs.length,
-                      loadedCount: _songs.length,
-                      onPlay: _songs.isEmpty
-                          ? null
-                          : () => widget.player.playSong(
-                              _songs.first,
-                              queue: List<Song>.of(_songs),
-                            ),
-                    ),
-                  ),
-                  if (_songs.isEmpty)
-                    const SliverFillRemaining(
+                  if (_isInitialLoading)
+                    const _CloudSkeleton()
+                  else if (_errorMessage case final message?)
+                    SliverFillRemaining(
                       hasScrollBody: false,
-                      child: AppEmptyState(
-                    icon: Icons.cloud_off_rounded,
-                    title: '云盘里还没有歌曲',
-                    subtitle: '在酷狗概念版 App 上传音乐到云盘后即可在这里播放',
-                  ),
+                      child: _CloudError(
+                        message: message,
+                        onRetry: _loadInitial,
+                      ),
                     )
                   else ...[
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                      sliver: SliverList.separated(
-                        itemCount: _songs.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 2),
-                        itemBuilder: (context, index) {
-                          final song = _songs[index];
-                          return _CloudSongRow(
-                            song: song,
-                            index: index + 1,
-                            player: widget.player,
-                            onTap: () => widget.player.playSong(
-                              song,
-                              queue: List<Song>.of(_songs),
-                            ),
-                            onViewArtist: () => _openArtist(song),
-                          );
-                        },
-                      ),
-                    ),
                     SliverToBoxAdapter(
-                      child: _LoadMoreFooter(
-                        hasMore: _hasMore,
-                        isLoading: _isLoadingMore,
-                        errorMessage: _loadMoreError,
-                        onRetry: _loadMore,
+                      child: _Actions(
+                        count: _info?.totalCount ?? _songs.length,
+                        loadedCount: _songs.length,
+                        onPlay: _songs.isEmpty
+                            ? null
+                            : () => widget.player.playSong(
+                                _songs.first,
+                                queue: List<Song>.of(_songs),
+                              ),
                       ),
                     ),
+                    if (_songs.isEmpty)
+                      const SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: AppEmptyState(
+                          icon: Icons.cloud_off_rounded,
+                          title: '云盘里还没有歌曲',
+                          subtitle: '在酷狗概念版 App 上传音乐到云盘后即可在这里播放',
+                        ),
+                      )
+                    else ...[
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(
+                          12,
+                          4,
+                          12,
+                          AppLayout.detailBottomPadding,
+                        ),
+                        sliver: SliverList.separated(
+                          itemCount: _songs.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            indent: 70,
+                            endIndent: 8,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.outlineVariant.withValues(alpha: .7),
+                          ),
+                          itemBuilder: (context, index) {
+                            final song = _songs[index];
+                            return _CloudSongRow(
+                              song: song,
+                              index: index + 1,
+                              player: widget.player,
+                              onTap: () => widget.player.playSong(
+                                song,
+                                queue: List<Song>.of(_songs),
+                              ),
+                              onViewArtist: () => _openArtist(song),
+                            );
+                          },
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: _LoadMoreFooter(
+                          hasMore: _hasMore,
+                          isLoading: _isLoadingMore,
+                          errorMessage: _loadMoreError,
+                          onRetry: _loadMore,
+                        ),
+                      ),
+                    ],
                   ],
                 ],
-              ],
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: bottomInset + 10,
-              child: MiniPlayer(player: widget.player, auth: widget.auth),
-            ),
-          ],
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: bottomInset + AppLayout.miniPlayerGap,
+                child: MiniPlayer(player: widget.player, auth: widget.auth),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -270,57 +288,63 @@ class _CloudHeader extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
         child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              Row(
-                children: [
-                  LiquidGlassCard(
-                    borderRadius: AppRadius.xl,
-                    padding: const EdgeInsets.all(18),
-                    child: Icon(
-                      Icons.cloud_rounded,
-                      size: 44,
-                      color: colorScheme.primary,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 58,
+                  height: 58,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: .10),
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    border: Border.all(
+                      color: colorScheme.primary.withValues(alpha: .18),
                     ),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '我的云盘',
-                          style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w900,
-                              ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          info?.totalCount != null
-                              ? '${info!.totalCount} 首歌曲'
-                              : '云盘音乐',
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ],
-                    ),
+                  child: Icon(
+                    Icons.cloud_rounded,
+                    size: 30,
+                    color: colorScheme.primary,
                   ),
-                ],
-              ),
-              if (info != null && info!.maxBytes != null) ...[
-                const SizedBox(height: 14),
-                _CapacityBar(info: info!),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '我的云盘',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        info?.totalCount != null
+                            ? '${info!.totalCount} 首歌曲'
+                            : '云盘音乐',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
+            ),
+            if (info != null && info!.maxBytes != null) ...[
+              const SizedBox(height: 14),
+              _CapacityBar(info: info!),
             ],
-          ),
+          ],
         ),
-      );
+      ),
+    );
   }
 }
 
@@ -339,8 +363,8 @@ class _CapacityBar extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadius.xs),
           child: LinearProgressIndicator(
             value: info.usageRatio,
-            minHeight: 6,
-            backgroundColor: colorScheme.surfaceContainerHighest,
+            minHeight: 4,
+            backgroundColor: colorScheme.surfaceContainerHigh,
             color: colorScheme.primary,
           ),
         ),
@@ -373,7 +397,7 @@ class _Actions extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
       child: Row(
         children: [
           Expanded(
@@ -431,7 +455,7 @@ class _CloudSongRow extends StatelessWidget {
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             decoration: BoxDecoration(
               color: active
                   ? activeColor.withValues(alpha: .09)

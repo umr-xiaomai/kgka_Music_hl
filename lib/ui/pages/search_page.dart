@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../widgets/liquid_glass_ui.dart';
+import '../widgets/app_section.dart';
 import '../design_tokens.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -497,10 +498,11 @@ class _SearchPageState extends State<SearchPage> {
           elevation: 0,
           toolbarHeight: 64,
           titleSpacing: 4,
-          title: LiquidGlassCapsule(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+          title: AppPanel(
+            padding: EdgeInsets.zero,
+            borderRadius: AppRadius.pill,
             child: SizedBox(
-              height: 38,
+              height: 42,
               child: Stack(
                 alignment: Alignment.centerLeft,
                 children: [
@@ -513,7 +515,8 @@ class _SearchPageState extends State<SearchPage> {
                     style: TextStyle(
                       fontSize: 14.5,
                       fontWeight: FontWeight.w500,
-                      color: (!_focusNode.hasFocus && _controller.text.isNotEmpty)
+                      color:
+                          (!_focusNode.hasFocus && _controller.text.isNotEmpty)
                           ? Colors.transparent
                           : colorScheme.onSurface,
                     ),
@@ -619,29 +622,33 @@ class _SearchPageState extends State<SearchPage> {
             const SizedBox(width: 4),
           ],
         ),
-      body: AdaptiveContentPadding(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: AnimatedBuilder(
-                animation: widget.auth,
-                builder: (context, _) => _buildBody(context),
+        body: AdaptiveContentPadding(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: widget.auth,
+                  builder: (context, _) => _buildBody(context),
+                ),
               ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: MediaQuery.paddingOf(context).bottom + 10,
-              child: MiniPlayer(player: widget.player, auth: widget.auth),
-            ),
-            Positioned(
-              right: 20,
-              bottom: MediaQuery.paddingOf(context).bottom + 18,
-              child: ScrollToTopButton(controller: _resultsScrollController),
-            ),
-          ],
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.paddingOf(context).bottom + 10,
+                child: MiniPlayer(player: widget.player, auth: widget.auth),
+              ),
+              Positioned(
+                right: 20,
+                bottom:
+                    MediaQuery.paddingOf(context).bottom +
+                    AppLayout.miniPlayerHeight +
+                    AppLayout.miniPlayerGap +
+                    8,
+                child: ScrollToTopButton(controller: _resultsScrollController),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -713,31 +720,19 @@ class _SearchPageState extends State<SearchPage> {
           padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
           children: [
             if (_searchHistory.isNotEmpty) ...[
-              Row(
-                children: [
-                  Text(
-                    '搜索历史',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 18,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () async {
-                      await _historyService.clear();
-                      _loadSearchHistory();
-                      if (mounted) {
-                        Toast.show('已清空搜索历史', type: ToastType.info);
-                      }
-                    },
-                    child: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 20,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+              AppSectionHeader(
+                title: '搜索历史',
+                action: IconButton(
+                  tooltip: '清空搜索历史',
+                  onPressed: () async {
+                    await _historyService.clear();
+                    _loadSearchHistory();
+                    if (mounted) {
+                      Toast.show('已清空搜索历史', type: ToastType.info);
+                    }
+                  },
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -786,32 +781,19 @@ class _SearchPageState extends State<SearchPage> {
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
         children: [
           if (_searchHistory.isNotEmpty) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '搜索历史',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 20,
-                    ),
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () async {
-                    await _historyService.clear();
-                    _loadSearchHistory();
-                    if (mounted) {
-                      Toast.show('已清空搜索历史', type: ToastType.info);
-                    }
-                  },
-                  child: Icon(
-                    Icons.delete_outline_rounded,
-                    size: 22,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+            AppSectionHeader(
+              title: '搜索历史',
+              action: IconButton(
+                tooltip: '清空搜索历史',
+                onPressed: () async {
+                  await _historyService.clear();
+                  _loadSearchHistory();
+                  if (mounted) {
+                    Toast.show('已清空搜索历史', type: ToastType.info);
+                  }
+                },
+                icon: const Icon(Icons.delete_outline_rounded),
+              ),
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -967,9 +949,7 @@ class _HighlightedKeyword extends StatelessWidget {
     );
     final lowerText = text.toLowerCase();
     final lowerKeyword = keyword.toLowerCase();
-    final index = lowerKeyword.isEmpty
-        ? -1
-        : lowerText.indexOf(lowerKeyword);
+    final index = lowerKeyword.isEmpty ? -1 : lowerText.indexOf(lowerKeyword);
 
     if (index < 0) {
       return Text(
@@ -1009,34 +989,13 @@ class _TypeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
-      child: Row(
-        children: [
-          for (final t in _SearchType.values) ...[
-            LiquidGlassCapsule(
-              isActive: type == t,
-              onTap: () => onChanged(t),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 7,
-              ),
-              child: Text(
-                t == _SearchType.song ? '单曲' : '专辑',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: type == t
-                      ? (isDark ? Colors.white : colorScheme.primary)
-                      : colorScheme.onSurfaceVariant,
-                  fontWeight: type == t ? FontWeight.w800 : FontWeight.w600,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-          ],
-        ],
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 4),
+      child: AppSegmentedControl<_SearchType>(
+        values: _SearchType.values,
+        selected: type,
+        labelBuilder: (value) => value == _SearchType.song ? '单曲' : '专辑',
+        onSelected: onChanged,
       ),
     );
   }
@@ -1051,37 +1010,13 @@ class _PlatformSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
-      child: Row(
-        children: [
-          for (final p in _SearchPlatform.values) ...[
-            LiquidGlassCapsule(
-              isActive: platform == p,
-              onTap: () => onChanged(p),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 7,
-              ),
-              child: Text(
-                p == _SearchPlatform.kugou ? '酷狗' : '网易云',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: platform == p
-                      ? (Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white
-                          : colorScheme.primary)
-                      : colorScheme.onSurfaceVariant,
-                  fontWeight: platform == p
-                      ? FontWeight.w800
-                      : FontWeight.w600,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-          ],
-        ],
+      child: AppSegmentedControl<_SearchPlatform>(
+        values: _SearchPlatform.values,
+        selected: platform,
+        labelBuilder: (value) => value == _SearchPlatform.kugou ? '酷狗' : '网易云',
+        onSelected: onChanged,
       ),
     );
   }
@@ -1220,13 +1155,7 @@ class _HotSearchPanelState extends State<_HotSearchPanel> {
       children: [
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: Text(
-            '热搜',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w900,
-              fontSize: 20,
-            ),
-          ),
+          child: AppSectionHeader(title: '热搜'),
         ),
         const SizedBox(height: 12),
         SizedBox(
@@ -1303,22 +1232,11 @@ class _CategoryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return LiquidGlassCapsule(
-      isActive: active,
-      onTap: onTap,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: active
-              ? (isDark ? Colors.white : colorScheme.primary)
-              : colorScheme.onSurface,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
+    return ChoiceChip(
+      label: Text(label),
+      selected: active,
+      onSelected: (_) => onTap(),
+      showCheckmark: false,
     );
   }
 }
@@ -1332,74 +1250,74 @@ class _CategoryKeywordList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return LiquidGlassCard(
-      borderRadius: AppRadius.lg,
+    return AppPanel(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      enableTouchFlex: false,
       child: ListView.builder(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
         itemCount: keywords.length,
-      itemBuilder: (context, index) {
-        final item = keywords[index];
-        final rank = index + 1;
-        return InkWell(
-          onTap: () => onTap(item.keyword),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 28,
-                  child: Text(
-                    '$rank',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: _rankWeight(rank),
-                      color: _rankColor(rank, colorScheme),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    item.keyword,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (rank <= 3 && item.reason != null && item.reason!.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _rankColor(
-                        rank,
-                        colorScheme,
-                      ).withValues(alpha: .14),
-                      borderRadius: BorderRadius.circular(AppRadius.xs),
-                    ),
+        itemBuilder: (context, index) {
+          final item = keywords[index];
+          final rank = index + 1;
+          return InkWell(
+            onTap: () => onTap(item.keyword),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 28,
                     child: Text(
-                      '热',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      '$rank',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: _rankWeight(rank),
                         color: _rankColor(rank, colorScheme),
-                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-              ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      item.keyword,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (rank <= 3 &&
+                      item.reason != null &&
+                      item.reason!.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _rankColor(
+                          rank,
+                          colorScheme,
+                        ).withValues(alpha: .14),
+                        borderRadius: BorderRadius.circular(AppRadius.xs),
+                      ),
+                      child: Text(
+                        '热',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: _rankColor(rank, colorScheme),
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-        );
-      },
-    ),
-  );
+          );
+        },
+      ),
+    );
   }
 
   FontWeight _rankWeight(int rank) {
@@ -1459,11 +1377,10 @@ class _AlbumResults extends StatelessWidget {
                     children: [
                       MarqueeText(
                         text: album.name,
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14.5,
-                            ),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                        ),
                       ),
                       if (subtitle.isNotEmpty) ...[
                         const SizedBox(height: 4),
@@ -1483,10 +1400,7 @@ class _AlbumResults extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 10),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: colorScheme.outline,
-                ),
+                Icon(Icons.chevron_right_rounded, color: colorScheme.outline),
               ],
             ),
           ),
@@ -1557,11 +1471,7 @@ class _SearchResults extends StatelessWidget {
                       children: [
                         Stack(
                           children: [
-                            SongArtwork(
-                              song: song,
-                              size: 58,
-                              borderRadius: 8,
-                            ),
+                            SongArtwork(song: song, size: 58, borderRadius: 8),
                             if (active)
                               Positioned(
                                 right: 5,
@@ -1570,7 +1480,9 @@ class _SearchResults extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: Theme.of(context).colorScheme.surface
                                         .withValues(alpha: .88),
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.sm,
+                                    ),
                                   ),
                                   child: Padding(
                                     padding: const EdgeInsets.all(3),
@@ -1596,13 +1508,14 @@ class _SearchResults extends StatelessWidget {
                                   Flexible(
                                     child: MarqueeText(
                                       text: song.title,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleSmall?.copyWith(
-                                        color: active ? activeColor : null,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 14.5,
-                                      ),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall
+                                          ?.copyWith(
+                                            color: active ? activeColor : null,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 14.5,
+                                          ),
                                     ),
                                   ),
                                   if (song.needsVip) ...[
@@ -1670,67 +1583,69 @@ class _SearchResults extends StatelessWidget {
                         // 收藏按钮保留仅酷狗：依赖酷狗账号收藏体系。
                         IconButton(
                           tooltip: '更多',
-                            onPressed: () {
-                              showSongActionSheet(
-                                context: context,
-                                song: song,
-                                actions: [
+                          onPressed: () {
+                            showSongActionSheet(
+                              context: context,
+                              song: song,
+                              actions: [
+                                SongSheetAction(
+                                  icon: Icons.queue_music_rounded,
+                                  title: '下一首播放',
+                                  onTap: () => addSongToQueueWithFeedback(
+                                    context: context,
+                                    player: player,
+                                    song: song,
+                                  ),
+                                ),
+                                if (!isExternal) ...[
                                   SongSheetAction(
-                                    icon: Icons.queue_music_rounded,
-                                    title: '下一首播放',
-                                    onTap: () => addSongToQueueWithFeedback(
+                                    icon: Icons.playlist_add_rounded,
+                                    title: '添加到歌单',
+                                    onTap: () => showAddToPlaylistSheet(
                                       context: context,
-                                      player: player,
+                                      auth: auth,
                                       song: song,
                                     ),
                                   ),
-                                  if (!isExternal) ...[
-                                    SongSheetAction(
-                                      icon: Icons.playlist_add_rounded,
-                                      title: '添加到歌单',
-                                      onTap: () => showAddToPlaylistSheet(
-                                        context: context,
-                                        auth: auth,
-                                        song: song,
-                                      ),
-                                    ),
-                                    SongSheetAction(
-                                      icon: Icons.person_rounded,
-                                      title: '查看歌手',
-                                      onTap: () => onViewArtist(song),
-                                    ),
-                                  ],
                                   SongSheetAction(
-                                    icon: Icons.info_outline_rounded,
-                                    title: '详细信息',
-                                    subtitle: '专辑、发行日期、时长、音源',
-                                    onTap: () => openSongDetailPage(
-                                      context,
-                                      song,
-                                      api: player.api,
-                                    ),
+                                    icon: Icons.person_rounded,
+                                    title: '查看歌手',
+                                    onTap: () => onViewArtist(song),
                                   ),
-                                  if (player.downloadController != null)
-                                    SongSheetAction(
-                                      icon:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? Icons.download_done_rounded
-                                          : Icons.download_rounded,
-                                      title:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? '已下载'
-                                          : '下载',
-                                      onTap: () => player.downloadController!
-                                          .download(song, player.audioQuality),
-                                    ),
                                 ],
-                              );
-                            },
-                            icon: const Icon(Icons.more_horiz_rounded),
-                            visualDensity: VisualDensity.compact,
-                          ),
+                                SongSheetAction(
+                                  icon: Icons.info_outline_rounded,
+                                  title: '详细信息',
+                                  subtitle: '专辑、发行日期、时长、音源',
+                                  onTap: () => openSongDetailPage(
+                                    context,
+                                    song,
+                                    api: player.api,
+                                  ),
+                                ),
+                                if (player.downloadController != null)
+                                  SongSheetAction(
+                                    icon:
+                                        player.downloadController!.isDownloaded(
+                                          song,
+                                        )
+                                        ? Icons.download_done_rounded
+                                        : Icons.download_rounded,
+                                    title:
+                                        player.downloadController!.isDownloaded(
+                                          song,
+                                        )
+                                        ? '已下载'
+                                        : '下载',
+                                    onTap: () => player.downloadController!
+                                        .download(song, player.audioQuality),
+                                  ),
+                              ],
+                            );
+                          },
+                          icon: const Icon(Icons.more_horiz_rounded),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ],
                     ),
                   ),
@@ -1799,31 +1714,14 @@ class _HistoryChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return LiquidGlassCapsule(
-      onTap: onTap,
-      padding: const EdgeInsets.only(left: 12, top: 6, bottom: 6, right: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            keyword,
-            style: Theme.of(
-              context,
-            ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(width: 4),
-          GestureDetector(
-            onTap: onDelete,
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(
-                Icons.close_rounded,
-                size: 16,
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
+    return InputChip(
+      label: Text(keyword),
+      onPressed: onTap,
+      onDeleted: onDelete,
+      deleteIcon: Icon(
+        Icons.close_rounded,
+        size: 16,
+        color: colorScheme.onSurfaceVariant,
       ),
     );
   }

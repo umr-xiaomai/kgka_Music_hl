@@ -1,6 +1,9 @@
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
+
 import '../design_tokens.dart';
+
 import 'package:flutter/services.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -50,7 +53,8 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin {
   var _index = 1; // Default to '推荐' tab (index 1) in landscape
-  var _lastHomeTab = 1; // Tracks the last active Home sub-tab (1 for Recommend, 2 for Radio)
+  var _lastHomeTab =
+      1; // Tracks the last active Home sub-tab (1 for Recommend, 2 for Radio)
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   // 播放页覆盖层
@@ -92,10 +96,7 @@ class _AppShellState extends State<AppShell>
     return Stack(
       children: [
         shell,
-        if (_playerVisible)
-          Positioned.fill(
-            child: _buildPlayerOverlay(),
-          ),
+        if (_playerVisible) Positioned.fill(child: _buildPlayerOverlay()),
       ],
     );
   }
@@ -156,15 +157,15 @@ class _AppShellState extends State<AppShell>
               final delta = details.primaryDelta ?? 0;
               _playerDragDistance += delta;
               final maxDrag = _playerScreenWidth;
-              final progress = (_playerDragStartValue -
-                      (_playerDragDistance / maxDrag))
-                  .clamp(0.0, 1.0);
+              final progress =
+                  (_playerDragStartValue - (_playerDragDistance / maxDrag))
+                      .clamp(0.0, 1.0);
               _playerController.value = progress;
             },
             onHorizontalDragEnd: (details) {
               final velocity = details.primaryVelocity ?? 0;
-              final shouldClose = _playerDragDistance >
-                      _playerScreenWidth * 0.25 ||
+              final shouldClose =
+                  _playerDragDistance > _playerScreenWidth * 0.25 ||
                   (velocity > 200 && _playerDragDistance > 0);
               _playerDragDistance = 0;
               if (shouldClose) {
@@ -191,10 +192,7 @@ class _AppShellState extends State<AppShell>
 
   @override
   Widget build(BuildContext context) {
-    return AppShortcutScope(
-      player: widget.player,
-      child: _buildShell(context),
-    );
+    return AppShortcutScope(player: widget.player, child: _buildShell(context));
   }
 
   Widget _buildShell(BuildContext context) {
@@ -213,101 +211,103 @@ class _AppShellState extends State<AppShell>
         base: baseTextScaler,
         multiplier: widget.theme.carModeScale,
       );
-      return _wrapPlayerOverlay(MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: scaledTextScaler),
-        child: PopScope(
-          // 拦截 Android 返回键：先尝试 pop 内层 Navigator（搜索/设置/歌单等
-          // push 到内层 Navigator 的页面），内层无法 pop 时才退出应用。
-          // 不加 PopScope 会导致返回键只 pop root Navigator（只有一个 AppShell
-          // route），从歌单页面返回直接退出应用。
-          canPop: false,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            if (_playerVisible) {
-              _closePlayer();
-              return;
-            }
-            final nav = _navigatorKey.currentState;
-            if (nav != null && nav.canPop()) {
-              nav.pop();
-            } else {
-              SystemNavigator.pop();
-            }
-          },
-          child: Scaffold(
-            body: Row(
-              children: [
-                // ExcludeSemantics 规避 CarLeftPlayerPanel 频繁响应 player 更新
-                // 导致的 Windows AXTree 竞态崩溃（Flutter Windows 引擎 bug）
-                ExcludeSemantics(
-                  child: CarLeftPlayerPanel(
-                    player: widget.player,
-                    auth: widget.auth,
-                    onOpenPlayer: _openPlayer,
+      return _wrapPlayerOverlay(
+        MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: scaledTextScaler),
+          child: PopScope(
+            // 拦截 Android 返回键：先尝试 pop 内层 Navigator（搜索/设置/歌单等
+            // push 到内层 Navigator 的页面），内层无法 pop 时才退出应用。
+            // 不加 PopScope 会导致返回键只 pop root Navigator（只有一个 AppShell
+            // route），从歌单页面返回直接退出应用。
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              if (_playerVisible) {
+                _closePlayer();
+                return;
+              }
+              final nav = _navigatorKey.currentState;
+              if (nav != null && nav.canPop()) {
+                nav.pop();
+              } else {
+                SystemNavigator.pop();
+              }
+            },
+            child: Scaffold(
+              body: Row(
+                children: [
+                  // ExcludeSemantics 规避 CarLeftPlayerPanel 频繁响应 player 更新
+                  // 导致的 Windows AXTree 竞态崩溃（Flutter Windows 引擎 bug）
+                  ExcludeSemantics(
+                    child: CarLeftPlayerPanel(
+                      player: widget.player,
+                      auth: widget.auth,
+                      onOpenPlayer: _openPlayer,
+                    ),
                   ),
-                ),
-                const VerticalDivider(width: 1, thickness: 1),
-                Expanded(
-                  child: Navigator(
-                    key: _navigatorKey,
-                    onGenerateRoute: (settings) {
-                      return MaterialPageRoute(
-                        builder: (navContext) {
-                          final homePage = HomePage(
-                            api: widget.api,
-                            auth: widget.auth,
-                            player: widget.player,
-                            cache: widget.cache,
-                            theme: widget.theme,
-                            downloads: widget.downloads,
-                            localMusic: widget.localMusic,
-                            sectionIndex: _index == 2 ? 1 : 0,
-                            onTabSwitch: (index) {
-                              setState(() {
-                                _index = index;
-                                if (index == 1 || index == 2) {
-                                  _lastHomeTab = index;
-                                }
-                              });
-                            },
-                          );
+                  const VerticalDivider(width: 1, thickness: 1),
+                  Expanded(
+                    child: Navigator(
+                      key: _navigatorKey,
+                      onGenerateRoute: (settings) {
+                        return MaterialPageRoute(
+                          builder: (navContext) {
+                            final homePage = HomePage(
+                              api: widget.api,
+                              auth: widget.auth,
+                              player: widget.player,
+                              cache: widget.cache,
+                              theme: widget.theme,
+                              downloads: widget.downloads,
+                              localMusic: widget.localMusic,
+                              sectionIndex: _index == 2 ? 1 : 0,
+                              onTabSwitch: (index) {
+                                setState(() {
+                                  _index = index;
+                                  if (index == 1 || index == 2) {
+                                    _lastHomeTab = index;
+                                  }
+                                });
+                              },
+                            );
 
-                          final libraryPage = LibraryPage(
-                            api: widget.api,
-                            auth: widget.auth,
-                            player: widget.player,
-                            downloads: widget.downloads,
-                            theme: widget.theme,
-                            localMusic: widget.localMusic,
-                          );
+                            final libraryPage = LibraryPage(
+                              api: widget.api,
+                              auth: widget.auth,
+                              player: widget.player,
+                              downloads: widget.downloads,
+                              theme: widget.theme,
+                              localMusic: widget.localMusic,
+                            );
 
-                          final pages = [homePage, libraryPage];
-                          final activePageIndex = _index == 0 ? 1 : 0;
+                            final pages = [homePage, libraryPage];
+                            final activePageIndex = _index == 0 ? 1 : 0;
 
-                          return Scaffold(
-                            body: Column(
-                              children: [
-                                _buildCarTopNavBar(navContext, colorScheme),
-                                const Divider(height: 1),
-                                Expanded(
-                                  child: _LazyIndexedStack(
-                                    index: activePageIndex,
-                                    children: pages,
+                            return Scaffold(
+                              body: Column(
+                                children: [
+                                  _buildCarTopNavBar(navContext, colorScheme),
+                                  const Divider(height: 1),
+                                  Expanded(
+                                    child: _LazyIndexedStack(
+                                      index: activePageIndex,
+                                      children: pages,
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      );
-                    },
+                                ],
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-      ));
+      );
     }
 
     // Original Portrait Layout
@@ -347,10 +347,7 @@ class _AppShellState extends State<AppShell>
     Widget mainContent = Stack(
       children: [
         Positioned.fill(
-          child: _LazyIndexedStack(
-            index: portraitIndex,
-            children: pages,
-          ),
+          child: _LazyIndexedStack(index: portraitIndex, children: pages),
         ),
         if (useNavRail)
           Positioned(
@@ -369,67 +366,87 @@ class _AppShellState extends State<AppShell>
     if (useNavRail) {
       mainContent = Row(
         children: [
-          NavigationRail(
-            selectedIndex: portraitIndex,
-            onDestinationSelected: _setPortraitIndex,
-            backgroundColor: colorScheme.surfaceContainerLow,
-            labelType: NavigationRailLabelType.all,
-            selectedIconTheme: IconThemeData(color: colorScheme.primary),
-            unselectedIconTheme: IconThemeData(
-              color: colorScheme.onSurfaceVariant,
-            ),
-            selectedLabelTextStyle: TextStyle(
-              color: colorScheme.primary,
-              fontWeight: FontWeight.w800,
-            ),
-            unselectedLabelTextStyle: TextStyle(
-              color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-            ),
-            destinations: const [
-              NavigationRailDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home_rounded),
-                label: Text('首页'),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.person_outline_rounded),
-                selectedIcon: Icon(Icons.person_rounded),
-                label: Text('我的'),
-              ),
-            ],
+          _KaNavigationRail(
+            currentIndex: portraitIndex,
+            auth: widget.auth,
+            onTap: _setPortraitIndex,
+            onSearch: () => _openSearch(context),
+            onSettings: () => _openSettings(context),
           ),
-          const VerticalDivider(width: 1, thickness: 1),
           Expanded(child: mainContent),
         ],
       );
     }
 
-    return _wrapPlayerOverlay(PopScope(
-      canPop: !_playerVisible,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (_playerVisible) {
-          _closePlayer();
-        }
-      },
-      child: Scaffold(
-        extendBody: true,
-        backgroundColor: Colors.transparent,
-        body: LiquidGlassBackground(
-          child: AdaptiveContentPadding(child: mainContent),
+    return _wrapPlayerOverlay(
+      PopScope(
+        canPop: !_playerVisible,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          if (_playerVisible) {
+            _closePlayer();
+          }
+        },
+        child: Scaffold(
+          extendBody: true,
+          backgroundColor: Colors.transparent,
+          body: LiquidGlassBackground(
+            child: AdaptiveContentPadding(child: mainContent),
+          ),
+          bottomNavigationBar: useNavRail
+              ? null
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: MiniPlayer(
+                        player: widget.player,
+                        auth: widget.auth,
+                        onOpenPlayer: _openPlayer,
+                      ),
+                    ),
+                    _KaBottomDock(
+                      currentIndex: portraitIndex,
+                      onSearch: () => _openSearch(context),
+                      onTap: _setPortraitIndex,
+                      player: widget.player,
+                      auth: widget.auth,
+                      onOpenPlayer: _openPlayer,
+                    ),
+                  ],
+                ),
         ),
-        bottomNavigationBar: useNavRail
-            ? null
-            : _LiquidGlassBottomBar(
-                currentIndex: portraitIndex,
-                onTap: _setPortraitIndex,
-                player: widget.player,
-                auth: widget.auth,
-                onOpenPlayer: _openPlayer,
-              ),
       ),
-    ));
+    );
+  }
+
+  void _openSearch(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SearchPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  void _openSettings(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          theme: widget.theme,
+          downloads: widget.downloads,
+          cache: widget.cache,
+          localMusic: widget.localMusic,
+        ),
+      ),
+    );
   }
 
   Widget _buildCarTopNavBar(BuildContext context, ColorScheme colorScheme) {
@@ -454,12 +471,16 @@ class _AppShellState extends State<AppShell>
             ),
             child: Container(
               height: 46, // Increased from 38
-              padding: const EdgeInsets.symmetric(horizontal: 20), // Increased from 16
+              padding: const EdgeInsets.symmetric(
+                horizontal: 20,
+              ), // Increased from 16
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest.withValues(
                   alpha: .54,
                 ),
-                borderRadius: BorderRadius.circular(AppRadius.xxl), // Increased from 19 (height/2)
+                borderRadius: BorderRadius.circular(
+                  AppRadius.xxl,
+                ), // Increased from 19 (height/2)
               ),
               child: Row(
                 children: [
@@ -490,7 +511,9 @@ class _AppShellState extends State<AppShell>
                 children: [
                   for (final entry in tabs.indexed)
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10), // Increased from 6
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                      ), // Increased from 6
                       child: ChoiceChip(
                         showCheckmark: false,
                         label: Text(
@@ -523,9 +546,14 @@ class _AppShellState extends State<AppShell>
                         ),
                         backgroundColor: Colors.transparent,
                         side: BorderSide.none,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10), // Added explicit padding
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ), // Added explicit padding
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.md), // Added explicit shape for larger tap area
+                          borderRadius: BorderRadius.circular(
+                            AppRadius.md,
+                          ), // Added explicit shape for larger tap area
                         ),
                       ),
                     ),
@@ -678,8 +706,7 @@ class AppShortcutScope extends StatelessWidget {
             onInvoke: (_) {
               // 输入框聚焦时不拦截空格。
               final focused = FocusManager.instance.primaryFocus;
-              final editing = focused
-                  ?.context
+              final editing = focused?.context
                   ?.findAncestorWidgetOfExactType<EditableText>();
               if (editing == null) player.togglePlay();
               return null;
@@ -707,17 +734,186 @@ class AppShortcutScope extends StatelessWidget {
 class _PlayPauseIntent extends Intent {
   const _PlayPauseIntent();
 }
+
 class _NextIntent extends Intent {
   const _NextIntent();
 }
+
 class _PreviousIntent extends Intent {
   const _PreviousIntent();
 }
 
-/// 悬浮胶囊形态的液态玻璃底栏（集成居中圆形音乐封面与环形进度条）。
-class _LiquidGlassBottomBar extends StatelessWidget {
-  const _LiquidGlassBottomBar({
+/// 桌面主导航：参考 Levyra 的窄侧栏结构，使用 BitChord 的中性选中态。
+class _KaNavigationRail extends StatelessWidget {
+  const _KaNavigationRail({
     required this.currentIndex,
+    required this.auth,
+    required this.onTap,
+    required this.onSearch,
+    required this.onSettings,
+  });
+
+  final int currentIndex;
+  final AuthController auth;
+  final ValueChanged<int> onTap;
+  final VoidCallback onSearch;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final profile = auth.profile;
+    return Container(
+      width: 88,
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLowest,
+        border: Border(right: BorderSide(color: colorScheme.outlineVariant)),
+      ),
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return Column(
+              children: [
+                const SizedBox(height: 14),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  child: Image.asset(
+                    'lib/assets/logo.png',
+                    width: 44,
+                    height: 44,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _KaRailDestination(
+                          label: '首页',
+                          icon: Icons.home_outlined,
+                          selectedIcon: Icons.home_rounded,
+                          selected: currentIndex == 0,
+                          onTap: () => onTap(0),
+                        ),
+                        const SizedBox(height: 4),
+                        _KaRailDestination(
+                          label: '搜索',
+                          icon: Icons.search_rounded,
+                          selectedIcon: Icons.search_rounded,
+                          selected: false,
+                          onTap: onSearch,
+                        ),
+                        const SizedBox(height: 4),
+                        _KaRailDestination(
+                          label: '我的',
+                          icon: Icons.library_music_outlined,
+                          selectedIcon: Icons.library_music_rounded,
+                          selected: currentIndex == 1,
+                          onTap: () => onTap(1),
+                        ),
+                        const SizedBox(height: 12),
+                        _KaRailDestination(
+                          label: '设置',
+                          icon: Icons.settings_outlined,
+                          selectedIcon: Icons.settings_rounded,
+                          selected: false,
+                          onTap: onSettings,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Tooltip(
+                  message: profile?.nickname ?? 'KA Music 用户',
+                  child: Artwork(
+                    url: profile?.avatarUrl,
+                    size: 40,
+                    borderRadius: AppRadius.pill,
+                    icon: Icons.person_rounded,
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _KaRailDestination extends StatelessWidget {
+  const _KaRailDestination({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: AnimatedContainer(
+            duration: AppMotion.fast,
+            curve: AppMotion.ease,
+            height: 58,
+            decoration: BoxDecoration(
+              color: selected
+                  ? colorScheme.primary.withValues(alpha: .10)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  selected ? selectedIcon : icon,
+                  color: selected
+                      ? colorScheme.onSurface
+                      : colorScheme.onSurfaceVariant,
+                  size: 22,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: selected
+                        ? colorScheme.onSurface
+                        : colorScheme.onSurfaceVariant,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 移动端胶囊底栏：首页、搜索、中央唱片、我的。
+class _KaBottomDock extends StatelessWidget {
+  const _KaBottomDock({
+    required this.currentIndex,
+    required this.onSearch,
     required this.onTap,
     required this.player,
     required this.auth,
@@ -725,6 +921,7 @@ class _LiquidGlassBottomBar extends StatelessWidget {
   });
 
   final int currentIndex;
+  final VoidCallback onSearch;
   final ValueChanged<int> onTap;
   final PlayerController player;
   final AuthController auth;
@@ -732,121 +929,83 @@ class _LiquidGlassBottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return RepaintBoundary(
-      child: Align(
-        alignment: Alignment.bottomCenter,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          28,
-          0,
-          28,
-          bottomInset > 0 ? bottomInset : 14,
+          15,
+          4,
+          15,
+          bottomInset > 0 ? bottomInset : 12,
         ),
-        child: Container(
-          height: 60,
-          constraints: const BoxConstraints(maxWidth: 360),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(100),
-            // iOS 26 超柔焦散深度悬浮阴影
-            boxShadow: [
-              BoxShadow(
-                color: isDark
-                    ? Colors.black.withValues(alpha: .45)
-                    : const Color(0x14000000),
-                blurRadius: 36,
-                spreadRadius: -4,
-                offset: const Offset(0, 14),
-              ),
-              BoxShadow(
-                color: isDark
-                    ? Colors.black.withValues(alpha: .20)
-                    : const Color(0x0A000000),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-              if (!isDark)
-                BoxShadow(
-                  color: Colors.white.withValues(alpha: .95),
-                  blurRadius: 10,
-                  spreadRadius: 1,
-                  offset: const Offset(0, -1),
-                ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(100),
-            child: Builder(
-              builder: (context) {
-                final isLiquid = ThemeController.instance.liquidGlassEnabled;
-                final body = DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(100),
-                    gradient: isLiquid
-                        ? LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: isDark
-                                ? [
-                                    const Color(0xFF1E2433).withValues(alpha: .52),
-                                    const Color(0xFF10141D).withValues(alpha: .36),
-                                  ]
-                                : [
-                                    Colors.white.withValues(alpha: .52),
-                                    Colors.white.withValues(alpha: .26),
-                                  ],
-                          )
-                        : null,
-                    color: isLiquid ? null : (isDark ? const Color(0xFF181D28) : Colors.white),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: .22)
-                          : (isLiquid
-                              ? Colors.white.withValues(alpha: .92)
-                              : Colors.black.withValues(alpha: .08)),
-                      width: 1.1,
+        child: Center(
+          child: Container(
+            height: AppLayout.mobileDockHeight,
+            constraints: const BoxConstraints(maxWidth: 390),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              boxShadow: AppShadow.floating,
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Builder(
+                builder: (context) {
+                  final isLiquid = ThemeController.instance.liquidGlassEnabled;
+                  final body = DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      color: colorScheme.surface.withValues(
+                        alpha: isLiquid ? .76 : .98,
+                      ),
+                      border: Border.all(color: colorScheme.outlineVariant),
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      _LiquidNavItem(
-                        icon: Icons.home_outlined,
-                        activeIcon: Icons.home_rounded,
-                        label: '首页',
-                        isSelected: currentIndex == 0,
-                        onTap: () => onTap(0),
-                      ),
-                      _CenterPlayerDisc(
-                        player: player,
-                        auth: auth,
-                        onOpenPlayer: onOpenPlayer,
-                      ),
-                      _LiquidNavItem(
-                        icon: Icons.person_outline_rounded,
-                        activeIcon: Icons.person_rounded,
-                        label: '我的',
-                        isSelected: currentIndex == 1,
-                        onTap: () => onTap(1),
-                      ),
-                    ],
-                  ),
-                );
-
-                if (isLiquid) {
-                  return BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-                    child: body,
+                    child: Row(
+                      children: [
+                        _KaDockDestination(
+                          icon: Icons.home_outlined,
+                          activeIcon: Icons.home_rounded,
+                          label: '首页',
+                          isSelected: currentIndex == 0,
+                          onTap: () => onTap(0),
+                        ),
+                        _KaDockDestination(
+                          icon: Icons.search_rounded,
+                          activeIcon: Icons.search_rounded,
+                          label: '搜索',
+                          isSelected: false,
+                          onTap: onSearch,
+                        ),
+                        _CenterPlayerDisc(
+                          player: player,
+                          auth: auth,
+                          onOpenPlayer: onOpenPlayer,
+                        ),
+                        _KaDockDestination(
+                          icon: Icons.library_music_outlined,
+                          activeIcon: Icons.library_music_rounded,
+                          label: '我的',
+                          isSelected: currentIndex == 1,
+                          onTap: () => onTap(1),
+                        ),
+                      ],
+                    ),
                   );
-                }
-                return body;
-              },
+
+                  if (isLiquid) {
+                    return BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                      child: body,
+                    );
+                  }
+                  return body;
+                },
+              ),
             ),
           ),
         ),
       ),
-    ),
     );
   }
 }
@@ -950,8 +1109,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                         widget.player.positionNotifier,
                       ]),
                       builder: (context, _) {
-                        final position =
-                            widget.player.positionNotifier.value;
+                        final position = widget.player.positionNotifier.value;
                         final durationMs =
                             widget.player.duration.inMilliseconds;
                         final positionMs = position.inMilliseconds;
@@ -1004,7 +1162,9 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                                         decoration: BoxDecoration(
                                           shape: BoxShape.circle,
                                           border: Border.all(
-                                            color: Colors.white.withValues(alpha: .25),
+                                            color: Colors.white.withValues(
+                                              alpha: .25,
+                                            ),
                                             width: 0.8,
                                           ),
                                         ),
@@ -1019,7 +1179,9 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                                             color: const Color(0xFF0F131A),
                                             shape: BoxShape.circle,
                                             border: Border.all(
-                                              color: Colors.black.withValues(alpha: .35),
+                                              color: Colors.black.withValues(
+                                                alpha: .35,
+                                              ),
                                               width: 0.8,
                                             ),
                                           ),
@@ -1060,8 +1222,8 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   }
 }
 
-class _LiquidNavItem extends StatelessWidget {
-  const _LiquidNavItem({
+class _KaDockDestination extends StatelessWidget {
+  const _KaDockDestination({
     required this.icon,
     required this.activeIcon,
     required this.label,
@@ -1078,7 +1240,7 @@ class _LiquidNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final selectedColor = colorScheme.primary;
+    final selectedColor = colorScheme.onSurface;
     final unselectedColor = colorScheme.onSurfaceVariant.withValues(alpha: .85);
 
     return Expanded(
@@ -1086,42 +1248,58 @@ class _LiquidNavItem extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(100),
-          splashColor: selectedColor.withValues(alpha: .12),
-          highlightColor: selectedColor.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          splashColor: colorScheme.primary.withValues(alpha: .10),
+          highlightColor: colorScheme.primary.withValues(alpha: .05),
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    switchInCurve: Curves.easeOutBack,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, anim) => ScaleTransition(
-                      scale: anim,
-                      child: child,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: AnimatedContainer(
+                duration: AppMotion.fast,
+                curve: AppMotion.ease,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? colorScheme.primary.withValues(alpha: .10)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      switchInCurve: Curves.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      transitionBuilder: (child, anim) =>
+                          FadeTransition(opacity: anim, child: child),
+                      child: Icon(
+                        isSelected ? activeIcon : icon,
+                        key: ValueKey<bool>(isSelected),
+                        color: isSelected ? selectedColor : unselectedColor,
+                        size: 21,
+                      ),
                     ),
-                    child: Icon(
-                      isSelected ? activeIcon : icon,
-                      key: ValueKey<bool>(isSelected),
-                      color: isSelected ? selectedColor : unselectedColor,
-                      size: isSelected ? 23 : 22,
+                    const SizedBox(height: 2),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: isSelected ? selectedColor : unselectedColor,
+                        height: 1.1,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
-                      color: isSelected ? selectedColor : unselectedColor,
-                      height: 1.1,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

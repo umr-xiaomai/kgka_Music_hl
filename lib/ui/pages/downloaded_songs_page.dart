@@ -11,6 +11,7 @@ import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
 import '../adaptive_layout.dart';
+import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/status_bar_overlay.dart';
@@ -61,39 +62,46 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             title: const Text('已下载'),
-          bottom: TabBar(
-            controller: _tabController,
-            tabs: const [
-              Tab(text: '已下载'),
-              Tab(text: '播放缓存'),
-            ],
-          ),
-        ),
-        extendBody: true,
-        body: AdaptiveContentPadding(
-          child: TabBarView(
-            controller: _tabController,
-            children: [
-              _DownloadedList(
-                api: widget.api,
-                auth: widget.auth,
-                player: widget.player,
-                downloads: widget.downloads,
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(58),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: AnimatedBuilder(
+                  animation: _tabController,
+                  builder: (context, _) {
+                    return AppSegmentedControl<int>(
+                      values: const [0, 1],
+                      selected: _tabController.index,
+                      labelBuilder: (index) => index == 0 ? '已下载' : '播放缓存',
+                      onSelected: (index) => _tabController.animateTo(index),
+                    );
+                  },
+                ),
               ),
-              _PlayCacheList(downloads: widget.downloads),
-            ],
-          ),
-        ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: MiniPlayer(
-              player: widget.player,
-              auth: widget.auth,
             ),
           ),
-        ),
+          extendBody: true,
+          body: AdaptiveContentPadding(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _DownloadedList(
+                  api: widget.api,
+                  auth: widget.auth,
+                  player: widget.player,
+                  downloads: widget.downloads,
+                ),
+                _PlayCacheList(downloads: widget.downloads),
+              ],
+            ),
+          ),
+          bottomNavigationBar: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: MiniPlayer(player: widget.player, auth: widget.auth),
+            ),
+          ),
         ),
       ),
     );
@@ -119,13 +127,17 @@ class _DownloadedList extends StatelessWidget {
     return AnimatedBuilder(
       animation: downloads,
       builder: (context, _) {
+        final colorScheme = Theme.of(context).colorScheme;
         final entries = downloads.downloadEntries;
-        final completed =
-            entries.where((e) => e.status == DownloadStatus.downloaded).toList();
-        final downloading =
-            entries.where((e) => e.status == DownloadStatus.downloading).toList();
-        final failed =
-            entries.where((e) => e.status == DownloadStatus.failed).toList();
+        final completed = entries
+            .where((e) => e.status == DownloadStatus.downloaded)
+            .toList();
+        final downloading = entries
+            .where((e) => e.status == DownloadStatus.downloading)
+            .toList();
+        final failed = entries
+            .where((e) => e.status == DownloadStatus.failed)
+            .toList();
 
         if (entries.isEmpty) {
           return _emptyState(context, '还没有已下载歌曲', '下载歌曲后可离线播放');
@@ -135,56 +147,70 @@ class _DownloadedList extends StatelessWidget {
           children: [
             if (completed.isNotEmpty) ...[
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
-                child: Row(
-                  children: [
-                    Text(
-                      '已下载 ${completed.length} 首',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: () => _confirmClearAll(context),
-                      child: const Text('清空全部'),
-                    ),
-                  ],
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                child: AppSectionHeader(
+                  title: '已下载',
+                  subtitle: '${completed.length} 首',
+                  action: TextButton(
+                    onPressed: () => _confirmClearAll(context),
+                    child: const Text('清空全部'),
+                  ),
                 ),
               ),
-              ...completed.map((entry) => _DownloadedSongRow(
-                    entry: entry,
-                    api: api,
-                    auth: auth,
-                    player: player,
-                    downloads: downloads,
-                  )),
+              for (var index = 0; index < completed.length; index++) ...[
+                _DownloadedSongRow(
+                  entry: completed[index],
+                  api: api,
+                  auth: auth,
+                  player: player,
+                  downloads: downloads,
+                ),
+                if (index != completed.length - 1)
+                  Divider(
+                    height: 1,
+                    indent: 76,
+                    endIndent: 12,
+                    color: colorScheme.outlineVariant.withValues(alpha: .7),
+                  ),
+              ],
             ],
             if (downloading.isNotEmpty) ...[
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
-                child: Text(
-                  '下载中 ${downloading.length} 首',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
+                child: AppSectionHeader(
+                  title: '下载中',
+                  subtitle: '${downloading.length} 首',
                 ),
               ),
-              ...downloading.map((entry) => _DownloadingRow(entry: entry)),
+              for (var index = 0; index < downloading.length; index++) ...[
+                _DownloadingRow(entry: downloading[index]),
+                if (index != downloading.length - 1)
+                  Divider(
+                    height: 1,
+                    indent: 76,
+                    endIndent: 12,
+                    color: colorScheme.outlineVariant.withValues(alpha: .7),
+                  ),
+              ],
             ],
             if (failed.isNotEmpty) ...[
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
-                child: Text(
-                  '下载失败 ${failed.length} 首',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+                padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
+                child: AppSectionHeader(
+                  title: '下载失败',
+                  subtitle: '${failed.length} 首',
                 ),
               ),
-              ...failed.map(
-                (entry) => _FailedRow(entry: entry, downloads: downloads),
-              ),
+              for (var index = 0; index < failed.length; index++) ...[
+                _FailedRow(entry: failed[index], downloads: downloads),
+                if (index != failed.length - 1)
+                  Divider(
+                    height: 1,
+                    indent: 76,
+                    endIndent: 12,
+                    color: colorScheme.outlineVariant.withValues(alpha: .7),
+                  ),
+              ],
             ],
           ],
         );
@@ -240,11 +266,9 @@ class _DownloadedSongRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return ListTile(
-      leading: Artwork(
-        url: song.coverUrl,
-        size: 48,
-        borderRadius: 8,
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+      minVerticalPadding: 8,
+      leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
       title: Text(
         song.title,
         maxLines: 1,
@@ -346,7 +370,9 @@ class _DownloadedSongRow extends StatelessWidget {
       final uri = Uri.parse('file://$dir');
       if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
         // 回退：尝试 content URI 方式
-        final contentUri = Uri.parse('content://com.android.externalstorage.documents/document/primary:${dir.replaceFirst('/storage/emulated/0/', '')}');
+        final contentUri = Uri.parse(
+          'content://com.android.externalstorage.documents/document/primary:${dir.replaceFirst('/storage/emulated/0/', '')}',
+        );
         await launchUrl(contentUri, mode: LaunchMode.externalApplication);
       }
     }
@@ -363,12 +389,10 @@ class _DownloadingRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final song = entry.song;
     return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+      minVerticalPadding: 8,
       leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
-      title: Text(
-        song.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         song.artist,
         maxLines: 1,
@@ -409,19 +433,15 @@ class _FailedRow extends StatelessWidget {
     final song = entry.song;
     final colorScheme = Theme.of(context).colorScheme;
     return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+      minVerticalPadding: 8,
       leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
-      title: Text(
-        song.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         entry.error ?? '下载失败',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: colorScheme.error.withValues(alpha: .85),
-        ),
+        style: TextStyle(color: colorScheme.error.withValues(alpha: .85)),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -464,42 +484,57 @@ class _PlayCacheList extends StatelessWidget {
         return ListView(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
-              child: Row(
-                children: [
-                  Text(
-                    '缓存 ${entries.length} 首 · ${_formatBytes(totalBytes)}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => _confirmClearCache(context),
-                    child: const Text('清空缓存'),
-                  ),
-                ],
+              padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+              child: AppSectionHeader(
+                title: '播放缓存',
+                subtitle: '${entries.length} 首 · ${_formatBytes(totalBytes)}',
+                action: TextButton(
+                  onPressed: () => _confirmClearCache(context),
+                  child: const Text('清空缓存'),
+                ),
               ),
             ),
-            ...entries.map((entry) => ListTile(
-                  leading: Artwork(url: entry.song.coverUrl, size: 48, borderRadius: 8),
-                  title: Text(
-                    entry.song.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            for (var index = 0; index < entries.length; index++) ...[
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 3,
+                ),
+                minVerticalPadding: 8,
+                leading: Artwork(
+                  url: entries[index].song.coverUrl,
+                  size: 48,
+                  borderRadius: 8,
+                ),
+                title: Text(
+                  entries[index].song.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${entries[index].song.artist} · ${_formatBytes(entries[index].size)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: () => downloads.deletePlayCache(
+                    entries[index].song,
+                    entries[index].quality,
                   ),
-                  subtitle: Text(
-                    '${entry.song.artist} · ${_formatBytes(entry.size)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    onPressed: () =>
-                        downloads.deletePlayCache(entry.song, entry.quality),
-                  ),
-                )),
+                ),
+              ),
+              if (index != entries.length - 1)
+                Divider(
+                  height: 1,
+                  indent: 76,
+                  endIndent: 12,
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.outlineVariant.withValues(alpha: .7),
+                ),
+            ],
           ],
         );
       },
@@ -545,16 +580,13 @@ Widget _emptyState(BuildContext context, String title, String subtitle) {
             color: colorScheme.outline,
           ),
           const SizedBox(height: 16),
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           Text(
             subtitle,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
+              color: colorScheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),

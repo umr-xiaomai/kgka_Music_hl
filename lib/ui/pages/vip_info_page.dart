@@ -5,6 +5,7 @@ import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../adaptive_layout.dart';
+import '../widgets/app_section.dart';
 import '../widgets/toast.dart';
 
 /// 我的 VIP 信息页。
@@ -81,9 +82,7 @@ class _VipInfoPageState extends State<VipInfoPage> {
     if (history == null) return false;
     final today = DateTime.now().toIso8601String().split('T').first;
     for (final item in history.items) {
-      if (item.day == today &&
-          item.receiveVip == 1 &&
-          item.vipType != 'tvip') {
+      if (item.day == today && item.receiveVip == 1 && item.vipType != 'tvip') {
         return true;
       }
     }
@@ -94,9 +93,7 @@ class _VipInfoPageState extends State<VipInfoPage> {
     if (history == null) return false;
     final today = DateTime.now().toIso8601String().split('T').first;
     for (final item in history.items) {
-      if (item.day == today &&
-          item.receiveVip == 1 &&
-          item.vipType == 'tvip') {
+      if (item.day == today && item.receiveVip == 1 && item.vipType == 'tvip') {
         return true;
       }
     }
@@ -136,57 +133,61 @@ class _VipInfoPageState extends State<VipInfoPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('我的 VIP')),
+      appBar: AppBar(title: const Text('会员中心')),
       body: AdaptiveContentPadding(
         child: _isLoading
             ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
             : _error != null
-                ? _buildError(context)
-                : RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                      children: [
-                        _VipStatusCard(vip: _vip),
-                        const SizedBox(height: 16),
-                        AnimatedBuilder(
-                          animation: widget.auth.vipClaim,
-                          builder: (context, _) => _DailyVipCard(
-                            isClaiming:
-                                _isClaiming || widget.auth.vipClaim.isRunning,
-                            claimedToday: _isClaimedToday(_history),
-                            needsUpgradeToday: _needsUpgradeToday(_history),
-                            autoEnabled: widget.auth.vipClaim.autoEnabled,
-                            lastMessage: widget.auth.vipClaim.lastMessage,
-                            onAutoChanged: (enabled) => widget.auth.vipClaim
-                                .setAutoEnabled(
-                                  enabled,
-                                  session: widget.auth.session,
-                                ),
-                            onClaim: _claimDailyVip,
-                          ),
-                        ),
-                        if ((_vip?.busiVip.isNotEmpty ?? false)) ...[
-                          const SizedBox(height: 24),
-                          const _SectionTitle('业务线 VIP'),
-                          const SizedBox(height: 8),
-                          ..._vip!.busiVip.map(
-                            (info) => _BusiVipTile(info: info),
-                          ),
-                        ],
-                        if ((_history?.items.isNotEmpty ?? false)) ...[
-                          const SizedBox(height: 24),
-                          const _SectionTitle('本月领取记录'),
-                          const SizedBox(height: 4),
-                          _VipCalendar(
-                            year: _calendarYear,
-                            month: _calendarMonth,
-                            claimedDays: _claimedDays,
-                          ),
-                        ],
-                      ],
+            ? _buildError(context)
+            : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                  children: [
+                    const AppPageTitle(
+                      eyebrow: '会员中心',
+                      title: '我的 VIP',
+                      subtitle: '签到、权益与本月领取记录',
                     ),
-                  ),
+                    const SizedBox(height: 20),
+                    _VipStatusCard(vip: _vip),
+                    const SizedBox(height: 16),
+                    AnimatedBuilder(
+                      animation: widget.auth.vipClaim,
+                      builder: (context, _) => _DailyVipCard(
+                        isClaiming:
+                            _isClaiming || widget.auth.vipClaim.isRunning,
+                        claimedToday: _isClaimedToday(_history),
+                        needsUpgradeToday: _needsUpgradeToday(_history),
+                        autoEnabled: widget.auth.vipClaim.autoEnabled,
+                        lastMessage: widget.auth.vipClaim.lastMessage,
+                        onAutoChanged: (enabled) =>
+                            widget.auth.vipClaim.setAutoEnabled(
+                              enabled,
+                              session: widget.auth.session,
+                            ),
+                        onClaim: _claimDailyVip,
+                      ),
+                    ),
+                    if ((_vip?.busiVip.isNotEmpty ?? false)) ...[
+                      const SizedBox(height: 24),
+                      const _SectionTitle('业务线 VIP'),
+                      const SizedBox(height: 8),
+                      ..._vip!.busiVip.map((info) => _BusiVipTile(info: info)),
+                    ],
+                    if ((_history?.items.isNotEmpty ?? false)) ...[
+                      const SizedBox(height: 24),
+                      const _SectionTitle('本月领取记录'),
+                      const SizedBox(height: 4),
+                      _VipCalendar(
+                        year: _calendarYear,
+                        month: _calendarMonth,
+                        claimedDays: _claimedDays,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -230,27 +231,21 @@ class _VipStatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isVip = vip?.isVipActive ?? false;
-    return Container(
+    final foreground = isVip
+        ? colorScheme.onPrimaryContainer
+        : colorScheme.onSurface;
+    final secondary = isVip
+        ? colorScheme.onPrimaryContainer.withValues(alpha: .72)
+        : colorScheme.onSurfaceVariant;
+    return AppPanel(
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isVip
-              ? const [Color(0xFFF7D774), Color(0xFFE8A33D), Color(0xFFB96A1F)]
-              : [
-                  colorScheme.surfaceContainerHighest,
-                  colorScheme.surfaceContainer,
-                ],
-        ),
-        borderRadius: BorderRadius.circular(AppRadius.xl),
-      ),
+      color: isVip ? colorScheme.primaryContainer : null,
       child: Row(
         children: [
           Icon(
             Icons.workspace_premium_rounded,
             size: 44,
-            color: isVip ? Colors.white : colorScheme.onSurfaceVariant,
+            color: isVip ? colorScheme.primary : colorScheme.onSurfaceVariant,
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -260,19 +255,14 @@ class _VipStatusCard extends StatelessWidget {
                 Text(
                   isVip ? 'VIP 会员已开通' : '暂未开通 VIP',
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: isVip ? Colors.white : colorScheme.onSurface,
+                    fontWeight: FontWeight.w800,
+                    color: foreground,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   _statusText(isVip),
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: isVip
-                        ? Colors.white.withValues(alpha: .92)
-                        : colorScheme.onSurfaceVariant,
-                  ),
+                  style: TextStyle(fontSize: 13, color: secondary),
                 ),
               ],
             ),
@@ -319,12 +309,8 @@ class _DailyVipCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Container(
+    return AppPanel(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
       child: Column(
         children: [
           Row(
@@ -405,10 +391,7 @@ class _DailyVipCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Switch(
-                value: autoEnabled,
-                onChanged: onAutoChanged,
-              ),
+              Switch(value: autoEnabled, onChanged: onAutoChanged),
             ],
           ),
         ],
@@ -424,12 +407,7 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      title,
-      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-        fontWeight: FontWeight.w900,
-      ),
-    );
+    return AppSectionHeader(title: title);
   }
 }
 
@@ -442,20 +420,17 @@ class _BusiVipTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Container(
+    return AppPanel(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-      ),
+      borderRadius: AppRadius.md,
       child: Row(
         children: [
           Icon(
-            info.isVip
-                ? Icons.verified_rounded
-                : Icons.verified_outlined,
-            color: info.isVip ? colorScheme.primary : colorScheme.onSurfaceVariant,
+            info.isVip ? Icons.verified_rounded : Icons.verified_outlined,
+            color: info.isVip
+                ? colorScheme.primary
+                : colorScheme.onSurfaceVariant,
             size: 22,
           ),
           const SizedBox(width: 12),
@@ -465,9 +440,9 @@ class _BusiVipTile extends StatelessWidget {
               children: [
                 Text(
                   info.busiType ?? '未知业务',
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 if (info.productType case final product?)
                   Text(
@@ -490,7 +465,9 @@ class _BusiVipTile extends StatelessWidget {
             info.isVip ? '已开通' : '未开通',
             style: TextStyle(
               fontSize: 13,
-              color: info.isVip ? colorScheme.primary : colorScheme.onSurfaceVariant,
+              color: info.isVip
+                  ? colorScheme.primary
+                  : colorScheme.onSurfaceVariant,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -518,22 +495,21 @@ class _VipCalendar extends StatelessWidget {
     final firstWeekday = DateTime(year, month, 1).weekday;
     final daysInMonth = DateTime(year, month + 1, 0).day;
     final leading = List<int>.filled(firstWeekday - 1, 0);
-    final cells = <int>[...leading, ...List.generate(daysInMonth, (i) => i + 1)];
-    return Container(
+    final cells = <int>[
+      ...leading,
+      ...List.generate(daysInMonth, (i) => i + 1),
+    ];
+    return AppPanel(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
             '$year 年 $month 月',
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 10),
           GridView.count(

@@ -6,6 +6,8 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import '../widgets/artist_album_card.dart';
 import 'playlist_detail_page.dart';
 
@@ -169,11 +171,26 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  20,
+                  horizontalPadding,
+                  18,
+                ),
+                child: AppPageTitle(
+                  eyebrow: widget.artistName,
+                  title: '全部专辑',
+                  subtitle: '${_albums.length} 张已载入',
+                ),
+              ),
+            ),
             if (_albums.isNotEmpty)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   horizontalPadding,
-                  12,
+                  0,
                   horizontalPadding,
                   24,
                 ),
@@ -221,12 +238,15 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
     }
     if (retry != null) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('专辑加载失败'),
-            TextButton(onPressed: retry, child: const Text('重试')),
-          ],
+        child: AppPanel(
+          margin: const EdgeInsets.all(AppSpacing.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('专辑加载失败'),
+              TextButton(onPressed: retry, child: const Text('重试')),
+            ],
+          ),
         ),
       );
     }
@@ -241,13 +261,16 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
     if (_albums.isNotEmpty) return null;
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.album_outlined, size: 48, color: color),
-          const SizedBox(height: 12),
-          Text('暂无专辑', style: TextStyle(color: color)),
-        ],
+      child: AppPanel(
+        margin: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.album_outlined, size: 48, color: color),
+            const SizedBox(height: 12),
+            Text('暂无专辑', style: TextStyle(color: color)),
+          ],
+        ),
       ),
     );
   }

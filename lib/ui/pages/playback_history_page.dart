@@ -108,77 +108,89 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
         child: Scaffold(
           backgroundColor: Colors.transparent,
           body: AdaptiveContentPadding(
-        child: Stack(
-          children: [
-            FutureBuilder<List<Song>>(
-              future: _future,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return CustomScrollView(
-                    slivers: [
-                      _buildAppBar(context, colorScheme, 0),
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyOrError(
-                          icon: Icons.error_outline_rounded,
-                          title: '加载失败',
-                          message: '${snapshot.error}',
-                        ),
-                      ),
-                    ],
-                  );
-                }
-                final songs = snapshot.data ?? const <Song>[];
-                return CustomScrollView(
-                  slivers: [
-                    _buildAppBar(context, colorScheme, songs.length),
-                    if (songs.isEmpty)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyOrError(
-                          icon: Icons.history_rounded,
-                          title: '还没有播放记录',
-                          message: '播放过的歌曲会显示在这里',
-                        ),
-                      )
-                    else
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                        sliver: SliverList.separated(
-                          itemCount: songs.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 2),
-                          itemBuilder: (context, index) {
-                            final song = songs[index];
-                            return _HistorySongRow(
-                              song: song,
-                              index: index + 1,
-                              player: widget.player,
-                              auth: widget.auth,
-                              onTap: () => _play(song, songs),
-                              onAddToPlaylist: () =>
-                                  _addSongToPlaylist(song),
-                              onViewArtist: () => _openArtist(song),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                );
-              },
+            child: Stack(
+              children: [
+                FutureBuilder<List<Song>>(
+                  future: _future,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (snapshot.hasError) {
+                      return CustomScrollView(
+                        slivers: [
+                          _buildAppBar(context, colorScheme, 0),
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _EmptyOrError(
+                              icon: Icons.error_outline_rounded,
+                              title: '加载失败',
+                              message: '${snapshot.error}',
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+                    final songs = snapshot.data ?? const <Song>[];
+                    return CustomScrollView(
+                      slivers: [
+                        _buildAppBar(context, colorScheme, songs.length),
+                        if (songs.isEmpty)
+                          const SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _EmptyOrError(
+                              icon: Icons.history_rounded,
+                              title: '还没有播放记录',
+                              message: '播放过的歌曲会显示在这里',
+                            ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(
+                              12,
+                              4,
+                              12,
+                              AppLayout.detailBottomPadding,
+                            ),
+                            sliver: SliverList.separated(
+                              itemCount: songs.length,
+                              separatorBuilder: (_, _) => Divider(
+                                height: 1,
+                                indent: 70,
+                                endIndent: 8,
+                                color: colorScheme.outlineVariant.withValues(
+                                  alpha: .7,
+                                ),
+                              ),
+                              itemBuilder: (context, index) {
+                                final song = songs[index];
+                                return _HistorySongRow(
+                                  song: song,
+                                  index: index + 1,
+                                  player: widget.player,
+                                  auth: widget.auth,
+                                  onTap: () => _play(song, songs),
+                                  onAddToPlaylist: () =>
+                                      _addSongToPlaylist(song),
+                                  onViewArtist: () => _openArtist(song),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: bottomInset + AppLayout.miniPlayerGap,
+                  child: MiniPlayer(player: widget.player, auth: widget.auth),
+                ),
+              ],
             ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: bottomInset + 10,
-              child: MiniPlayer(player: widget.player, auth: widget.auth),
-            ),
-          ],
+          ),
         ),
-      ),
-      ),
       ),
     );
   }
@@ -192,9 +204,28 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
       pinned: true,
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      title: const Text(
-        '播放历史',
-        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+      title: Row(
+        children: [
+          const Text('播放历史'),
+          if (count > 0) ...[
+            const SizedBox(width: 9),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(color: colorScheme.outlineVariant),
+              ),
+              child: Text(
+                '$count 首',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
       actions: [
         IconButton(
@@ -248,7 +279,7 @@ class _HistorySongRow extends StatelessWidget {
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             decoration: BoxDecoration(
               color: active
                   ? activeColor.withValues(alpha: .09)
@@ -277,9 +308,7 @@ class _HistorySongRow extends StatelessWidget {
                             ),
                             child: Text(
                               '$index',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelSmall
+                              style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
                                     color: Colors.white.withValues(alpha: .78),
                                     fontWeight: FontWeight.w800,
@@ -436,9 +465,9 @@ class _EmptyOrError extends StatelessWidget {
           const SizedBox(height: 14),
           Text(
             title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 6),
           Text(
