@@ -630,6 +630,7 @@ class DownloadController extends ChangeNotifier {
           artists: song.artists,
           source: song.source,
           isCloudDrive: song.isCloudDrive,
+          needsVip: song.needsVip,
         );
       }
     } catch (error) {

@@ -63,6 +63,20 @@ void main() {
       }).toSong();
       expect(song.needsVip, isTrue);
     });
+
+    test('needsVip 在复制和缓存往返后保持', () {
+      final song = NetEaseSong.fromJson({
+        'id': 4,
+        'name': 'T4',
+        'ar': [],
+        'al': {},
+        'dt': 1000,
+        'fee': 4,
+      }).toSong();
+
+      expect(song.copyWith().needsVip, isTrue);
+      expect(Song.fromCache(song.toCache()).needsVip, isTrue);
+    });
   });
 
   group('MusicApi.neteaseSongUrl（issue #150 第一层修复）', () {

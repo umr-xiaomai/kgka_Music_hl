@@ -86,6 +86,7 @@ class DownloadMetadataWriter {
               artists: song.artists,
               source: song.source,
               isCloudDrive: song.isCloudDrive,
+              needsVip: song.needsVip,
             );
           }
         } catch (_) {
