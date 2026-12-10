@@ -1,4 +1,4 @@
-import 'dart:ui';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,14 +6,16 @@ import 'package:flutter/services.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../design_tokens.dart';
 import '../pages/player_page.dart';
-import 'badge_aware_progress_ring.dart';
 import 'favorite_button.dart';
 import 'song_artwork.dart';
 
-/// 全局通用的悬浮液态玻璃音乐唱片控制器（Floating Liquid Glass Disc Pod）。
-/// 在所有二级页面底部居中悬浮，与主页底栏唱片无缝位置与空间衔接。
-class MiniPlayer extends StatefulWidget {
+/// 全局紧凑迷你播放器。
+///
+/// 视觉保持中性黑白胶囊，主要入口和原有手势不变：
+/// 点击打开播放器，长按切换播放状态。
+class MiniPlayer extends StatelessWidget {
   const MiniPlayer({
     super.key,
     required this.player,
@@ -25,65 +27,16 @@ class MiniPlayer extends StatefulWidget {
   final AuthController auth;
   final VoidCallback? onOpenPlayer;
 
-  @override
-  State<MiniPlayer> createState() => _MiniPlayerState();
-}
-
-class _MiniPlayerState extends State<MiniPlayer>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  late final AnimationController _rotationController;
-  bool _appInBackground = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _rotationController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 24),
-    );
-    WidgetsBinding.instance.addObserver(this);
-    _syncRotation();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appInBackground = state != AppLifecycleState.resumed;
-    _syncRotation();
-  }
-
-  @override
-  void didUpdateWidget(covariant MiniPlayer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _syncRotation();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _rotationController.dispose();
-    super.dispose();
-  }
-
-  void _syncRotation() {
-    if (widget.player.isPlaying && !_appInBackground) {
-      if (!_rotationController.isAnimating) {
-        _rotationController.repeat();
-      }
-    } else if (_rotationController.isAnimating) {
-      _rotationController.stop(canceled: false);
-    }
-  }
-
   void _openPlayerByRoute(BuildContext context) {
     Navigator.of(context).push(
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 300),
-        reverseTransitionDuration: const Duration(milliseconds: 300),
+        transitionDuration: const Duration(milliseconds: 280),
+        reverseTransitionDuration: const Duration(milliseconds: 240),
         pageBuilder: (context, animation, secondaryAnimation) =>
-            PlayerPage(player: widget.player, auth: widget.auth),
+            PlayerPage(player: player, auth: auth),
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
           final tween = Tween<Offset>(
-            begin: const Offset(1.0, 0.0),
+            begin: const Offset(1, 0),
             end: Offset.zero,
           ).chain(CurveTween(curve: Curves.easeOutCubic));
           return SlideTransition(
@@ -98,185 +51,187 @@ class _MiniPlayerState extends State<MiniPlayer>
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final isLandscape = size.width > size.height;
-    // 仅车机模式隐藏（由左侧播放面板替代）；普通横屏仍显示。
-    if (isLandscape && ThemeController.instance.carModeEnabled) {
+    if (size.width > size.height && ThemeController.instance.carModeEnabled) {
       return const SizedBox.shrink();
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final colorScheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: player,
+      builder: (context, _) {
+        final song = player.currentSong;
+        if (song == null) {
+          return const SizedBox.shrink();
+        }
 
-    return RepaintBoundary(
-      child: ExcludeSemantics(
-        child: AnimatedBuilder(
-        animation: widget.player,
-        builder: (context, _) {
-          _syncRotation();
-          final song = widget.player.currentSong;
-          if (song == null) {
-            return const SizedBox.shrink();
-          }
+        final colorScheme = Theme.of(context).colorScheme;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
+        final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
+        final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
 
-          return Align(
-            alignment: Alignment.bottomCenter,
-            child: SizedBox(
-              width: 96,
-              height: 78,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned(
-                    left: 12,
-                    top: 10,
-                    child: Container(
-                      width: 58,
-                      height: 58,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                // iOS 26 超柔焦散深度悬浮阴影
-                boxShadow: [
-                  BoxShadow(
-                    color: isDark
-                        ? Colors.black.withValues(alpha: .50)
-                        : const Color(0x18000000),
-                    blurRadius: 28,
-                    spreadRadius: -2,
-                    offset: const Offset(0, 10),
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: RepaintBoundary(
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  boxShadow: AppShadow.floating,
+                ),
+                child: Material(
+                  color: colorScheme.surface.withValues(alpha: .96),
+                  surfaceTintColor: Colors.transparent,
+                  shape: StadiumBorder(
+                    side: BorderSide(color: colorScheme.outlineVariant),
                   ),
-                  BoxShadow(
-                    color: isDark
-                        ? Colors.black.withValues(alpha: .25)
-                        : const Color(0x0C000000),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                  if (!isDark)
-                    BoxShadow(
-                      color: Colors.white.withValues(alpha: .95),
-                      blurRadius: 10,
-                      spreadRadius: 1,
-                      offset: const Offset(0, -1),
-                    ),
-                ],
-              ),
-              child: ClipOval(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      // iOS 26 极透微光物理透镜折射渐变
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: isDark
-                            ? [
-                                const Color(0xFF1E2433).withValues(alpha: .55),
-                                const Color(0xFF10141D).withValues(alpha: .38),
-                              ]
-                            : [
-                                Colors.white.withValues(alpha: .55),
-                                Colors.white.withValues(alpha: .28),
-                              ],
-                      ),
-                      border: Border.all(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: .22)
-                            : Colors.white.withValues(alpha: .95),
-                        width: 1.2,
-                      ),
-                    ),
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onOpenPlayer ?? () => _openPlayerByRoute(context),
-                      onLongPress: () {
-                        HapticFeedback.lightImpact();
-                        widget.player.togglePlay();
-                      },
-                      child: Center(
-                        child: SizedBox.square(
-                          dimension: 46,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
-                              // 高频 position 独立订阅，迷你播放器不随进度全量重建；
-                              // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                              ListenableBuilder(
-                                listenable: Listenable.merge([
-                                  widget.player,
-                                  widget.player.positionNotifier,
-                                ]),
-                                builder: (context, _) {
-                                  final position = widget.player
-                                      .positionNotifier.value;
-                                  final durationMs =
-                                      widget.player.duration.inMilliseconds;
-                                  final positionMs = position.inMilliseconds;
-                                  final progress = (durationMs > 0
-                                          ? (positionMs / durationMs)
-                                          : 0.0)
-                                      .clamp(0.0, 1.0);
-                                  return BadgeAwareProgressRing(
-                                    progress: progress,
-                                    color: colorScheme.primary,
-                                    size: 46,
-                                  );
-                                },
-                              ),
-                              // 2. 内部黑胶唱片/专辑封面
-                              Container(
-                                width: 38,
-                                height: 38,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: .20),
-                                      blurRadius: 6,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                child: ClipOval(
-                  child: RepaintBoundary(
-                    child: RotationTransition(
-                      turns: _rotationController,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: openPlayer,
+                    onLongPress: () {
+                      HapticFeedback.lightImpact();
+                      unawaited(player.togglePlay());
+                    },
+                    child: SizedBox(
+                      height: 68,
                       child: Stack(
-                        alignment: Alignment.center,
                         children: [
-                          SongArtwork(
-                            song: song,
-                            size: 38,
-                            borderRadius: 38,
-                          ),
-                          // 唱片同心圆边缘纹理
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: .25),
-                                width: 0.8,
-                              ),
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                          // 中心轴孔微光
-                          Center(
-                            child: Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? const Color(0xFF0F131A)
-                                    : Colors.white,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: .6),
-                                  width: 0.8,
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
+                            child: Row(
+                              children: [
+                                SongArtwork(
+                                  song: song,
+                                  size: 50,
+                                  borderRadius: 12,
                                 ),
-                              ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Semantics(
+                                    label: '${song.title}，${song.artist}',
+                                    child: ExcludeSemantics(
+                                      child: RichText(
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        textScaler: MediaQuery.textScalerOf(
+                                          context,
+                                        ).clamp(maxScaleFactor: 1.2),
+                                        text: TextSpan(
+                                          children: [
+                                            TextSpan(
+                                              text: song.title,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .titleSmall
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w700,
+                                                    height: 1.16,
+                                                  ),
+                                            ),
+                                            TextSpan(
+                                              text: '\n${song.artist}',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .bodySmall
+                                                  ?.copyWith(
+                                                    color: colorScheme
+                                                        .onSurfaceVariant,
+                                                    height: 1.2,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                // 可在设置中关闭收藏按钮（issue #206：误触率高）。
+                                if (player.showMiniPlayerFavorite)
+                                  FavoriteIconButton(
+                                    song: song,
+                                    auth: auth,
+                                    size: 36,
+                                    iconSize: 19,
+                                  ),
+                                SizedBox.square(
+                                  dimension: 38,
+                                  child: IconButton(
+                                    tooltip: player.isPlaying ? '暂停' : '播放',
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 38,
+                                      height: 38,
+                                    ),
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: inverseFill,
+                                      foregroundColor: inverseInk,
+                                    ),
+                                    onPressed: player.isPreparing
+                                        ? null
+                                        : () => unawaited(player.togglePlay()),
+                                    icon: player.isBuffering
+                                        ? SizedBox.square(
+                                            dimension: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: inverseInk,
+                                            ),
+                                          )
+                                        : Icon(
+                                            player.isPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                            size: 22,
+                                          ),
+                                  ),
+                                ),
+                                SizedBox.square(
+                                  dimension: 38,
+                                  child: IconButton(
+                                    tooltip: '下一首',
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 38,
+                                      height: 38,
+                                    ),
+                                    onPressed: player.isPreparing
+                                        ? null
+                                        : () => unawaited(player.next()),
+                                    icon: const Icon(
+                                      Icons.skip_next_rounded,
+                                      size: 23,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Positioned(
+                            left: 26,
+                            right: 26,
+                            bottom: 3,
+                            child: ListenableBuilder(
+                              listenable: player.positionNotifier,
+                              builder: (context, _) {
+                                final durationMs =
+                                    player.duration.inMilliseconds;
+                                final positionMs = player
+                                    .positionNotifier
+                                    .value
+                                    .inMilliseconds;
+                                final progress = durationMs <= 0
+                                    ? 0.0
+                                    : (positionMs / durationMs).clamp(0.0, 1.0);
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(99),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 2,
+                                    value: progress,
+                                    color: colorScheme.onSurface,
+                                    backgroundColor: colorScheme.outlineVariant,
+                                  ),
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -284,36 +239,11 @@ class _MiniPlayerState extends State<MiniPlayer>
                     ),
                   ),
                 ),
-              ), // 内层 46 Stack 的 CD 容器结束
-            ],
-          ), // 内层 46 Stack 结束
-        ), // SizedBox.square(46)
-      ), // Center
-    ), // GestureDetector
-    ), // DecoratedBox（渐变底盘）
-    ), // BackdropFilter
-    ), // ClipOval
-    ), // 58 Container 结束
-  ), // Positioned(CD) 结束
-                  // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠、零遮挡。
-                  // 可在设置中关闭（issue #206：底部悬浮按钮误触率高）。
-                  if (widget.player.showMiniPlayerFavorite)
-                    Positioned(
-                      right: 0,
-                      top: 26, // 与 58 碟中心(39)对齐 39-13=26
-                      child: FavoriteBadge(
-                        song: song,
-                        auth: widget.auth,
-                        size: 26,
-                      ),
-                    ),
-    ], // Stack children
-    ), // 外层 Stack
-    ), // SizedBox 84x78
-    ); // Align return 结束
-          }, // builder 结束
-        ), // AnimatedBuilder
-      ), // ExcludeSemantics
-    ); // RepaintBoundary
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
 import '../adaptive_layout.dart';
+import '../widgets/app_section.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/local_music_controller.dart';
@@ -90,16 +91,14 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                           Expanded(
                             child: Text(
                               '扫描目录设置',
-                              style: Theme.of(sheetContext)
-                                  .textTheme
-                                  .titleLarge
+                              style: Theme.of(sheetContext).textTheme.titleLarge
                                   ?.copyWith(fontWeight: FontWeight.w900),
                             ),
                           ),
                           if (excludedCount > 0)
                             TextButton(
-                              onPressed: () => widget.localMusic
-                                  .clearExcludedFolders(),
+                              onPressed: () =>
+                                  widget.localMusic.clearExcludedFolders(),
                               child: const Text('恢复全部'),
                             ),
                         ],
@@ -136,21 +135,22 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                               separatorBuilder: (_, _) => Divider(
                                 height: 1,
                                 indent: 56,
-                                color: colorScheme.outlineVariant
-                                    .withValues(alpha: .3),
+                                color: colorScheme.outlineVariant.withValues(
+                                  alpha: .3,
+                                ),
                               ),
                               itemBuilder: (context, index) {
                                 final entry = folders[index];
                                 final folder = entry.folder;
-                                final excluded =
-                                    widget.localMusic.isFolderExcluded(folder);
+                                final excluded = widget.localMusic
+                                    .isFolderExcluded(folder);
                                 return CheckboxListTile(
                                   value: !excluded,
                                   onChanged: (checked) =>
                                       widget.localMusic.setFolderExcluded(
-                                    folder,
-                                    checked != true,
-                                  ),
+                                        folder,
+                                        checked != true,
+                                      ),
                                   controlAffinity:
                                       ListTileControlAffinity.leading,
                                   secondary: Icon(
@@ -159,8 +159,9 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                                         : Icons.folder_rounded,
                                     color: excluded
                                         ? colorScheme.outline
-                                        : colorScheme.primary
-                                            .withValues(alpha: .8),
+                                        : colorScheme.primary.withValues(
+                                            alpha: .8,
+                                          ),
                                   ),
                                   title: Text(
                                     _folderDisplayName(folder),
@@ -220,169 +221,200 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             title: const Text('本地音乐'),
-        actions: [
-          AnimatedBuilder(
-            animation: widget.localMusic,
-            builder: (context, _) {
-              if (widget.localMusic.isScanning) {
-                return const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                );
-              }
-              if (!Platform.isAndroid || !widget.localMusic.hasPermission) {
-                return const SizedBox.shrink();
-              }
-              return Row(
-                children: [
-                  IconButton(
-                    tooltip: '扫描目录设置',
-                    onPressed: _showFolderFilterSheet,
-                    icon: const Icon(Icons.rule_folder_rounded),
-                  ),
-                  IconButton(
-                    tooltip: '重新扫描',
-                    onPressed: () async {
-                      await widget.localMusic.scanLocalMusic();
-                      Toast.success('扫描完成');
-                    },
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-                ],
-              );
-            },
+            actions: [
+              AnimatedBuilder(
+                animation: widget.localMusic,
+                builder: (context, _) {
+                  if (widget.localMusic.isScanning) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 16),
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    );
+                  }
+                  if (!Platform.isAndroid || !widget.localMusic.hasPermission) {
+                    return const SizedBox.shrink();
+                  }
+                  return Row(
+                    children: [
+                      IconButton(
+                        tooltip: '扫描目录设置',
+                        onPressed: _showFolderFilterSheet,
+                        icon: const Icon(Icons.rule_folder_rounded),
+                      ),
+                      IconButton(
+                        tooltip: '重新扫描',
+                        onPressed: () async {
+                          await widget.localMusic.scanLocalMusic();
+                          Toast.success('扫描完成');
+                        },
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ],
           ),
-        ],
-      ),
-      body: AdaptiveContentPadding(
-        child: AnimatedBuilder(
-          animation: Listenable.merge([widget.localMusic, widget.player]),
-          builder: (context, _) {
-            // 非 Android 平台提示不支持
-            if (!Platform.isAndroid) {
-              return _buildEmptyState(
-                context,
-                colorScheme,
-                icon: Icons.phone_android_rounded,
-                title: '仅支持 Android 设备',
-                subtitle: '本地音乐功能仅在 Android 平台上可用',
-              );
-            }
+          body: AdaptiveContentPadding(
+            child: AnimatedBuilder(
+              animation: Listenable.merge([widget.localMusic, widget.player]),
+              builder: (context, _) {
+                // 非 Android 平台提示不支持
+                if (!Platform.isAndroid) {
+                  return _buildEmptyState(
+                    context,
+                    colorScheme,
+                    icon: Icons.phone_android_rounded,
+                    title: '仅支持 Android 设备',
+                    subtitle: '本地音乐功能仅在 Android 平台上可用',
+                  );
+                }
 
-            // 未授权状态
-            if (!widget.localMusic.hasPermission) {
-              return _buildEmptyState(
-                context,
-                colorScheme,
-                icon: Icons.lock_outline_rounded,
-                title: '需要音频访问权限',
-                subtitle: '授予音频访问权限后，即可扫描并播放设备上的本地音乐',
-                action: FilledButton.icon(
-                  onPressed: _requestPermission,
-                  icon: const Icon(Icons.security_rounded),
-                  label: const Text('授予权限'),
-                ),
-              );
-            }
+                // 未授权状态
+                if (!widget.localMusic.hasPermission) {
+                  return _buildEmptyState(
+                    context,
+                    colorScheme,
+                    icon: Icons.lock_outline_rounded,
+                    title: '需要音频访问权限',
+                    subtitle: '授予音频访问权限后，即可扫描并播放设备上的本地音乐',
+                    action: FilledButton.icon(
+                      onPressed: _requestPermission,
+                      icon: const Icon(Icons.security_rounded),
+                      label: const Text('授予权限'),
+                    ),
+                  );
+                }
 
-            final allSongs = widget.localMusic.songs;
-            final filteredSongs = allSongs.where((song) {
-              final titleMatch = song.title.toLowerCase().contains(_searchQuery);
-              final artistMatch = song.artist.toLowerCase().contains(_searchQuery);
-              return titleMatch || artistMatch;
-            }).toList();
+                final allSongs = widget.localMusic.songs;
+                final filteredSongs = allSongs.where((song) {
+                  final titleMatch = song.title.toLowerCase().contains(
+                    _searchQuery,
+                  );
+                  final artistMatch = song.artist.toLowerCase().contains(
+                    _searchQuery,
+                  );
+                  return titleMatch || artistMatch;
+                }).toList();
 
-            return Column(
-              children: [
-                // 歌曲数显示
-                if (allSongs.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                    child: LiquidGlassCard(
-                      borderRadius: AppRadius.md,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      enableTouchFlex: false,
-                      child: Row(
-                        children: [
-                          Icon(Icons.music_note_rounded, color: colorScheme.primary, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '已扫描到本地音乐',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w500,
+                return Column(
+                  children: [
+                    // 歌曲数显示
+                    if (allSongs.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                        child: Row(
+                          children: [
+                            const Expanded(
+                              child: AppSectionHeader(title: '本地歌曲'),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colorScheme.primary.withValues(
+                                  alpha: .1,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
+                                ),
+                              ),
+                              child: Text(
+                                '${allSongs.length} 首',
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(
+                                      color: colorScheme.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    // 搜索栏
+                    if (allSongs.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                        child: AppPanel(
+                          borderRadius: AppRadius.md,
+                          padding: EdgeInsets.zero,
+                          child: TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              hintText: '检索本地音乐...',
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      onPressed: () =>
+                                          _searchController.clear(),
+                                      icon: const Icon(Icons.clear_rounded),
+                                    )
+                                  : null,
+                              filled: false,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 11,
                               ),
                             ),
                           ),
-                          Text(
-                            '共 ${allSongs.length} 首',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colorScheme.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                // 搜索栏
-                if (allSongs.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    child: LiquidGlassCard(
-                      borderRadius: AppRadius.md,
-                      padding: EdgeInsets.zero,
-                      child: TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          hintText: '检索本地音乐...',
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  onPressed: () => _searchController.clear(),
-                                  icon: const Icon(Icons.clear_rounded),
-                                )
-                              : null,
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                         ),
                       ),
-                    ),
-                  ),
-                // 歌曲列表
-                Expanded(
-                  child: widget.localMusic.isScanning
-                      ? const Center(
-                          child: CircularProgressIndicator(),
-                        )
-                      : filteredSongs.isEmpty
+                    // 歌曲列表
+                    Expanded(
+                      child: widget.localMusic.isScanning
+                          ? const Center(child: CircularProgressIndicator())
+                          : filteredSongs.isEmpty
                           ? _buildEmptyState(
                               context,
                               colorScheme,
                               icon: Icons.library_music_rounded,
-                              title: allSongs.isEmpty ? '未找到本地音乐' : '没有检索到匹配的歌曲',
-                              subtitle: allSongs.isEmpty ? '设备上没有可播放的音频文件' : '尝试其他关键词搜索',
+                              title: allSongs.isEmpty
+                                  ? '未找到本地音乐'
+                                  : '没有检索到匹配的歌曲',
+                              subtitle: allSongs.isEmpty
+                                  ? '设备上没有可播放的音频文件'
+                                  : '尝试其他关键词搜索',
                             )
-                          : ListView.builder(
-                              padding: const EdgeInsets.only(bottom: 120),
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(
+                                12,
+                                2,
+                                12,
+                                120,
+                              ),
                               itemCount: filteredSongs.length,
+                              separatorBuilder: (_, _) => Divider(
+                                height: 1,
+                                indent: 62,
+                                endIndent: 4,
+                                color: colorScheme.outlineVariant.withValues(
+                                  alpha: .7,
+                                ),
+                              ),
                               itemBuilder: (context, index) {
                                 final song = filteredSongs[index];
-                                final isCurrent = widget.player.currentSong?.hash == song.hash;
-                                final isPlaying = isCurrent && widget.player.isPlaying;
+                                final isCurrent =
+                                    widget.player.currentSong?.hash ==
+                                    song.hash;
+                                final isPlaying =
+                                    isCurrent && widget.player.isPlaying;
 
                                 return ListTile(
                                   key: ValueKey(song.id),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  minVerticalPadding: 8,
                                   leading: SizedBox(
                                     width: 44,
                                     height: 44,
@@ -392,8 +424,13 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                                         if (isCurrent)
                                           Container(
                                             decoration: BoxDecoration(
-                                              color: Colors.black.withValues(alpha: 0.4),
-                                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                                              color: Colors.black.withValues(
+                                                alpha: 0.4,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    AppRadius.sm,
+                                                  ),
                                             ),
                                             child: Center(
                                               child: NowPlayingBadge(
@@ -412,8 +449,12 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
-                                      color: isCurrent ? colorScheme.primary : colorScheme.onSurface,
+                                      fontWeight: isCurrent
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
+                                      color: isCurrent
+                                          ? colorScheme.primary
+                                          : colorScheme.onSurface,
                                     ),
                                   ),
                                   subtitle: Text(
@@ -421,35 +462,42 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      color: isCurrent ? colorScheme.primary.withValues(alpha: .7) : colorScheme.onSurfaceVariant,
+                                      color: isCurrent
+                                          ? colorScheme.primary.withValues(
+                                              alpha: .7,
+                                            )
+                                          : colorScheme.onSurfaceVariant,
                                     ),
                                   ),
                                   onTap: () {
-                                    widget.player.playSong(song, queue: filteredSongs);
+                                    widget.player.playSong(
+                                      song,
+                                      queue: filteredSongs,
+                                    );
                                   },
                                 );
                               },
                             ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-      bottomNavigationBar: widget.auth == null
-          ? null
-          : SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: MiniPlayer(
-                  player: widget.player,
-                  auth: widget.auth!,
-                ),
-              ),
+                    ),
+                  ],
+                );
+              },
             ),
-      extendBody: true,
-      ),
+          ),
+          bottomNavigationBar: widget.auth == null
+              ? null
+              : SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: MiniPlayer(
+                      player: widget.player,
+                      auth: widget.auth!,
+                    ),
+                  ),
+                ),
+          extendBody: true,
+        ),
       ),
     );
   }
@@ -476,22 +524,19 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
             const SizedBox(height: 16),
             Text(
               title,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
               subtitle,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
-            if (action != null) ...[
-              const SizedBox(height: 24),
-              action,
-            ],
+            if (action != null) ...[const SizedBox(height: 24), action],
           ],
         ),
       ),
@@ -502,8 +547,7 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
 /// 取文件夹显示名：优先末级目录名，顶层存储目录（末级为 `0`）显示完整路径。
 String _folderDisplayName(String folder) {
   final separator = folder.contains('\\') ? '\\' : '/';
-  final segments =
-      folder.split(separator).where((s) => s.isNotEmpty).toList();
+  final segments = folder.split(separator).where((s) => s.isNotEmpty).toList();
   if (segments.isEmpty) return folder;
   final last = segments.last;
   if (last == '0' || last == 'storage') return folder;

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 
 import '../../controllers/theme_controller.dart';
 import '../widgets/toast.dart';
@@ -24,13 +25,17 @@ class _PersonalizationSettingsPageState
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('个性化')),
+      appBar: AppBar(
+        title: const Text('个性化'),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+      ),
       body: AnimatedBuilder(
         animation: widget.themeController,
         builder: (context, _) {
           final tc = widget.themeController;
           return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
             children: [
               // ===== 外观模式 =====
               _SectionHeader(title: '外观模式'),
@@ -109,7 +114,8 @@ class _PersonalizationSettingsPageState
                       iconColor: colorScheme.primary,
                       title: '背景预览',
                       subtitle: '点击查看当前背景效果',
-                      onTap: () => _showPreview(context, tc.backgroundImagePath!),
+                      onTap: () =>
+                          _showPreview(context, tc.backgroundImagePath!),
                     ),
                     const _SettingsDivider(),
                     _BackgroundOpacitySlider(
@@ -214,32 +220,39 @@ class _ColorDot extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 46,
-            height: 46,
+            width: 40,
+            height: 40,
             decoration: BoxDecoration(
               color: color,
               shape: BoxShape.circle,
               border: selected
-                  ? Border.all(color: Theme.of(context).colorScheme.onSurface, width: 3)
-                  : null,
+                  ? Border.all(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      width: 2.5,
+                    )
+                  : Border.all(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.outlineVariant.withValues(alpha: .8),
+                    ),
               boxShadow: [
                 BoxShadow(
-                  color: color.withValues(alpha: .35),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
+                  color: Colors.black.withValues(alpha: .10),
+                  blurRadius: 8,
+                  offset: const Offset(0, 3),
                 ),
               ],
             ),
             child: selected
-                ? const Icon(Icons.check_rounded, color: Colors.white, size: 24)
+                ? const Icon(Icons.check_rounded, color: Colors.white, size: 21)
                 : null,
           ),
           const SizedBox(height: 6),
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                ),
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+            ),
           ),
         ],
       ),
@@ -259,7 +272,8 @@ class _BackgroundOpacitySlider extends StatefulWidget {
   final ValueChanged<double> onChanged;
 
   @override
-  State<_BackgroundOpacitySlider> createState() => _BackgroundOpacitySliderState();
+  State<_BackgroundOpacitySlider> createState() =>
+      _BackgroundOpacitySliderState();
 }
 
 class _BackgroundOpacitySliderState extends State<_BackgroundOpacitySlider> {
@@ -286,11 +300,20 @@ class _BackgroundOpacitySliderState extends State<_BackgroundOpacitySlider> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          SizedBox(
-            width: 32,
-            child: Icon(Icons.opacity_rounded, size: 22, color: colorScheme.primary),
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: .10),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(
+              Icons.opacity_rounded,
+              size: 19,
+              color: colorScheme.primary,
+            ),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -299,29 +322,51 @@ class _BackgroundOpacitySliderState extends State<_BackgroundOpacitySlider> {
                   children: [
                     Text(
                       '背景透明度',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const Spacer(),
-                    Text(
-                      '${(_current * 100).round()}%',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.w800,
-                          ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.primary.withValues(alpha: .10),
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        '${(_current * 100).round()}%',
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Slider(
-                  value: _current,
-                  min: 0.0,
-                  max: 0.8,
-                  divisions: 80,
-                  label: '${(_current * 100).round()}%',
-                  onChanged: (v) => setState(() => _current = v),
-                  onChangeEnd: widget.onChanged,
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 7,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 16,
+                    ),
+                  ),
+                  child: Slider(
+                    value: _current,
+                    min: 0.0,
+                    max: 0.8,
+                    divisions: 80,
+                    label: '${(_current * 100).round()}%',
+                    onChanged: (v) => setState(() => _current = v),
+                    onChangeEnd: widget.onChanged,
+                  ),
                 ),
               ],
             ),
@@ -344,47 +389,58 @@ class _BackgroundPreviewCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppRadius.lg),
-      child: SizedBox(
-        height: 160,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Image.file(
-                File(imagePath),
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  color: colorScheme.surfaceContainerHighest,
-                  child: const Center(child: Icon(Icons.broken_image_rounded, size: 40)),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: SizedBox(
+          height: 160,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Image.file(
+                  File(imagePath),
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    color: colorScheme.surfaceContainerHighest,
+                    child: const Center(
+                      child: Icon(Icons.broken_image_rounded, size: 40),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            Positioned.fill(
-              child: ColoredBox(
-                color: (isDark ? const Color(0xFF06070A) : Colors.white)
-                    .withValues(alpha: 1 - 0.15),
-              ),
-            ),
-            Positioned(
-              left: 16,
-              bottom: 12,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                ),
-                child: Text(
-                  '预览效果（透明度 15%）',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onPrimary,
-                        fontWeight: FontWeight.w700,
-                      ),
+              Positioned.fill(
+                child: ColoredBox(
+                  color: (isDark ? const Color(0xFF06070A) : Colors.white)
+                      .withValues(alpha: 1 - 0.15),
                 ),
               ),
-            ),
-          ],
+              Positioned(
+                left: 14,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    '预览效果（透明度 15%）',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -394,7 +450,10 @@ class _BackgroundPreviewCard extends StatelessWidget {
 // ===== 全屏背景预览 =====
 
 class _FullBackgroundPreview extends StatelessWidget {
-  const _FullBackgroundPreview({required this.imagePath, required this.opacity});
+  const _FullBackgroundPreview({
+    required this.imagePath,
+    required this.opacity,
+  });
 
   final String imagePath;
   final double opacity;
@@ -405,16 +464,19 @@ class _FullBackgroundPreview extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('背景预览')),
+      appBar: AppBar(
+        title: const Text('背景预览'),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+      ),
       body: Stack(
         children: [
           Positioned.fill(
             child: Image.file(
               File(imagePath),
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => Container(
-                color: colorScheme.surfaceContainerHighest,
-              ),
+              errorBuilder: (_, _, _) =>
+                  Container(color: colorScheme.surfaceContainerHighest),
             ),
           ),
           Positioned.fill(
@@ -440,16 +502,14 @@ class _FullBackgroundPreview extends StatelessWidget {
                       children: [
                         Text(
                           '背景透明度 ${(opacity * 100).round()}%',
-                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
                         ),
                         const SizedBox(height: 8),
                         Text(
                           '这是实际使用时的背景效果。内容卡片会叠加在背景图上方，透明度越高背景图越明显。',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
                         ),
                       ],
                     ),
@@ -475,14 +535,7 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.8,
-            ),
-      ),
+      child: AppSectionHeader(title: title),
     );
   }
 }
@@ -494,14 +547,12 @@ class _SettingsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
+    final radius = BorderRadius.circular(AppRadius.lg);
+    return AppPanel(
+      borderRadius: AppRadius.lg,
+      padding: EdgeInsets.zero,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: radius,
         child: Column(children: children),
       ),
     );
@@ -528,47 +579,60 @@ class _SettingsTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 32,
-              child: Icon(icon, size: 22, color: iconColor ?? colorScheme.primary),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+    final effectiveIconColor = iconColor ?? colorScheme.primary;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 59),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: Row(
+              children: [
+                _SettingsIcon(icon: icon, color: effectiveIconColor),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: titleColor,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w700,
                         ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitle!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                height: 1.35,
+                              ),
+                        ),
+                      ],
+                    ],
                   ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle!,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ],
+                ),
+                if (onTap != null) ...[
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: colorScheme.outline,
+                  ),
                 ],
-              ),
+              ],
             ),
-            if (onTap != null)
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: colorScheme.outline,
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -595,40 +659,68 @@ class _SettingsSwitchTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 32,
-            child: Icon(icon, size: 22, color: iconColor ?? colorScheme.primary),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 59),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          children: [
+            _SettingsIcon(icon: icon, color: iconColor ?? colorScheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                   Text(
-                    subtitle!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          Switch(value: value, onChanged: onChanged),
-        ],
+            const SizedBox(width: 8),
+            Switch(value: value, onChanged: onChanged),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon({required this.icon, required this.color});
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .10),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: 19, color: color),
     );
   }
 }
@@ -641,7 +733,8 @@ class _SettingsDivider extends StatelessWidget {
     return Divider(
       height: 1,
       indent: 62,
-      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .4),
+      endIndent: 14,
+      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .7),
     );
   }
 }
@@ -657,6 +750,7 @@ class _ThemeModeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     final modes = [
       (ThemeMode.system, '跟随系统', Icons.brightness_auto_rounded),
       (ThemeMode.light, '浅色模式', Icons.light_mode_rounded),
@@ -664,22 +758,28 @@ class _ThemeModeSelector extends StatelessWidget {
     ];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          for (var i = 0; i < modes.length; i++) ...[
-            if (i > 0) const SizedBox(width: 12),
-            Expanded(
-              child: _ThemeModeOption(
-                mode: modes[i].$1,
-                label: modes[i].$2,
-                icon: modes[i].$3,
-                selected: currentMode == modes[i].$1,
-                onTap: () => onChanged(modes[i].$1),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(color: colorScheme.outlineVariant),
+        ),
+        child: Row(
+          children: [
+            for (var i = 0; i < modes.length; i++)
+              Expanded(
+                child: _ThemeModeOption(
+                  mode: modes[i].$1,
+                  label: modes[i].$2,
+                  icon: modes[i].$3,
+                  selected: currentMode == modes[i].$1,
+                  onTap: () => onChanged(modes[i].$1),
+                ),
               ),
-            ),
           ],
-        ],
+        ),
       ),
     );
   }
@@ -704,41 +804,42 @@ class _ThemeModeOption extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Material(
-      color: selected
-          ? colorScheme.primaryContainer
-          : colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-      borderRadius: BorderRadius.circular(AppRadius.md),
+      color: selected ? colorScheme.surface : Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
       child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 36),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(
-              color: selected ? colorScheme.primary : Colors.transparent,
-              width: 1.5,
-            ),
+            color: selected ? colorScheme.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            boxShadow: selected ? AppShadow.card : null,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
-                size: 26,
+                size: 17,
                 color: selected
-                    ? colorScheme.primary
+                    ? colorScheme.onSurface
                     : colorScheme.onSurfaceVariant,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(width: 6),
               Text(
                 label,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: selected
-                          ? colorScheme.primary
-                          : colorScheme.onSurface,
-                      fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-                    ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: selected
+                      ? colorScheme.onSurface
+                      : colorScheme.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
             ],
           ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import 'package:flutter/services.dart';
 
 import '../../controllers/player_controller.dart';
@@ -24,20 +25,27 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
             : Brightness.light,
       ),
       child: Scaffold(
-        appBar: AppBar(title: const Text('后台打断机制')),
+        appBar: AppBar(
+          title: const Text('后台打断机制'),
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+        ),
         body: AnimatedBuilder(
           animation: player,
           builder: (context, _) {
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
               children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4),
+                  child: AppSectionHeader(title: '播放行为'),
+                ),
+                const SizedBox(height: 10),
                 // Info banner
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: colorScheme.primaryContainer.withValues(alpha: .35),
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                  ),
+                AppPanel(
+                  padding: const EdgeInsets.all(14),
+                  color: colorScheme.primary.withValues(alpha: .055),
+                  borderColor: colorScheme.primary.withValues(alpha: .18),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -46,83 +54,56 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
                         size: 20,
                         color: colorScheme.primary,
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 11),
                       Expanded(
                         child: Text(
                           '当你在听歌时，其他 App（如短视频、游戏）可能会抢占音频焦点导致音乐暂停。'
                           '你可以在下方调整打断行为。',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                            height: 1.5,
-                          ),
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                height: 1.5,
+                              ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 14),
                 // Settings card
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainer,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                  ),
+                AppPanel(
+                  padding: EdgeInsets.zero,
+                  borderRadius: AppRadius.lg,
                   child: Column(
                     children: [
-                      SwitchListTile(
+                      _InterruptionTile(
                         value: !player.audioInterruptionEnabled,
                         onChanged: (value) =>
                             player.setAudioInterruptionEnabled(!value),
-                        secondary: Icon(
-                          Icons.block_rounded,
-                          color: colorScheme.primary,
-                        ),
+                        icon: Icons.block_rounded,
                         title: const Text('阻止后台打断'),
                         subtitle: const Text(
                           '其他 App 播放音频时不会暂停当前音乐'
                           '（不影响耳机断开保护）',
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                        ),
                       ),
-                      Divider(
-                        height: 1,
-                        indent: 58,
-                        color: colorScheme.outlineVariant.withValues(alpha: .4),
-                      ),
-                      SwitchListTile(
+                      const _SettingsDivider(),
+                      _InterruptionTile(
                         value: player.autoResumeAfterInterruption,
                         onChanged: player.setAutoResumeAfterInterruption,
-                        secondary: Icon(
-                          Icons.play_circle_outline_rounded,
-                          color: colorScheme.primary,
-                        ),
+                        icon: Icons.play_circle_outline_rounded,
                         title: const Text('自动恢复播放'),
                         subtitle: const Text('被打断后自动继续播放'),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                        ),
                       ),
-                      Divider(
-                        height: 1,
-                        indent: 58,
-                        color: colorScheme.outlineVariant.withValues(alpha: .4),
-                      ),
-                      SwitchListTile(
+                      const _SettingsDivider(),
+                      _InterruptionTile(
                         value: player.autoPauseOnDeviceDisconnect,
                         onChanged: player.setAutoPauseOnDeviceDisconnect,
-                        secondary: Icon(
-                          Icons.headset_off_rounded,
-                          color: colorScheme.primary,
-                        ),
+                        icon: Icons.headset_off_rounded,
                         title: const Text('耳机断开停止播放'),
                         subtitle: const Text(
                           '拔出耳机/断开蓝牙立即暂停，重连确认后自动继续；'
                           '该保护不受「阻止后台打断」影响，仅在移动端生效',
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
                         ),
                       ),
                     ],
@@ -130,12 +111,9 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 // Compatibility notice
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: colorScheme.tertiaryContainer.withValues(alpha: .3),
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                  ),
+                AppPanel(
+                  padding: const EdgeInsets.all(14),
+                  color: colorScheme.surfaceContainerLow,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -144,16 +122,17 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
                         size: 20,
                         color: colorScheme.onSurfaceVariant,
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 11),
                       Expanded(
                         child: Text(
                           '兼容性提示：vivo / iQOO 等 OriginOS 系统对安卓音频框架做了深度定制，'
                           '本功能在这些设备上可能无法正常生效。目前暂无适配方案，'
                           '如遇到问题建议在系统设置中关闭相关后台音频优化。',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                            height: 1.5,
-                          ),
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                height: 1.5,
+                              ),
                         ),
                       ),
                     ],
@@ -164,6 +143,82 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+class _InterruptionTile extends StatelessWidget {
+  const _InterruptionTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final Widget title;
+  final Widget subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: .10),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(icon, size: 19, color: colorScheme.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: DefaultTextStyle.merge(
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium!.copyWith(fontWeight: FontWeight.w700),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  title,
+                  const SizedBox(height: 3),
+                  DefaultTextStyle.merge(
+                    style: Theme.of(context).textTheme.bodySmall!.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                    child: subtitle,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Switch(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsDivider extends StatelessWidget {
+  const _SettingsDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Divider(
+      height: 1,
+      indent: 62,
+      endIndent: 14,
+      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .7),
     );
   }
 }

@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import '../../services/log_service.dart';
 import '../adaptive_layout.dart';
+import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/toast.dart';
 
@@ -97,8 +99,9 @@ class _LogViewerPageState extends State<LogViewerPage> {
 
       // 关键词搜索
       if (_keyword.isNotEmpty) {
-        final matchMsg =
-            entry.message.toLowerCase().contains(_keyword.toLowerCase());
+        final matchMsg = entry.message.toLowerCase().contains(
+          _keyword.toLowerCase(),
+        );
         final matchTag =
             entry.tag?.toLowerCase().contains(_keyword.toLowerCase()) ?? false;
         if (!matchMsg && !matchTag) return false;
@@ -142,7 +145,10 @@ class _LogViewerPageState extends State<LogViewerPage> {
     await _performExport(isFull: true);
   }
 
-  Future<void> _performExport({String? customContent, required bool isFull}) async {
+  Future<void> _performExport({
+    String? customContent,
+    required bool isFull,
+  }) async {
     setState(() => _isExporting = true);
     try {
       final savedPath = await LogService.instance.exportLogsToFile(
@@ -208,10 +214,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
               ),
               child: SelectableText(
                 path,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                ),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
               ),
             ),
           ],
@@ -322,9 +325,15 @@ class _LogViewerPageState extends State<LogViewerPage> {
             children: [
               // 搜索与过滤栏
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4),
+                      child: AppSectionHeader(title: '筛选日志'),
+                    ),
+                    const SizedBox(height: 10),
                     TextField(
                       controller: _searchController,
                       decoration: InputDecoration(
@@ -340,15 +349,13 @@ class _LogViewerPageState extends State<LogViewerPage> {
                               )
                             : null,
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
+                          horizontal: 14,
+                          vertical: 12,
                         ),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(AppRadius.md),
                           borderSide: BorderSide.none,
                         ),
-                        filled: true,
-                        fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
                       ),
                       onChanged: (val) => setState(() => _keyword = val.trim()),
                     ),
@@ -376,19 +383,23 @@ class _LogViewerPageState extends State<LogViewerPage> {
               // 日志展示区域
               Expanded(
                 child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: colorScheme.outlineVariant.withValues(alpha: 0.2),
-                    ),
+                    color: colorScheme.surface,
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    border: Border.all(color: colorScheme.outlineVariant),
                   ),
                   child: entries.isEmpty
-                      ? const Center(
+                      ? Center(
                           child: Text(
                             '暂无匹配的日志记录',
-                            style: TextStyle(fontSize: 14, color: Colors.grey),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         )
                       : SelectionArea(
@@ -410,7 +421,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
 
               // 底部工具栏
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: Row(
                   children: [
                     Text(
@@ -418,24 +429,40 @@ class _LogViewerPageState extends State<LogViewerPage> {
                       style: TextStyle(
                         fontSize: 12,
                         color: colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const Spacer(),
-                    OutlinedButton.icon(
-                      onPressed: _handleCopyAll,
-                      icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('复制日志'),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton.icon(
-                      onPressed: _isExporting ? null : _handleExportToFile,
-                      icon: _isExporting
-                          ? const SizedBox.square(
-                              dimension: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.file_download_outlined, size: 16),
-                      label: const Text('导出全量日志'),
+                    Flexible(
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _handleCopyAll,
+                            icon: const Icon(Icons.copy_rounded, size: 16),
+                            label: const Text('复制日志'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _isExporting
+                                ? null
+                                : _handleExportToFile,
+                            icon: _isExporting
+                                ? const SizedBox.square(
+                                    dimension: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.file_download_outlined,
+                                    size: 16,
+                                  ),
+                            label: const Text('导出全量日志'),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -460,9 +487,13 @@ class _LogViewerPageState extends State<LogViewerPage> {
       ),
       selected: selected,
       onSelected: (_) => setState(() => _selectedCategory = category),
-      selectedColor: colorScheme.primaryContainer,
       showCheckmark: false,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      side: BorderSide(
+        color: selected
+            ? colorScheme.primary.withValues(alpha: .38)
+            : colorScheme.outlineVariant,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
     );
   }
 
