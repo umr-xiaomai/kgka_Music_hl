@@ -1590,14 +1590,48 @@ class _SearchResults extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              MarqueeText(
-                                text: song.title,
-                                style: Theme.of(context).textTheme.titleSmall
-                                    ?.copyWith(
-                                      color: active ? activeColor : null,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 14.5,
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: MarqueeText(
+                                      text: song.title,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleSmall?.copyWith(
+                                        color: active ? activeColor : null,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14.5,
+                                      ),
                                     ),
+                                  ),
+                                  if (song.needsVip) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colorScheme.error.withValues(
+                                          alpha: .16,
+                                        ),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        'VIP',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              color: colorScheme.error,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 10,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -1631,9 +1665,11 @@ class _SearchResults extends StatelessWidget {
                             ),
                             visualDensity: VisualDensity.compact,
                           ),
-                        if (!isExternal)
-                          IconButton(
-                            tooltip: '更多',
+                        // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
+                        // 可下载（wyy /song/url 解析），不再「仅支持播放」。
+                        // 收藏按钮保留仅酷狗：依赖酷狗账号收藏体系。
+                        IconButton(
+                          tooltip: '更多',
                             onPressed: () {
                               showSongActionSheet(
                                 context: context,
@@ -1648,20 +1684,22 @@ class _SearchResults extends StatelessWidget {
                                       song: song,
                                     ),
                                   ),
-                                  SongSheetAction(
-                                    icon: Icons.playlist_add_rounded,
-                                    title: '添加到歌单',
-                                    onTap: () => showAddToPlaylistSheet(
-                                      context: context,
-                                      auth: auth,
-                                      song: song,
+                                  if (!isExternal) ...[
+                                    SongSheetAction(
+                                      icon: Icons.playlist_add_rounded,
+                                      title: '添加到歌单',
+                                      onTap: () => showAddToPlaylistSheet(
+                                        context: context,
+                                        auth: auth,
+                                        song: song,
+                                      ),
                                     ),
-                                  ),
-                                  SongSheetAction(
-                                    icon: Icons.person_rounded,
-                                    title: '查看歌手',
-                                    onTap: () => onViewArtist(song),
-                                  ),
+                                    SongSheetAction(
+                                      icon: Icons.person_rounded,
+                                      title: '查看歌手',
+                                      onTap: () => onViewArtist(song),
+                                    ),
+                                  ],
                                   SongSheetAction(
                                     icon: Icons.info_outline_rounded,
                                     title: '详细信息',
@@ -1692,32 +1730,6 @@ class _SearchResults extends StatelessWidget {
                             },
                             icon: const Icon(Icons.more_horiz_rounded),
                             visualDensity: VisualDensity.compact,
-                          ),
-                        if (isExternal)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colorScheme.outlineVariant.withValues(
-                                  alpha: .5,
-                                ),
-                                borderRadius: BorderRadius.circular(AppRadius.xs),
-                              ),
-                              child: Text(
-                                song.source == SongSource.netease
-                                    ? '网易云'
-                                    : '外部',
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              ),
-                            ),
                           ),
                       ],
                     ),

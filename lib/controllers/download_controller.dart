@@ -391,7 +391,9 @@ class DownloadController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final playUrl = await _api.songUrl(song, quality: quality);
+      final playUrl = song.source == SongSource.netease
+          ? await _resolveNeteaseDownloadUrl(song, quality)
+          : await _api.songUrl(song, quality: quality);
       if (_downloadAttempts[key] != attempt) return;
       if (playUrl.url.isEmpty) {
         throw Exception('这首歌暂时没有可播放地址');
@@ -448,7 +450,9 @@ class DownloadController extends ChangeNotifier {
         notifyListeners();
 
         try {
-          final playUrl = await _api.songUrl(song, quality: quality);
+          final playUrl = song.source == SongSource.netease
+              ? await _resolveNeteaseDownloadUrl(song, quality)
+              : await _api.songUrl(song, quality: quality);
           if (_downloadAttempts[key] != attempt) {
             skipped++;
             continue;
@@ -641,6 +645,23 @@ class DownloadController extends ChangeNotifier {
       debugPrint('[Download] Could not fetch download lyrics: $error');
     }
     return (song: enriched, lyrics: text);
+  }
+
+  /// 网易云歌曲下载地址：与播放同走 wyy `/song/url`。
+  ///
+  /// 旧实现直接把 `ne_` hash 送给酷狗端点 `/song/url`，必然解析失败
+  /// （表现为网易云歌曲点下载一律报「没有可播放地址」）。此处按源分流；
+  /// VIP/版权曲、无版权、网络异常分别给出明确失败原因。
+  Future<PlayUrl> _resolveNeteaseDownloadUrl(
+    Song song,
+    AudioQuality quality,
+  ) async {
+    final result = await _api.neteaseSongUrlDetailed(song, quality: quality);
+    final url = result.playUrl;
+    if (url == null || url.url.isEmpty) {
+      throw Exception(result.userMessage);
+    }
+    return url;
   }
 
   /// 移除一条失败记录（从失败列表清除）。

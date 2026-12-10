@@ -383,6 +383,21 @@ class _Api extends Fake implements MusicApi {
     bool hashOnly = false,
   }) => url!.future;
 
+  /// 网易云地址解析：测试歌曲均走此路径（source=netease），
+  /// 直接返回成功结果，避免依赖外部 CDN 域名校验。
+  final neteaseQualities = <AudioQuality>[];
+
+  @override
+  Future<NeteaseSongUrlResult> neteaseSongUrlDetailed(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+  }) async {
+    neteaseQualities.add(quality);
+    return NeteaseSongUrlResult.success(
+      PlayUrl(url: 'test://${song.hash}', hash: song.hash),
+    );
+  }
+
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
@@ -916,6 +931,30 @@ void main() {
     expect(player.currentSong, same(localB));
     expect(handler.loadedSong, same(localB));
     expect(handler.automaticPlays, 2);
+  });
+
+  test('网易云切音质走 wyy /song/url 解析链，不再使用旧 163 外链', () async {
+    const neteaseSong = Song(
+      id: '5',
+      title: '网易云曲',
+      artist: '歌手',
+      hash: 'ne_5',
+      source: SongSource.netease,
+    );
+    player.currentSong = neteaseSong;
+    api.url = Completer<PlayUrl>()
+      ..complete(const PlayUrl(url: 'test://ne_5', hash: 'ne_5'));
+    await player.playSong(neteaseSong, queue: [neteaseSong]);
+
+    api.neteaseQualities.clear();
+    await player.setAudioQuality(AudioQuality.high, reloadCurrent: true);
+
+    expect(
+      api.neteaseQualities,
+      [AudioQuality.high],
+      reason: '切音质必须用目标音质重新走 wyy 解析',
+    );
+    expect(handler.loadedSong?.hash, 'ne_5');
   });
 
   test(
