@@ -4,3 +4,12 @@
 *.pbxproj filter=lfs diff=lfs merge=binary -text
 *.ico filter=lfs diff=lfs merge=binary -text
 *.metadata filter=lfs diff=lfs merge=binary -text
+
+# 应用图标不走 LFS：它是构建期必须存在的普通二进制资源。
+#
+# 走 LFS 时，没装 git-lfs（或 CI 未开 lfs: true）的 clone 会拿到 130 字节的
+# 指针文本，RC 资源编译随之失败；即便编译通过，装进 exe 的也是一个无效图标。
+# 图标只有约 200 KB，直接入库更稳妥。
+#
+# 这一行必须放在上面的 *.ico 之后：同一路径有多行匹配时，以最后一行为准。
+windows/runner/resources/app_icon.ico -filter -diff -merge text=auto

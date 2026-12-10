@@ -37,9 +37,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          # 拉取 Git LFS 内容：windows/runner/resources/app_icon.ico 与
-          # lib/assets/logo.png 都是 LFS 跟踪。ico 若仍是 pointer 文本，
-          # runner 的 RC 资源编译会直接失败；logo 缺失则启动后图标/关于页空白。
+          # 拉取 Git LFS 内容：lib/assets/logo.png 是 LFS 跟踪，缺失则启动后
+          # 图标/关于页空白。
+          # windows/runner/resources/app_icon.ico 已移出 LFS（见 .gitattributes），
+          # 作为普通二进制随仓库直接检出，不需要这里拉取。
           lfs: true
 
       - name: Verify LFS files are real
@@ -49,7 +50,7 @@ jobs:
           git lfs pull
           # LFS pointer 是一段以 "version https://git-lfs" 开头的纯文本，
           # 真实二进制不可能以它开头，用它做判据比看文件大小更可靠。
-          foreach ($f in @('windows/runner/resources/app_icon.ico', 'lib/assets/logo.png')) {
+          foreach ($f in @('lib/assets/logo.png')) {
             if (-not (Test-Path $f)) { Write-Host "❌ 缺少文件 $f"; exit 1 }
             $head = Get-Content -Path $f -TotalCount 1 -Encoding utf8
             if ($head -like 'version https://git-lfs*') {
@@ -57,6 +58,24 @@ jobs:
             }
             Write-Host "  ✓ $f ($((Get-Item $f).Length) bytes)"
           }
+
+      # app_icon.ico 已不入 LFS，所以它必然是真实二进制。这里额外校验它是
+      # 一个结构完好的 ICO：前 4 字节必须是 00 00 01 00（ICONDIR 的
+      # idReserved=0、idType=1）。这能在「有人误把它加回 LFS」或「图标被换成
+      # 其它格式」时立刻失败，而不是等到装进 exe 才发现图标是错的。
+      - name: Verify app_icon.ico is a valid ICO
+        shell: pwsh
+        run: |
+          $f = 'windows/runner/resources/app_icon.ico'
+          if (-not (Test-Path $f)) { Write-Host "❌ 缺少文件 $f"; exit 1 }
+          $bytes = [System.IO.File]::ReadAllBytes($f)
+          if ($bytes.Length -lt 6) { Write-Host "❌ $f 过小，不是 ICO"; exit 1 }
+          if ($bytes[0] -ne 0 -or $bytes[1] -ne 0 -or $bytes[2] -ne 1 -or $bytes[3] -ne 0) {
+            Write-Host "❌ $f 不是有效 ICO（文件头不是 00 00 01 00）"; exit 1
+          }
+          $frames = $bytes[4] + $bytes[5] * 256
+          if ($frames -lt 1) { Write-Host "❌ $f 不含任何图标帧"; exit 1 }
+          Write-Host "  ✓ $f ($($bytes.Length) bytes, $frames 帧)"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
