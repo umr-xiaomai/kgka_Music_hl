@@ -40,6 +40,7 @@ class AudioRouteSnapshot {
   const AudioRouteSnapshot({
     required this.known,
     this.hasExternalOutput = false,
+    this.hasBluetoothOutput = false,
     this.hasCallOnlyBluetooth = false,
     this.externalDeviceIds = const {},
   });
@@ -48,6 +49,7 @@ class AudioRouteSnapshot {
   const AudioRouteSnapshot.unknown()
     : known = false,
       hasExternalOutput = false,
+      hasBluetoothOutput = false,
       hasCallOnlyBluetooth = false,
       externalDeviceIds = const {};
 
@@ -55,9 +57,15 @@ class AudioRouteSnapshot {
   factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) {
     final external = devices.where(isMediaOutput).toSet();
     final hasSco = devices.any((d) => d.type == AudioDeviceType.bluetoothSco);
+    final hasBluetooth = external.any(
+      (d) =>
+          d.type == AudioDeviceType.bluetoothA2dp ||
+          d.type == AudioDeviceType.bluetoothLe,
+    );
     return AudioRouteSnapshot(
       known: true,
       hasExternalOutput: external.isNotEmpty,
+      hasBluetoothOutput: hasBluetooth,
       hasCallOnlyBluetooth: hasSco && external.isEmpty,
       externalDeviceIds: external.map((d) => d.id).toSet(),
     );
@@ -65,6 +73,12 @@ class AudioRouteSnapshot {
 
   final bool known;
   final bool hasExternalOutput;
+
+  /// 当前媒体输出是否为蓝牙（A2DP / LE Audio）。
+  ///
+  /// 音质策略用它判断「无损经蓝牙传输没有实际收益」，据此封顶 320K。
+  final bool hasBluetoothOutput;
+
   final bool hasCallOnlyBluetooth;
   final Set<String> externalDeviceIds;
 

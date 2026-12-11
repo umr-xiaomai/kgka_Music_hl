@@ -1444,7 +1444,12 @@ class MusicApi {
       );
     }
 
-    return NeteaseSongUrlResult.success(PlayUrl(url: url, hash: song.hash));
+    return NeteaseSongUrlResult.success(PlayUrl(
+      url: url,
+      hash: song.hash,
+      actualBr: asInt(item['br']),
+      actualFormat: asString(item['type']),
+    ));
   }
 
   /// 网易云音频 CDN 允许的域名后缀。
