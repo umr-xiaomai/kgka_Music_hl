@@ -16,7 +16,6 @@ import '../services/audio_effects_service.dart';
 import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
-import '../services/device_info_service.dart';
 import '../services/music_api.dart';
 import '../services/local_lyrics_service.dart';
 import '../services/music_audio_handler.dart';
@@ -531,7 +530,6 @@ class PlayerController extends ChangeNotifier {
   /// 双源路由监听（C2 先挂载提供快照；ready/abandoned 消费在 C3 接入）。
   late final AudioRouteMonitor _routeMonitor = AudioRouteMonitor(
     sessionProvider: _audioSessionProvider,
-    supportsDeviceEnumeration: _supportsAudioDeviceEnumeration,
   );
   int _autoResumeSerial = 0;
   int _playbackIntentSerial = 0;
@@ -1005,25 +1003,6 @@ class PlayerController extends ChangeNotifier {
     } finally {
       _isResettingPlatform = false;
     }
-  }
-
-  /// 当前系统是否支持音频设备枚举。
-  ///
-  /// Android API 23 以下（Android 5.x）的 audio_session 没有该能力，调用
-  /// `getDevices()` 会抛 `Requires API level 23`，订阅 devices 相关 stream
-  /// 还会触发 audio_session 内部的同类调用（无法从应用层捕获），变成未处理
-  /// 异常反复刷屏。
-  ///
-  /// 读取失败（非 Android、通道不可用）时按「支持」处理以保持原有行为，
-  /// 真正的调用失败仍由 [AudioRouteMonitor] 内的 try/catch 兜底。
-  Future<bool> _supportsAudioDeviceEnumeration() async {
-    if (kIsWeb) return false;
-    // 与 DeviceInfoService 使用同一套平台判定，测试可通过
-    // debugDefaultTargetPlatformOverride 覆盖。
-    if (!DeviceInfoService.isSupportedPlatform) return true;
-    final sdk = await const DeviceInfoService().sdkInt();
-    if (sdk == null) return true;
-    return sdk >= 23;
   }
 
   /// 加载音源；遇到原生播放器卡死时重建播放器并重试一次。

@@ -130,8 +130,6 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isAutomotive" -> result.success(isAutomotiveDevice())
-                    // 供 Dart 侧判断系统能力（如 audio_session 的设备枚举需 API 23+）。
-                    "sdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
                     else -> result.notImplemented()
                 }
             }

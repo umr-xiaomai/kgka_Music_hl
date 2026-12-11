@@ -14,20 +14,6 @@ class DeviceInfoService {
     return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   }
 
-  /// 当前 Android 系统的 SDK_INT（API 级别）。
-  ///
-  /// 非 Android 平台或调用失败时返回 null。
-  Future<int?> sdkInt() async {
-    if (!isSupportedPlatform) return null;
-    try {
-      return await _channel.invokeMethod<int>('sdkInt');
-    } on PlatformException {
-      return null;
-    } on MissingPluginException {
-      return null;
-    }
-  }
-
   /// 是否为 Android Automotive 车机。
   Future<bool> isAutomotive() async {
     if (!isSupportedPlatform) return false;
