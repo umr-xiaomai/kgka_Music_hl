@@ -9,8 +9,10 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../services/cache_service.dart';
+import '../../services/app_events.dart';
 import '../../services/music_api.dart';
 import '../widgets/liquid_glass_ui.dart';
+import '../widgets/badge_aware_progress_ring.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
@@ -67,10 +69,23 @@ class _AppShellState extends State<AppShell>
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
+    AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
+    // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
+    if (AppEvents.consumePendingOpenPlayer()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPlayer();
+      });
+    }
+  }
+
+  void _onOpenPlayerRequest() {
+    if (!mounted) return;
+    _openPlayer();
   }
 
   @override
   void dispose() {
+    AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
     _playerController.dispose();
     super.dispose();
   }
@@ -935,12 +950,22 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: SizedBox.square(
-                dimension: 46,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.center,
-                  children: [
+              child: SizedBox(
+                height: 60, // 与导航栏同高：ClipRRect 会裁掉一切凸出，CD 必须在栏内居中
+                child: SizedBox(
+                  width: 96,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                    Positioned(
+                      left: 12,
+                      top: 7,
+                      child: SizedBox.square(
+                        dimension: 46,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          children: [
                     // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
                     // 高频 position 独立订阅，避免整条底栏随进度重建；
                     // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
@@ -958,17 +983,10 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                         final progress =
                             (durationMs > 0 ? (positionMs / durationMs) : 0.0)
                                 .clamp(0.0, 1.0);
-                        return SizedBox.square(
-                          dimension: 46,
-                          child: CircularProgressIndicator(
-                            value: hasSong ? progress : 0.0,
-                            strokeWidth: 2.2,
-                            strokeCap: StrokeCap.round,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              colorScheme.primary,
-                            ),
-                            backgroundColor: Colors.transparent,
-                          ),
+                        return BadgeAwareProgressRing(
+                          progress: hasSong ? progress : 0.0,
+                          color: colorScheme.primary,
+                          size: 46,
                         );
                       },
                     ),
@@ -1039,18 +1057,24 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                               ),
                       ),
                     ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠。
                     if (song != null)
                       Positioned(
-                        right: -6,
-                        top: -6,
+                        right: 0,
+                        top: 17,
                         child: FavoriteBadge(
                           song: song,
                           auth: widget.auth,
-                          size: 22,
+                          size: 26,
                         ),
                       ),
-                  ],
-                ),
+                      ],
+                    ),
+                  ),
               ),
             ),
           ),

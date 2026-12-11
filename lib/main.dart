@@ -14,6 +14,7 @@ import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
 import 'core/api_client.dart';
 import 'services/cache_service.dart';
+import 'services/app_events.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
 import 'services/log_service.dart';
@@ -21,6 +22,7 @@ import 'services/search_ui_settings.dart';
 import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
+import 'services/widget_sync_service.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/app_theme.dart';
 import 'ui/pages/app_shell.dart';
@@ -87,6 +89,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   late final AuthController _auth;
   late final PlayerController _player;
   late final ThemeController _theme;
+  late final WidgetSyncService _widgetSync;
   late final LocalMusicController _localMusic;
 
   @override
@@ -109,7 +112,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _auth.restore();
     _downloads.initialize();
     _restorePlaybackState();
-    DeepLinkService.initialize(player: _player, api: _api);
+    DeepLinkService.initialize(
+      player: _player,
+      api: _api,
+      auth: _auth,
+      onOpenPlayer: AppEvents.requestOpenPlayer,
+    );
+    _widgetSync = WidgetSyncService(player: _player, auth: _auth);
+    _widgetSync.start();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。

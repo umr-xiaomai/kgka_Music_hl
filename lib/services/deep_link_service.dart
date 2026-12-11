@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../controllers/auth_controller.dart';
 import '../controllers/player_controller.dart';
+import '../models/music_models.dart';
 import '../services/music_api.dart';
 import '../services/playback_guard.dart';
+import '../ui/widgets/toast.dart';
 
 /// 处理 AI / 外部唤起的 Deep Link（URL Scheme: kgka://）。
 ///
@@ -14,6 +17,8 @@ import '../services/playback_guard.dart';
 /// - kgka://play?song=七里香
 /// - kgka://control?action=next | prev | toggle | play | pause (控制播控)
 /// - kgka://search?keyword=周杰伦 (打开搜索)
+/// - kgka://player (打开播放页，小部件长按/封面点击使用)
+/// - kgka://favorite (收藏/取消收藏当前歌曲，小部件收藏按钮使用)
 class DeepLinkService {
   static const _channel = MethodChannel('kgka_music_hl/deep_link');
   static bool _initialized = false;
@@ -22,6 +27,8 @@ class DeepLinkService {
   static void initialize({
     required PlayerController player,
     required MusicApi api,
+    AuthController? auth,
+    VoidCallback? onOpenPlayer,
   }) {
     if (_initialized) return;
     _initialized = true;
@@ -30,7 +37,13 @@ class DeepLinkService {
       if (call.method == 'onDeepLink') {
         final link = call.arguments as String?;
         if (link != null) {
-          await handleLink(link, player: player, api: api);
+          await handleLink(
+            link,
+            player: player,
+            api: api,
+            auth: auth,
+            onOpenPlayer: onOpenPlayer,
+          );
         }
       }
     });
@@ -39,7 +52,13 @@ class DeepLinkService {
     unawaited(
       _channel.invokeMethod<String>('getInitialLink').then((link) {
         if (link != null && link.isNotEmpty) {
-          handleLink(link, player: player, api: api);
+          handleLink(
+            link,
+            player: player,
+            api: api,
+            auth: auth,
+            onOpenPlayer: onOpenPlayer,
+          );
         }
       }).catchError((_) {}),
     );
@@ -50,6 +69,8 @@ class DeepLinkService {
     String link, {
     required PlayerController player,
     required MusicApi api,
+    AuthController? auth,
+    VoidCallback? onOpenPlayer,
   }) async {
     try {
       final uri = Uri.tryParse(link);
@@ -92,6 +113,30 @@ class DeepLinkService {
             await player.togglePlay(origin: PlayOrigin.externalLink);
             break;
         }
+      } else if (actionHost == 'player') {
+        // 小部件封面/长按：打开播放页。
+        onOpenPlayer?.call();
+      } else if (actionHost == 'favorite') {
+        // 小部件收藏按钮：切换当前歌曲收藏。
+        // 冷启动场景：队列与会话恢复是异步的，深链可能在恢复完成前到达。
+        // 等待两者就绪（最多 5 秒），避免 currentSong 为 null 静默失败、
+        // 或 auth 未恢复而误报「未登录」。
+        Song? song = player.currentSong;
+        var loggedIn = auth?.isLoggedIn ?? false;
+        for (var i = 0; i < 25 && (song == null || !loggedIn); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          song = player.currentSong;
+          loggedIn = auth?.isLoggedIn ?? false;
+        }
+        if (song == null) {
+          Toast.info('没有正在播放的歌曲');
+          return;
+        }
+        if (auth == null || !auth.isLoggedIn) {
+          Toast.info('请先在 App 内登录后再收藏');
+          return;
+        }
+        await auth.toggleLike(song);
       }
     } catch (e) {
       debugPrint('[DeepLinkService] handleLink error: $e');
