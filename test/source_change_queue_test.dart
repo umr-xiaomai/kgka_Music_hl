@@ -120,13 +120,15 @@ class _Handler extends Fake implements MusicAudioHandler {
   }
 
   @override
-  Future<bool> resetAudioPlatform() async {
+  Future<bool> resetAudioPlatform({bool Function()? isStale}) async {
     resetCalls++;
     _resetInFlight = true;
     try {
       if (resetDelay != null) {
         await Future<void>.delayed(resetDelay!);
       }
+      // 与真实实现一致：stop() 完成后若已过期，不得清空 loadedSong。
+      if (isStale != null && isStale()) return false;
       if (!resetSucceeds) return false;
       sourceLoad = null;
       loadedSong = null;
