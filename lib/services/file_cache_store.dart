@@ -177,16 +177,19 @@ class FileCacheStore {
   Future<T> _serialize<T>(String key, Future<T> Function() action) {
     final previous = _chains[key] ?? Future<void>.value();
     final completer = Completer<T>();
-    // 前序失败不应阻断后序：each 操作自己负责返回失败结果。
-    final next = previous
-        .catchError((Object _) {})
-        .then((_) async {
-          try {
-            completer.complete(await action());
-          } catch (error, stackTrace) {
-            completer.completeError(error, stackTrace);
-          }
-        });
+    // 前序失败不应阻断后序：每个操作自己负责返回失败结果。
+    //
+    // `next` 必须自己吞掉异常：它只用于串联，本身没有调用方在等。若让它
+    // 带着错误完成，会成为未处理的异步错误（`whenComplete` 也会把错误
+    // 复制到它返回的那个无人监听的 future 上），进而中断外层正在等待的
+    // Future.wait。真正的结果通过 `completer` 单独交付。
+    final next = previous.catchError((Object _) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    }).catchError((Object _) {});
     _chains[key] = next;
     // 链尾完成后清理，避免 map 无限增长。
     next.whenComplete(() {

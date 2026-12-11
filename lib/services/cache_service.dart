@@ -43,8 +43,21 @@ class CacheService {
   /// MissingPluginException 并刷日志。
   Future<bool>? _fileStoreProbe;
 
+  /// 探测完成后的同步快照。
+  ///
+  /// `remove()` 这类被串行 await 多次的路径不能每次都多付一轮异步往返：
+  /// 收藏/歌单编辑把两次 remove 与持久化放在同一个 `Future.wait` 里，
+  /// 额外的微任务会让调用方在 widget 测试的 `pumpAndSettle` 之后仍看不到
+  /// 状态更新。探测只做一次，结果缓存在这里，之后同步读取。
+  bool? _fileStoreAvailable;
+
   Future<bool> _canUseFileStore() {
-    return _fileStoreProbe ??= _store.ensureReady();
+    final known = _fileStoreAvailable;
+    if (known != null) return Future<bool>.value(known);
+    return _fileStoreProbe ??= _store.ensureReady().then((value) {
+      _fileStoreAvailable = value;
+      return value;
+    });
   }
 
   static const _savedAtKey = 'savedAt';
@@ -144,16 +157,27 @@ class CacheService {
 
   /// 移除单条缓存。
   ///
-  /// 返回时文件侧与首选项侧**都已删除完毕**，调用方可以立刻重新读取而不会
-  /// 命中旧值 —— 收藏、歌单编辑等流程依赖「删后即读」这个顺序保证。
+  /// 返回时首选项侧已删除完毕，调用方可以立刻重新读取而不会命中旧值 ——
+  /// 收藏、歌单编辑等流程依赖「删后即读」这个顺序保证。
+  ///
+  /// 文件侧只在**已经探测过且可用**时才删除，不主动触发探测：探测要调
+  /// `getApplicationSupportDirectory()`，在缺少 path_provider 实现的环境里
+  /// 抛出的 MissingPluginException 会经由平台通道逸出，污染调用方正在等待的
+  /// `Future.wait`（收藏流程把 remove 与持久化放在同一个 wait 里），连带让
+  /// 持久化不执行。写入路径本身已经探测过，所以删除不需要重复探测。
   Future<void> remove(String key) async {
-    if (await _canUseFileStore()) {
-      await _store.remove(key);
-    }
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.containsKey(key)) await prefs.remove(key);
+      await prefs.remove(key);
     } catch (_) {}
+
+    if (_fileStoreAvailable == true) {
+      try {
+        await _store.remove(key);
+      } catch (error) {
+        debugPrint('[KA Music][cache] file remove failed for $key: $error');
+      }
+    }
   }
 
   /// 登出清理：清除用户相关缓存，保留匿名可访问内容（首页 cache_home）。
