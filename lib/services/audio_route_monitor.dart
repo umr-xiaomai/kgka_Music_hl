@@ -139,6 +139,7 @@ class AudioRouteMonitor {
   AudioRouteMonitor({
     required Future<AudioSession> Function() sessionProvider,
     this.confirmationDelay = const Duration(milliseconds: 250),
+    this.supportsDeviceEnumeration,
   }) : _sessionProvider = sessionProvider;
 
   final Future<AudioSession> Function() _sessionProvider;
@@ -146,6 +147,17 @@ class AudioRouteMonitor {
   /// 设备出现后确认路由生效的防抖等待。车机 A2DP 建立需 1~3 秒的场景
   /// 由重连时的设备事件再触发确认，250ms 只用于合并同一抖动窗口。
   final Duration confirmationDelay;
+
+  /// 当前系统是否支持音频设备枚举。
+  ///
+  /// Android API 23 以下（Android 5.x）的 audio_session 没有该能力：调用
+  /// `getDevices()` 抛 `Requires API level 23`，订阅 `devicesChangedEventStream`
+  /// 也会触发 `audio_session` 内部同类调用（无法从应用层捕获），变成未处理
+  /// 异常反复刷屏。
+  ///
+  /// 为 null 时不做版本拦截（保持原有行为）。返回 false 时 [start] 直接放弃，
+  /// 不查询也不订阅任何设备相关 stream。
+  final Future<bool> Function()? supportsDeviceEnumeration;
 
   final _changesController = StreamController<AudioRouteChange>.broadcast();
 
@@ -173,10 +185,35 @@ class AudioRouteMonitor {
   Future<void> start() async {
     if (_disposed || !_isSupportedPlatform) return;
     try {
+      // 低版本系统（Android 5.x / API 22 及以下）没有设备枚举能力：直接放弃，
+      // 不查询也不订阅 —— 订阅会触发 audio_session 内部无法捕获的同类调用。
+      if (supportsDeviceEnumeration != null &&
+          !await supportsDeviceEnumeration!()) {
+        debugPrint(
+          '[KA Music][route] device enumeration unsupported, monitor disabled',
+        );
+        return;
+      }
+      if (_disposed) return;
+
       final session = await _sessionProvider();
       if (_disposed) return;
       _session = session;
-      _current = AudioRouteSnapshot.fromDevices(await session.getDevices());
+
+      // 首次枚举失败时**不订阅**任何 stream：devicesChangedEventStream 的
+      // onListen 会再次调用 getDevices()，在 API 22 上会变成未处理异常。
+      final AudioRouteSnapshot initial;
+      try {
+        initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
+      } catch (error) {
+        debugPrint(
+          '[KA Music][route] initial getDevices failed, monitor disabled: '
+          '$error',
+        );
+        return;
+      }
+      if (_disposed) return;
+      _current = initial;
       _changesController.add(AudioRouteChange(
         snapshot: _current,
         reason: AudioRouteChangeReason.snapshot,

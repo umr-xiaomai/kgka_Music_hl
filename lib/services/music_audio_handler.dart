@@ -8,11 +8,24 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../models/music_models.dart';
+import 'local_playback_path.dart';
 import 'playback_guard.dart';
+
+/// 音源切换超时：底层播放器卡在加载状态，没有在限定时间内返回。
+///
+/// 这类失败与「没有播放地址」「解码错误」等业务失败不同，它的特征是原生
+/// 播放器状态机已经卡死，必须重建播放器才能继续播放。上层据此决定是否
+/// 触发 [MusicAudioHandler.resetAudioPlatform]。
+class SourceSwapTimeoutException implements Exception {
+  const SourceSwapTimeoutException();
+
+  @override
+  String toString() => '音源加载超时，播放器状态已重置';
+}
 
 class MusicAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
-  MusicAudioHandler({AudioPlayer? player})
+  MusicAudioHandler({AudioPlayer? player, this.sourceLoadTimeout = defaultSourceLoadTimeout})
     : audioPlayer = player ?? AudioPlayer(handleInterruptions: false) {
     // 注意：不能使用 .map(...).pipe(playbackState)。pipe 内部是常驻
     // addStream，期间任何外部 playbackState.add()（如 refreshMediaControls）
@@ -177,6 +190,25 @@ class MusicAudioHandler extends BaseAudioHandler
     return null;
   }
 
+  /// 单次音源切换的兜底超时。
+  ///
+  /// Windows 上 just_audio_windows 把 WinRT `MediaPlayer` 直接暴露成
+  /// `setUrl`/`setAudioSource`：原生 `loadSource()` 只是 `items.Clear()` 后
+  /// 立刻 `mediaPlayer.Source(...)`，既不先暂停也不等上一音源释放。上一首
+  /// 仍在流式解码时快速连点切歌，`MediaPlayer` 可能停在 `Opening` 且再也不
+  /// 派发状态变化。此时 just_audio 的 `load()` 会永久阻塞在
+  /// `processingStateStream.firstWhere((s) => s != ProcessingState.loading)`。
+  ///
+  /// 正常切换的实测耗时是 200ms 量级，这里留足余量：只要还在正常打开音源
+  /// （哪怕网络较慢）都不该触发。
+  static const Duration defaultSourceLoadTimeout = Duration(seconds: 10);
+
+  /// 单次音源切换实际使用的超时，测试可注入更短的值。
+  final Duration sourceLoadTimeout;
+
+  /// 超时后重建原生播放器自身的兜底超时，避免「恢复动作也卡住」。
+  static const Duration _platformResetTimeout = Duration(seconds: 5);
+
   Future<void> loadSong({
     required Song song,
     required String url,
@@ -192,14 +224,117 @@ class MusicAudioHandler extends BaseAudioHandler
       queue.add(items);
     }
     mediaItem.add(currentItem);
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      await audioPlayer.setUrl(url);
-    } else {
-      await audioPlayer.setAudioSource(AudioSource.file(url));
-    }
+    await _swapAudioSource(url);
     // 音源真正切换成功后才更新「已加载歌曲」：在此之前 audioPlayer.position
     // 仍属于上一首，用它写进度会把旧位置错配到新歌上。
     _sourceSong = song;
+  }
+
+  /// 切换音源，并且保证不会无限期挂起。
+  ///
+  /// 三层保护：
+  /// 1. 非 ASCII 本地路径先映射成 ASCII 别名 —— `just_audio_windows` 打不开
+  ///    这类路径，见 [LocalPlaybackPath]；
+  /// 2. 在 Windows 上先暂停，缩小「播放中替换 MediaPlayer.Source」的竞态窗口；
+  /// 3. 整次切换加超时，超时后丢弃卡死的原生播放器，让下一次请求从干净的
+  ///    `MediaPlayer` 重建。
+  ///
+  /// 第 3 点必须存在：上层 `_serializeSourceChange` 是一条串行链，只要有一轮
+  /// 音源切换永不返回，之后所有切歌都只会排队，表现为「一直加载、重启才好」。
+  Future<void> _swapAudioSource(String url) async {
+    await _pauseBeforeSourceSwap();
+    final playableUrl = await LocalPlaybackPath.resolve(url);
+    if (playableUrl != url) {
+      debugPrint(
+        '[KA Music][playback] ascii alias for local file: $playableUrl',
+      );
+    }
+    // 本次切换的代数。`Future.timeout` 不会取消底层的 setUrl()：超时后旧
+    // load 仍可能继续操作原生 MediaPlayer，与随后的 stop()/retry 交错。
+    // 这里给每次切换编号，loadSong 只接受「代数仍最新」的那次结果，
+    // 迟到的旧请求即使返回也不再生效。
+    final generation = ++_swapGeneration;
+    try {
+      await _setSource(playableUrl).timeout(sourceLoadTimeout);
+    } on TimeoutException {
+      debugPrint(
+        '[KA Music][playback] source swap timed out after '
+        '${sourceLoadTimeout.inSeconds}s, resetting native player',
+      );
+      throw SourceSwapTimeoutException();
+    }
+    if (generation != _swapGeneration) {
+      // 期间已有更新的切换开始（或已超时重置）：本次结果作废，不更新
+      // 「已加载歌曲」，否则会把旧音源的进度错配到新歌上。
+      debugPrint(
+        '[KA Music][playback] source swap #$generation superseded by '
+        '$_swapGeneration, discarding result',
+      );
+      throw SourceSwapTimeoutException();
+    }
+  }
+
+  /// 音源切换代数：每次 [_swapAudioSource] 自增。
+  int _swapGeneration = 0;
+
+  /// 标记当前音源切换已作废（超时后调用），让迟到的旧 load 结果失效。
+  void _invalidatePendingSwap() {
+    _swapGeneration++;
+  }
+
+  Future<void> _setSource(String url) {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return audioPlayer.setUrl(url);
+    }
+    return audioPlayer.setAudioSource(AudioSource.file(url));
+  }
+
+  /// 替换音源前先收住上一首的播放。
+  ///
+  /// 仅 Windows 需要：其它平台的播放器实现自己会处理音源替换，额外暂停反而
+  /// 会让移动端出现音频焦点抖动。
+  Future<void> _pauseBeforeSourceSwap() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+    if (!audioPlayer.playing) return;
+    try {
+      await audioPlayer.pause().timeout(_platformResetTimeout);
+    } catch (error) {
+      // 收不住也继续：真正的保障是 [_swapAudioSource] 的超时。
+      debugPrint('[KA Music][playback] pre-swap pause failed: $error');
+    }
+  }
+
+  /// 丢弃卡死的原生播放器。
+  ///
+  /// `stop()` 会让 just_audio 停用原生平台（释放 `MediaPlayer`），下一次加载
+  /// 音源时重新创建，从而跳出 `Opening` 卡死状态。失败时保留
+  /// [loadedSong]，不谎报状态。
+  ///
+  /// 调用前先作废在途的切换：超时后旧 `setUrl()` 仍在跑，它随后完成时
+  /// 不应再被当作有效结果。
+  ///
+  /// [isStale] 由调用方提供：重置动作本身有超时上限，期间若已有新一轮切歌
+  /// 开始并成功，本次重置必须**放弃清空 `_sourceSong`** —— 否则会把新一轮
+  /// 的成功状态覆盖掉。重置开始前与完成后各判定一次。
+  ///
+  /// 返回是否成功重置。
+  Future<bool> resetAudioPlatform({bool Function()? isStale}) async {
+    _invalidatePendingSwap();
+    try {
+      await audioPlayer.stop().timeout(_platformResetTimeout);
+      if (isStale != null && isStale()) {
+        debugPrint(
+          '[KA Music][playback] reset superseded by a newer request; '
+          'keeping loaded song',
+        );
+        return false;
+      }
+      _sourceSong = null;
+      return true;
+    } catch (error) {
+      debugPrint('[KA Music][playback] reset native player failed: $error');
+      return false;
+    }
   }
 
   @override

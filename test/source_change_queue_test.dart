@@ -1,0 +1,364 @@
+import 'dart:async';
+
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:kgka_music_hl/controllers/player_controller.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/music_audio_handler.dart';
+import 'package:kgka_music_hl/services/playback_guard.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Session extends Fake implements AudioSession {
+  @override
+  Stream<AudioInterruptionEvent> get interruptionEventStream =>
+      const Stream.empty();
+  @override
+  Stream<void> get becomingNoisyEventStream => const Stream.empty();
+  @override
+  Stream<Set<AudioDevice>> get devicesStream => const Stream.empty();
+  @override
+  Stream<AudioDevicesChangedEvent> get devicesChangedEventStream =>
+      const Stream.empty();
+  @override
+  Future<void> configure(AudioSessionConfiguration configuration) async {}
+  @override
+  Future<Set<AudioDevice>> getDevices({
+    bool includeInputs = true,
+    bool includeOutputs = true,
+  }) async => {};
+}
+
+class _Player extends Fake implements AudioPlayer {
+  final states = StreamController<PlayerState>.broadcast(sync: true);
+  final processing = StreamController<ProcessingState>.broadcast(sync: true);
+  bool _playing = false;
+  ProcessingState _state = ProcessingState.ready;
+
+  void setPlaying(bool value) {
+    _playing = value;
+    states.add(PlayerState(value, _state));
+  }
+
+  void setProcessingState(ProcessingState value) {
+    _state = value;
+    processing.add(value);
+  }
+
+  @override
+  bool get playing => _playing;
+  @override
+  ProcessingState get processingState => _state;
+  @override
+  Stream<PlayerState> get playerStateStream => states.stream;
+  @override
+  Stream<ProcessingState> get processingStateStream => processing.stream;
+  @override
+  Stream<Duration> get positionStream => const Stream.empty();
+  @override
+  Stream<Duration?> get durationStream => const Stream.empty();
+  @override
+  Stream<int?> get androidAudioSessionIdStream => const Stream.empty();
+  @override
+  Duration get position => Duration.zero;
+  @override
+  int? get androidAudioSessionId => null;
+  @override
+  double get volume => 1.0;
+  @override
+  Future<void> setVolume(double value) async {}
+  @override
+  Future<void> setSpeed(double speed) async {}
+}
+
+/// 可精确控制「第几次切歌会卡死」的 handler。
+class _Handler extends Fake implements MusicAudioHandler {
+  @override
+  final _Player audioPlayer = _Player();
+  @override
+  Song? loadedSong;
+
+  /// 非 null 时，loadSong 会等待它。
+  Completer<void>? sourceLoad;
+
+  /// 每次调用 loadSong 时抛出（用于模拟超时）。
+  Object? throwOnLoad;
+
+  int loadCalls = 0;
+  int resetCalls = 0;
+
+  /// 重建原生播放器是否成功。
+  bool resetSucceeds = true;
+
+  /// 重置动作自身的耗时（模拟 stop() 也需要时间）。
+  Duration? resetDelay;
+
+  /// 记录「重置完成」是否早于「下一次 loadSong 开始」。
+  bool resetCompletedBeforeNextLoad = true;
+  bool _resetInFlight = false;
+
+  @override
+  Future<void> loadSong({
+    required Song song,
+    required String url,
+    required List<Song> queueSongs,
+    required int queueIndex,
+  }) async {
+    loadCalls++;
+    // 下一轮开始时若旧重置仍在跑，说明队列被提前放行了（缺陷）。
+    if (_resetInFlight) resetCompletedBeforeNextLoad = false;
+    final shouldThrow = throwOnLoad;
+    if (shouldThrow != null) {
+      throwOnLoad = null;
+      throw shouldThrow;
+    }
+    await sourceLoad?.future;
+    loadedSong = song;
+    audioPlayer.setProcessingState(ProcessingState.ready);
+  }
+
+  @override
+  Future<bool> resetAudioPlatform() async {
+    resetCalls++;
+    _resetInFlight = true;
+    try {
+      if (resetDelay != null) {
+        await Future<void>.delayed(resetDelay!);
+      }
+      if (!resetSucceeds) return false;
+      sourceLoad = null;
+      loadedSong = null;
+      return true;
+    } finally {
+      _resetInFlight = false;
+    }
+  }
+
+  @override
+  Future<void> seek(Duration position) async {}
+  @override
+  void attachTransportControls({
+    required Future<void> Function() onNext,
+    required Future<void> Function() onPrevious,
+    void Function()? onPause,
+    void Function()? onPlay,
+  }) {}
+  @override
+  void detachTransportControls() {}
+  @override
+  void attachPlaybackGate(PlayDecision Function(PlayOrigin origin) decide) {}
+  @override
+  void attachGateReady(Future<void> Function() ready) {}
+  @override
+  void setBluetoothLyricsTitleSync(bool enabled) {}
+  @override
+  Future<void> setSongQueue({
+    required List<Song> queueSongs,
+    required int queueIndex,
+    Song? currentSong,
+  }) async {}
+  @override
+  void updateLyricMetadata({
+    String? lyricText,
+    String? translationText,
+    String? romanizationText,
+    String? fullLyricLrc,
+  }) {}
+  @override
+  Future<void> pause({bool userInitiated = true}) async {
+    audioPlayer.setPlaying(false);
+  }
+
+  @override
+  Future<void> play({PlayOrigin origin = PlayOrigin.systemMedia}) async {
+    audioPlayer.setPlaying(true);
+  }
+
+  @override
+  Future<void> playInternal(PlayOrigin origin) async {
+    audioPlayer.setPlaying(true);
+  }
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> close() async {}
+}
+
+class _Api extends Fake implements MusicApi {
+  @override
+  Future<PlayUrl> songUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+    bool hashOnly = false,
+  }) async => PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
+  @override
+  Future<SongClimax?> songClimax(String hash) async => null;
+  @override
+  Future<List<LyricLine>> lyrics(Song song) async => [];
+}
+
+Song _song(String hash) => Song(
+  id: hash,
+  title: hash,
+  artist: 'Artist',
+  hash: hash,
+  source: SongSource.kugou,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late _Session session;
+  late _Handler handler;
+  late PlayerController player;
+
+  setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    SharedPreferences.setMockInitialValues({});
+    session = _Session();
+    handler = _Handler();
+    player = PlayerController(
+      _Api(),
+      handler,
+      audioSessionProvider: () async => session,
+      sourceChangeCeilingOverride: const Duration(milliseconds: 120),
+    );
+  });
+
+  tearDown(() async {
+    await Future<void>.delayed(Duration.zero);
+    player.dispose();
+    await handler.audioPlayer.states.close();
+    await handler.audioPlayer.processing.close();
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('一次音源切换卡死后，后续切歌不会被永久挡住', () async {
+    final a = _song('A');
+    final b = _song('B');
+    final c = _song('C');
+    await player.playSong(a, queue: [a, b, c]);
+    expect(player.currentSong, same(a));
+
+    // 第一次切歌：模拟原生播放器卡死（loadSong 永不返回）。
+    final stalled = Completer<void>();
+    handler.sourceLoad = stalled;
+    final wedged = player.playSong(b, queue: [a, b, c]);
+    await Future<void>.delayed(Duration.zero);
+    expect(player.isPreparing, isTrue);
+
+    // 第二次切歌：必须排队但最终能拿到执行权，而不是永远等待。
+    final next = player.playSong(c, queue: [a, b, c]);
+
+    await wedged.catchError((_) {});
+    await next;
+
+    // 关键断言：链条已放行，后续切歌真正生效。
+    expect(player.currentSong, same(c));
+    expect(handler.loadedSong, same(c));
+    expect(player.isPreparing, isFalse);
+    // 卡死那一轮触发了原生播放器重建
+    expect(handler.resetCalls, greaterThanOrEqualTo(1));
+    if (!stalled.isCompleted) stalled.complete();
+  });
+
+  test('loadSong 超时会触发原生播放器重建，并且本轮请求自行恢复', () async {
+    final a = _song('A');
+    final b = _song('B');
+    await player.playSong(a, queue: [a, b]);
+    expect(handler.resetCalls, 0);
+
+    // 第一次 load 抛超时异常，之后（重建后）正常。
+    handler.throwOnLoad = const SourceSwapTimeoutException();
+    await player.playSong(b, queue: [a, b]);
+
+    expect(handler.resetCalls, 1);
+    expect(player.currentSong, same(b));
+    expect(handler.loadedSong, same(b));
+    // 重试成功后不应留下加载中状态
+    expect(player.isPreparing, isFalse);
+    expect(player.errorMessage, isNull);
+  });
+
+  test('重建也失败时上报错误，但不会让播放链卡死', () async {
+    final a = _song('A');
+    final b = _song('B');
+    final c = _song('C');
+    await player.playSong(a, queue: [a, b, c]);
+
+    handler.throwOnLoad = const SourceSwapTimeoutException();
+    handler.resetSucceeds = false;
+    await player.playSong(b, queue: [a, b, c]);
+
+    // 重建失败：本次切歌必须报错收场，不能假装成功。
+    expect(handler.resetCalls, 1);
+    expect(player.errorMessage, isNotNull);
+    expect(player.isPreparing, isFalse);
+
+    // 关键：播放链已释放，下一次切歌仍能正常进行。
+    await player.playSong(c, queue: [a, b, c]);
+    expect(player.currentSong, same(c));
+    expect(handler.loadedSong, same(c));
+    expect(player.errorMessage, isNull);
+  });
+
+  test('超时后的重置必须等完成才放行队列', () async {
+    final a = _song('A');
+    final b = _song('B');
+    final c = _song('C');
+    await player.playSong(a, queue: [a, b, c]);
+
+    // 第一次切歌卡死；重置本身也要等一会儿才完成。
+    final stalled = Completer<void>();
+    handler.sourceLoad = stalled;
+    handler.resetDelay = const Duration(milliseconds: 60);
+
+    final wedged = player.playSong(b, queue: [a, b, c]);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final next = player.playSong(c, queue: [a, b, c]);
+
+    await wedged.catchError((_) {});
+    await next;
+
+    // 重置在放行之前完成：下一轮不会与它交错。
+    expect(handler.resetCalls, greaterThanOrEqualTo(1));
+    expect(handler.resetCompletedBeforeNextLoad, isTrue);
+    // 最终状态属于最后一轮，而不是被旧重置清掉。
+    expect(player.currentSong, same(c));
+    expect(handler.loadedSong, same(c));
+    if (!stalled.isCompleted) stalled.complete();
+  });
+
+  test('旧重置不得覆盖新一轮已成功的状态', () async {
+    final a = _song('A');
+    final b = _song('B');
+    final c = _song('C');
+    await player.playSong(a, queue: [a, b, c]);
+
+    // 第一轮卡死并触发重置；第二轮紧接着开始并成功。
+    final stalled = Completer<void>();
+    handler.sourceLoad = stalled;
+    handler.resetDelay = const Duration(milliseconds: 80);
+
+    final wedged = player.playSong(b, queue: [a, b, c]);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final next = player.playSong(c, queue: [a, b, c]);
+
+    await wedged.catchError((_) {});
+    await next;
+    // 给旧重置留出完成时间，确认它不会再清掉新一轮的 loadedSong。
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    expect(player.currentSong, same(c));
+    expect(
+      handler.loadedSong,
+      same(c),
+      reason: '迟到的旧重置不得覆盖新一轮的成功状态',
+    );
+    if (!stalled.isCompleted) stalled.complete();
+  });
+}
