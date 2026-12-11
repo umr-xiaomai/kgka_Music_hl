@@ -23,22 +23,57 @@ import 'package:path_provider/path_provider.dart';
 /// ## 设计
 ///
 /// - 一个缓存条目一个文件，互不影响：写 40 KB 的歌词不会碰 800 KB 的歌单缓存。
-/// - 先写 `.tmp` 再 `rename`，保证单条写入原子，进程被杀不会留下半个文件。
-/// - 文件名用 key 的哈希，避免中文/特殊字符与路径长度问题。
+/// - 先写临时文件再 `rename`，保证单条写入原子，进程被杀不会留下半个文件。
+/// - **命名空间隔离**：不同用途的数据落在不同子目录，`clear()` 只清自己那一份。
+///   播放状态（队列快照、进度）必须与数据缓存分开存放，否则用户在设置页
+///   点「清除缓存」会把播放队列一起删掉。
+/// - **文件名保留可还原的 key**：文件名里除了哈希还带一份百分号编码的 key，
+///   因此可以按前缀枚举并删除（登出清理需要），不需要额外的索引文件。
+/// - **同一 key 的写入与删除串行化**：进度每 5 秒写一次，可能与队列快照写入
+///   重叠；并发时两个 writer 会互相截断对方的临时文件。
 class FileCacheStore {
-  FileCacheStore({Directory? directory}) : _overrideDirectory = directory;
+  FileCacheStore({Directory? directory, this.namespace = defaultNamespace})
+    : _overrideDirectory = directory;
+
+  /// 数据缓存的默认命名空间。
+  static const String defaultNamespace = 'cache';
+
+  /// 命名空间必须是单个安全目录名：它会直接拼进路径。
+  final String namespace;
 
   final Directory? _overrideDirectory;
   Directory? _directory;
 
+  /// 同一 key 上排队中的操作链（写入与删除共用，保证顺序）。
+  final Map<String, Future<void>> _chains = <String, Future<void>>{};
+
+  /// 临时文件名去重，避免并发写同一个 `.tmp`。
+  int _tmpCounter = 0;
+
   /// 缓存根目录名，放在应用支持目录下（不是临时目录：缓存要跨重启保留）。
   static const String _dirName = 'kv_cache';
 
-  /// 文件存储是否可用。
+  /// 文件名里编码后的 key 最多保留多少字符。
   ///
-  /// 拿不到目录时（例如纯 Dart 测试环境没有 path_provider 插件实现），
-  /// 调用方应退回 SharedPreferences，而不是让缓存整体失效。
-  bool get isUsable => _directory != null || _overrideDirectory != null;
+  /// 超长 key 会被截断（哈希前缀保证唯一性不受影响）。前缀匹配只需要开头
+  /// 部分，所以截断不影响按前缀枚举。
+  static const int _maxEncodedKeyLength = 96;
+
+  /// 目录是否已确认可用。
+  ///
+  /// 注意：这只反映**已经探测过**的结果。首次使用前请调用 [ensureReady]，
+  /// 不要用它代替探测。
+  bool get isUsable => _directory != null;
+
+  /// 显式探测存储是否可用，并返回是否真实拿到了目录。
+  ///
+  /// 必须由它来判定可用性：[readString] 等读写方法会把「目录不可用」与
+  /// 「条目不存在」一起吞掉并返回 null，无法区分两者 —— 用它们探测会
+  /// 永远得到「可用」。
+  Future<bool> ensureReady() async {
+    final dir = await _tryDirectory();
+    return dir != null;
+  }
 
   Future<Directory?> _tryDirectory() async {
     try {
@@ -53,7 +88,11 @@ class FileCacheStore {
     final cached = _directory;
     if (cached != null && cached.existsSync()) return cached;
     final base = _overrideDirectory ?? await getApplicationSupportDirectory();
-    final dir = Directory('${base.path}${Platform.pathSeparator}$_dirName');
+    // 命名空间作为子目录：不同命名空间互不可见，clear() 不会波及其它。
+    final dir = Directory(
+      '${base.path}${Platform.pathSeparator}$_dirName'
+      '${Platform.pathSeparator}$namespace',
+    );
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
@@ -61,22 +100,105 @@ class FileCacheStore {
     return dir;
   }
 
-  /// key → 文件名。用稳定的哈希，避免非法字符与超长路径。
-  String _fileNameFor(String key) {
-    // 简单稳定哈希（FNV-1a 变体），不引入额外依赖；冲突概率对本场景足够低。
+  /// key 的稳定哈希（FNV-1a 变体），不引入额外依赖。
+  String _hashFor(String key) {
     var hash = 0x811c9dc5;
     for (final unit in key.codeUnits) {
       hash ^= unit;
       hash = (hash * 0x01000193) & 0xFFFFFFFF;
     }
-    final hex = hash.toRadixString(16).padLeft(8, '0');
-    return 'c_$hex.cache';
+    return hash.toRadixString(16).padLeft(8, '0');
   }
+
+  /// 把 key 百分号编码成文件名安全的形式。
+  ///
+  /// 只保留 `[0-9A-Za-z_.-]`；其余（含 `%` 自身与非 ASCII）编码为 `%XXXX`，
+  /// 因此解码无歧义。
+  static String _encodeKey(String key) {
+    final buffer = StringBuffer();
+    for (final unit in key.codeUnits) {
+      final isSafe =
+          (unit >= 0x30 && unit <= 0x39) || // 0-9
+          (unit >= 0x41 && unit <= 0x5a) || // A-Z
+          (unit >= 0x61 && unit <= 0x7a) || // a-z
+          unit == 0x5f || // _
+          unit == 0x2d || // -
+          unit == 0x2e; // .
+      if (isSafe) {
+        buffer.writeCharCode(unit);
+      } else {
+        buffer.write('%${unit.toRadixString(16).padLeft(4, '0')}');
+      }
+    }
+    final encoded = buffer.toString();
+    return encoded.length > _maxEncodedKeyLength
+        ? encoded.substring(0, _maxEncodedKeyLength)
+        : encoded;
+  }
+
+  /// 从文件名还原 key；无法识别时返回 null。
+  static String? _decodeKey(String fileName) {
+    final match = _fileNamePattern.firstMatch(fileName);
+    if (match == null) return null;
+    final encoded = match.group(2)!;
+    final buffer = StringBuffer();
+    for (var i = 0; i < encoded.length; i++) {
+      if (encoded[i] == '%' && i + 4 < encoded.length) {
+        final hex = encoded.substring(i + 1, i + 5);
+        final unit = int.tryParse(hex, radix: 16);
+        if (unit != null) {
+          buffer.writeCharCode(unit);
+          i += 4;
+          continue;
+        }
+      }
+      buffer.write(encoded[i]);
+    }
+    return buffer.toString();
+  }
+
+  static final RegExp _fileNamePattern = RegExp(
+    r'^c_([0-9a-f]{8})_(.*)\.cache$',
+  );
+
+  /// key → 文件名：`c_<hash>_<编码后的 key>.cache`。
+  ///
+  /// 哈希保证唯一性，编码后的 key 让文件名可以反查（按前缀枚举）。
+  String _fileNameFor(String key) =>
+      'c_${_hashFor(key)}_${_encodeKey(key)}.cache';
 
   File _fileFor(Directory dir, String key) =>
       File('${dir.path}${Platform.pathSeparator}${_fileNameFor(key)}');
 
+  /// 把操作挂到该 key 的串行链尾部，保证同一 key 上的写入/删除按调用顺序生效。
+  ///
+  /// 返回的 Future 在本操作完成后结束；链上的前序操作不会阻塞调用方太久
+  /// （只有同一 key 的操作才串行）。
+  Future<T> _serialize<T>(String key, Future<T> Function() action) {
+    final previous = _chains[key] ?? Future<void>.value();
+    final completer = Completer<T>();
+    // 前序失败不应阻断后序：each 操作自己负责返回失败结果。
+    final next = previous
+        .catchError((Object _) {})
+        .then((_) async {
+          try {
+            completer.complete(await action());
+          } catch (error, stackTrace) {
+            completer.completeError(error, stackTrace);
+          }
+        });
+    _chains[key] = next;
+    // 链尾完成后清理，避免 map 无限增长。
+    next.whenComplete(() {
+      if (identical(_chains[key], next)) _chains.remove(key);
+    });
+    return completer.future;
+  }
+
   /// 读取原始 JSON 字符串；不存在或损坏返回 null。
+  ///
+  /// 注意：目录不可用时也返回 null（与「条目不存在」不可区分）。需要区分
+  /// 时请先用 [ensureReady]。
   Future<String?> readString(String key) async {
     try {
       final dir = await _tryDirectory();
@@ -97,12 +219,19 @@ class FileCacheStore {
   /// （备份工具、杀毒扫描、或者我们自己另一个读取），会得到
   /// `PathAccessException: OS Error 32 另一个程序正在使用此文件`。
   /// 这类占用是瞬时的，所以先重试几次；仍失败才降级为直接覆盖写。
-  Future<bool> writeString(String key, String value) async {
+  ///
+  /// 同一 key 的并发调用会串行执行，互不破坏对方的临时文件。
+  Future<bool> writeString(String key, String value) {
+    return _serialize(key, () => _writeUnlocked(key, value));
+  }
+
+  Future<bool> _writeUnlocked(String key, String value) async {
+    final dir = await _tryDirectory();
+    if (dir == null) return false;
+    final file = _fileFor(dir, key);
+    // 每次写入用独立的临时文件名：即使串行化被绕过，也不会互相截断。
+    final tmp = File('${file.path}.${_tmpCounter++}.tmp');
     try {
-      final dir = await _tryDirectory();
-      if (dir == null) return false;
-      final file = _fileFor(dir, key);
-      final tmp = File('${file.path}.tmp');
       await tmp.writeAsString(value, flush: true);
 
       const maxAttempts = 5;
@@ -113,7 +242,8 @@ class FileCacheStore {
         } on FileSystemException catch (error) {
           // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
           // 重试处理；其它错误（磁盘满、路径非法）重试也没意义。
-          final transient = error.osError?.errorCode == 32 ||
+          final transient =
+              error.osError?.errorCode == 32 ||
               error.osError?.errorCode == 5;
           if (!transient || attempt == maxAttempts - 1) {
             rethrow;
@@ -131,34 +261,39 @@ class FileCacheStore {
       // 失去「原子」这一层保护，但比整次写入彻底失败要好——
       // 这些键（队列快照、播放进度）宁可短暂不原子，也不能不更新。
       try {
-        final dir = await _tryDirectory();
-        if (dir == null) return false;
-        final file = _fileFor(dir, key);
         await file.writeAsString(value, flush: true);
-        // 顺手清掉残留的临时文件，避免缓存目录里堆积。
-        final tmp = File('${file.path}.tmp');
-        if (tmp.existsSync()) {
-          try {
-            await tmp.delete();
-          } catch (_) {}
-        }
         return true;
       } catch (fallbackError) {
-        debugPrint('[KA Music][cache] write failed for $key: $fallbackError');
+        debugPrint(
+          '[KA Music][cache] write failed for $key: $fallbackError',
+        );
         return false;
+      }
+    } finally {
+      // 无论成功与否都清掉临时文件，避免缓存目录里堆积。
+      if (tmp.existsSync()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
       }
     }
   }
 
-  Future<void> remove(String key) async {
-    try {
-      final dir = await _tryDirectory();
-      if (dir == null) return;
-      final file = _fileFor(dir, key);
-      if (file.existsSync()) await file.delete();
-    } catch (error) {
-      debugPrint('[KA Music][cache] remove failed for $key: $error');
-    }
+  /// 删除单条缓存。
+  ///
+  /// 与写入共用串行链：返回时删除**已经生效**，调用方可以立刻重新读取而
+  /// 不会命中旧文件。
+  Future<void> remove(String key) {
+    return _serialize(key, () async {
+      try {
+        final dir = await _tryDirectory();
+        if (dir == null) return;
+        final file = _fileFor(dir, key);
+        if (file.existsSync()) await file.delete();
+      } catch (error) {
+        debugPrint('[KA Music][cache] remove failed for $key: $error');
+      }
+    });
   }
 
   Future<bool> containsKey(String key) async {
@@ -171,11 +306,51 @@ class FileCacheStore {
     }
   }
 
-  /// 删除全部缓存文件。
+  /// 当前命名空间下所有可还原的 key。
+  ///
+  /// 文件名里带编码后的 key，因此不需要额外的索引文件。历史遗留的、无法
+  /// 识别出 key 的文件会被忽略。
+  Future<List<String>> keys() async {
+    try {
+      final dir = await _tryDirectory();
+      if (dir == null || !dir.existsSync()) return const <String>[];
+      final result = <String>[];
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isEmpty
+            ? entity.path
+            : entity.uri.pathSegments.last;
+        final key = _decodeKey(name);
+        if (key != null) result.add(key);
+      }
+      return result;
+    } catch (error) {
+      debugPrint('[KA Music][cache] keys failed: $error');
+      return const <String>[];
+    }
+  }
+
+  /// 删除 key 满足 [test] 的条目，返回删除数量。
+  Future<int> removeWhere(bool Function(String key) test) async {
+    final keys = await this.keys();
+    var removed = 0;
+    for (final key in keys) {
+      if (!test(key)) continue;
+      await remove(key);
+      removed++;
+    }
+    return removed;
+  }
+
+  /// 删除**当前命名空间**下的全部缓存文件。
+  ///
+  /// 其它命名空间（例如播放状态）不受影响。
   Future<void> clear() async {
     try {
       final dir = await _tryDirectory();
       if (dir == null || !dir.existsSync()) return;
+      // 先等排队的写入结束，避免删完之后又被补写回来。
+      await Future.wait(_chains.values.map((f) => f.catchError((Object _) {})));
       await for (final entity in dir.list()) {
         if (entity is File) {
           try {
@@ -188,7 +363,7 @@ class FileCacheStore {
     }
   }
 
-  /// 缓存总字节数（按磁盘实际大小统计）。
+  /// 缓存总字节数（按磁盘实际大小统计，仅当前命名空间）。
   Future<int> totalBytes() async {
     try {
       final dir = await _tryDirectory();
@@ -207,7 +382,7 @@ class FileCacheStore {
     }
   }
 
-  /// 缓存条目数量。
+  /// 缓存条目数量（仅当前命名空间，不含临时文件）。
   Future<int> count() async {
     try {
       final dir = await _tryDirectory();

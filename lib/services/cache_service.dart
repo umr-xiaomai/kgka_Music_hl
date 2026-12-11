@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -38,20 +37,14 @@ class CacheService {
 
   /// 文件存储是否可用（共享同一个探测 Future，只执行一次）。
   ///
-  /// 在缺少 path_provider 实现的环境（纯 Dart 测试）里，目录不可用，
-  /// 此时全程走 SharedPreferences，避免每次读写都抛
+  /// 必须走 [FileCacheStore.ensureReady]：读写方法会把「目录不可用」与
+  /// 「条目不存在」一起吞掉并返回 null，用它们探测会永远得到「可用」，
+  /// 那样在缺少 path_provider 实现的环境里就会每次都抛
   /// MissingPluginException 并刷日志。
   Future<bool>? _fileStoreProbe;
 
   Future<bool> _canUseFileStore() {
-    return _fileStoreProbe ??= () async {
-      try {
-        await _store.readString('__probe__');
-        return true;
-      } catch (_) {
-        return false;
-      }
-    }();
+    return _fileStoreProbe ??= _store.ensureReady();
   }
 
   static const _savedAtKey = 'savedAt';
@@ -64,10 +57,12 @@ class CacheService {
   // 歌手详情：cache_artist_{artistId}
   // 用户信息：cache_user_{userId}
   // 用户歌单列表：cache_user_playlists_{userId}
+  // VIP 信息：cache_vip_{userId}
 
   /// 用户相关缓存 key 前缀，登出时按前缀清理。
   static const _userCachePrefixes = <String>[
     'cache_user_',
+    'cache_vip_',
     'cache_playlist_',
     'cache_album_',
     'cache_artist_',
@@ -149,38 +144,31 @@ class CacheService {
 
   /// 移除单条缓存。
   ///
-  /// 文件侧的删除不阻塞调用方：缓存清理是尽力而为，收藏等业务流程
-  /// 不应为一次文件删除多付几个 await 的往返。
+  /// 返回时文件侧与首选项侧**都已删除完毕**，调用方可以立刻重新读取而不会
+  /// 命中旧值 —— 收藏、歌单编辑等流程依赖「删后即读」这个顺序保证。
   Future<void> remove(String key) async {
-    unawaited(_removeFileSide(key));
+    if (await _canUseFileStore()) {
+      await _store.remove(key);
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.containsKey(key)) await prefs.remove(key);
     } catch (_) {}
   }
 
-  Future<void> _removeFileSide(String key) async {
-    try {
-      if (!await _canUseFileStore()) return;
-      await _store.remove(key);
-    } catch (_) {}
-  }
-
   /// 登出清理：清除用户相关缓存，保留匿名可访问内容（首页 cache_home）。
+  ///
+  /// [userId] 可能为 null（`AuthController._clearSession()` 就是这么调的），
+  /// 因此不能依赖它构造删除项，必须按前缀枚举。
   Future<void> clearUserCache(String? userId) async {
-    // 文件侧：按已知 key 前缀无法直接列目录（文件名是哈希），
-    // 因此改为「删掉已知的用户 key」，并清理首选项里的历史残留。
-    final suffixes = <String>[
-      if (userId != null && userId.isNotEmpty) ...[
-        'cache_user_$userId',
-        'cache_vip_$userId',
-        'cache_user_playlists_$userId',
-      ],
-    ];
     if (await _canUseFileStore()) {
-      for (final key in suffixes) {
-        await _store.remove(key);
-      }
+      // 文件名里带编码后的 key，可以按前缀删除；userId 为空时也生效。
+      await _store.removeWhere((key) {
+        for (final prefix in _userCachePrefixes) {
+          if (key.startsWith(prefix)) return true;
+        }
+        return false;
+      });
     }
 
     try {
