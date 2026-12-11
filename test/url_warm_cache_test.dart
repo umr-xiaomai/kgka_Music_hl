@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kamusic/models/music_models.dart';
-import 'package:kamusic/services/url_warm_cache.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/url_warm_cache.dart';
 
 /// P2：下一首预取的地址预热缓存。
 void main() {
