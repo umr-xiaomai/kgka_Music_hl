@@ -260,10 +260,14 @@ class PlayerController extends ChangeNotifier {
   /// 本地音乐控制器（由 main.dart 在创建后注入，用于读取内嵌歌词等）。
   LocalMusicController? localMusic;
 
+  /// 覆盖音源切换上限，仅供测试注入短超时；生产环境保持 null。
+  final Duration? sourceChangeCeilingOverride;
+
   PlayerController(
     this._api,
     this._audioHandler, {
     Future<AudioSession> Function()? audioSessionProvider,
+    this.sourceChangeCeilingOverride,
   }) : _audioSessionProvider =
            audioSessionProvider ?? (() => AudioSession.instance) {
     // 设置恢复完成（含跨重启断连标记）前，闸门不做任何裁决：
@@ -848,7 +852,7 @@ class PlayerController extends ChangeNotifier {
         debugPrint(
           '[KA Music][playback] request=$requestSerial source-load begin',
         );
-        await _audioHandler.loadSong(
+        await _loadSongIntoHandler(
           song: song,
           url: url,
           queueSongs: this.queue,
@@ -920,15 +924,115 @@ class PlayerController extends ChangeNotifier {
     _maybeHandleNativeCompletion();
   }
 
+  /// 单轮音源切换的硬上限。
+  ///
+  /// [MusicAudioHandler.loadSong] 自己已有超时，这里是第二道闸：串行链上还有
+  /// 暂停/静音/起播确认等其它 await，任何一处意外挂起都会让整条链停摆。
+  /// 这个 bug 的表现就是「一直加载、重启才好」，因此不能只靠下层自律。
+  static const Duration defaultSourceChangeCeiling = Duration(seconds: 30);
+
+  /// 实际生效的上限，测试可注入更短的值。
+  late final Duration _sourceChangeCeiling =
+      sourceChangeCeilingOverride ?? defaultSourceChangeCeiling;
+
   Future<void> _serializeSourceChange(Future<void> Function() operation) async {
     final previous = _sourceChangeTail;
     final turnCompleted = Completer<void>();
     _sourceChangeTail = turnCompleted.future;
+    // 本轮开始执行时的代数：重置完成后若代数已变，说明已有新一轮切歌开始，
+    // 不得再动播放器状态（否则会把新一轮的成功状态清掉）。
+    //
+    // 必须在 await previous **之后**自增：排在后面的轮次已经创建了 future，
+    // 但还没拿到执行权。若在进入时就自增，排队中的下一轮会让本轮的重置
+    // 永远判定为过期，重置就彻底不会发生了。
+    int? generationAtStart;
     try {
       await previous;
-      await operation();
+      generationAtStart = ++_sourceChangeGeneration;
+      await operation().timeout(_sourceChangeCeiling);
+    } on TimeoutException catch (_) {
+      // 链条必须放行：否则后续每一次切歌都只会排在这一轮后面，永远轮不到。
+      debugPrint(
+        '[KA Music][playback] source change exceeded '
+        '${_sourceChangeCeiling.inSeconds}s ceiling, releasing queue',
+      );
+      // 必须等重置完成再放行队列：unawaited 的话下一轮切歌会与这里的重置
+      // 交错，旧重置随后完成时还会把 _sourceSong 清空，覆盖新一轮的成功状态。
+      await _resetWedgedAudioPlatform(expectedGeneration: generationAtStart);
+      rethrow;
     } finally {
       turnCompleted.complete();
+    }
+  }
+
+  /// 音源切换的代数：每进入一轮串行操作自增。
+  ///
+  /// 用于判断「超时后的重置」是否还应该生效 —— 如果期间已经开始了新一轮
+  /// 切歌，旧重置必须放弃，否则会覆盖新请求的状态。
+  int _sourceChangeGeneration = 0;
+
+  bool _isResettingPlatform = false;
+
+  /// 重建卡死的原生播放器。
+  ///
+  /// 只在音源切换超时后调用：此时原生播放器多半停在 WinRT 的 `Opening` 状态，
+  /// 不重建的话后续请求会继续卡在同一个死状态上。
+  ///
+  /// [expectedGeneration] 是发起重置时的代数。恢复动作本身有超时上限，
+  /// 期间若新一轮切歌已经开始（代数已变），本次重置直接放弃，不触碰播放器。
+  Future<void> _resetWedgedAudioPlatform({int? expectedGeneration}) async {
+    if (_isResettingPlatform) return;
+    _isResettingPlatform = true;
+    try {
+      // 判定「本次重置是否已过期」：代数变了说明期间已开启新一轮切歌。
+      bool isStale() =>
+          expectedGeneration != null &&
+          _sourceChangeGeneration != expectedGeneration;
+
+      if (isStale()) {
+        debugPrint(
+          '[KA Music][playback] skip stale reset '
+          '(generation $expectedGeneration -> $_sourceChangeGeneration)',
+        );
+        return;
+      }
+      // handler 侧在 stop() 完成后还会再判一次：重置期间新一轮可能已经
+      // 加载成功，此时不得清空 _sourceSong。
+      final reset = await _audioHandler.resetAudioPlatform(isStale: isStale);
+      debugPrint('[KA Music][playback] native player reset ok=$reset');
+    } finally {
+      _isResettingPlatform = false;
+    }
+  }
+
+  /// 加载音源；遇到原生播放器卡死时重建播放器并重试一次。
+  ///
+  /// 用户看到的应当是「重新加载了一下就好了」，而不是「必须重启软件」。
+  Future<void> _loadSongIntoHandler({
+    required Song song,
+    required String url,
+    required List<Song> queueSongs,
+    required int queueIndex,
+  }) async {
+    try {
+      await _audioHandler.loadSong(
+        song: song,
+        url: url,
+        queueSongs: queueSongs,
+        queueIndex: queueIndex,
+      );
+    } on SourceSwapTimeoutException {
+      debugPrint(
+        '[KA Music][playback] source swap timed out for ${song.hash.isEmpty ? song.id : song.hash}, '
+        'rebuilding native player and retrying',
+      );
+      if (!await _audioHandler.resetAudioPlatform()) rethrow;
+      await _audioHandler.loadSong(
+        song: song,
+        url: url,
+        queueSongs: queueSongs,
+        queueIndex: queueIndex,
+      );
     }
   }
 
@@ -1910,7 +2014,7 @@ class PlayerController extends ChangeNotifier {
       }
       await _serializeSourceChange(() async {
         if (requestSerial != _playRequestSerial) return;
-        await _audioHandler.loadSong(
+        await _loadSongIntoHandler(
           song: song,
           url: url,
           queueSongs: queue,
@@ -3721,7 +3825,7 @@ class PlayerController extends ChangeNotifier {
       // 不得再覆盖用户新选择的音源或播放状态。
       await _serializeSourceChange(() async {
         if (requestSerial != _playRequestSerial) return;
-        await _audioHandler.loadSong(
+        await _loadSongIntoHandler(
           song: song,
           url: url,
           queueSongs: queue,

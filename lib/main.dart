@@ -17,6 +17,7 @@ import 'services/cache_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
 import 'services/log_service.dart';
+import 'services/local_playback_path.dart';
 import 'services/search_ui_settings.dart';
 import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
@@ -110,6 +111,9 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _downloads.initialize();
     _restorePlaybackState();
     DeepLinkService.initialize(player: _player, api: _api);
+    // 清理上次的播放别名缓存：跨卷复制出来的音频副本会持续留在临时目录，
+    // 不清理会越积越大。别名只是硬链接/副本，删掉不影响源文件。
+    unawaited(LocalPlaybackPath.clearCache());
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
