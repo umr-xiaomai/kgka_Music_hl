@@ -1282,13 +1282,8 @@ class PlayerController extends ChangeNotifier {
         if (retryUrl.url.isNotEmpty) {
           _effectiveQuality[songKey] = fallback;
           debugPrint(
-<<<<<<< HEAD
             '[KA Music][smart-quality] ${audioQuality.badge} 失败，'
-            '已降级为 ${fallback.badge}',
-=======
-            '[KaMusic][smart-quality] ${requestQuality.badge} 失败，'
             '已降级为 ${fallback.badge}（记入本曲有效档位）',
->>>>>>> 4f4a49e (feat(quality): 音质策略 P0——默认 320K、智能降级记忆、实际码率显示、下载解耦（v1.4.0）)
           );
           return retryUrl;
         }

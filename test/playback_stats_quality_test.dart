@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kamusic/services/playback_stats_service.dart';
+import 'package:kgka_music_hl/services/playback_stats_service.dart';
 
 /// P2 埋点：预取命中与自动降档计数的持久化与不丢失。
 void main() {

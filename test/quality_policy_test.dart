@@ -1,8 +1,8 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kamusic/models/music_models.dart';
-import 'package:kamusic/services/network_probe.dart';
-import 'package:kamusic/services/quality_policy.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/network_probe.dart';
+import 'package:kgka_music_hl/services/quality_policy.dart';
 
 /// P1 音质能力：网络/蓝牙感知降档的策略矩阵。
 void main() {

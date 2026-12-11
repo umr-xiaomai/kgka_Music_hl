@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kamusic/models/music_models.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
 
 /// P0 音质策略单元测试：
 /// - PlayUrl 解析服务端实际返回的码率/格式
