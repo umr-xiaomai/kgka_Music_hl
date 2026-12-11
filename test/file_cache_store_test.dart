@@ -307,10 +307,15 @@ void main() {
     });
 
     test('目录无法创建时返回 false 而不是抛异常', () async {
-      // 用一个「文件」冒充父目录：create(recursive) 必然失败。
-      final blocker = File('${tempRoot.path}${Platform.pathSeparator}blocked')
-        ..writeAsStringSync('x');
-      final broken = FileCacheStore(directory: blocker);
+      // 让「kv_cache」这个目录名被一个同名文件占住：
+      // _ensureDirectory 里 dir.create(recursive: true) 必然失败。
+      final base = Directory(
+        '${tempRoot.path}${Platform.pathSeparator}blocked_base',
+      )..createSync(recursive: true);
+      File('${base.path}${Platform.pathSeparator}kv_cache')
+          .writeAsStringSync('x');
+
+      final broken = FileCacheStore(directory: base);
       expect(await broken.ensureReady(), isFalse);
       expect(await broken.readString('k'), isNull);
       expect(await broken.writeString('k', 'v'), isFalse);
