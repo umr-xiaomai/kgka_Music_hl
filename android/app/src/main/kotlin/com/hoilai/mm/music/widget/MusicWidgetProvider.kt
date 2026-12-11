@@ -1,4 +1,4 @@
-package com.kane.kamusic.widget
+package com.hoilai.mm.music.widget
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -12,8 +12,8 @@ import android.net.Uri
 import android.view.KeyEvent
 import android.view.View
 import android.widget.RemoteViews
-import com.kane.kamusic.MainActivity
-import com.kane.kamusic.R
+import com.hoilai.mm.music.MainActivity
+import com.hoilai.mm.music.R
 import com.ryanheise.audioservice.MediaButtonReceiver
 import java.io.File
 import kotlin.math.min

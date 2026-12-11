@@ -1,4 +1,4 @@
-package com.kane.kamusic.widget
+package com.hoilai.mm.music.widget
 
 import android.content.BroadcastReceiver
 import android.content.ComponentName
