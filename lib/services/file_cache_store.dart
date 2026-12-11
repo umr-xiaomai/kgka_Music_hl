@@ -270,10 +270,18 @@ class FileCacheStore {
         return false;
       }
     } finally {
-      // 无论成功与否都清掉临时文件，避免缓存目录里堆积。
+      // 无论成功与否都清掉本次的临时文件，避免缓存目录里堆积。
       if (tmp.existsSync()) {
         try {
           await tmp.delete();
+        } catch (_) {}
+      }
+      // 顺手清掉历史遗留的旧式临时文件（`<file>.tmp`）：早期实现共用固定
+      // 临时名，进程在写入中途被杀会留下它；不清理会一直占着目录。
+      final legacyTmp = File('${file.path}.tmp');
+      if (legacyTmp.existsSync()) {
+        try {
+          await legacyTmp.delete();
         } catch (_) {}
       }
     }
