@@ -941,11 +941,16 @@ class PlayerController extends ChangeNotifier {
     final previous = _sourceChangeTail;
     final turnCompleted = Completer<void>();
     _sourceChangeTail = turnCompleted.future;
-    // 本轮开始时的代数：重置完成后若代数已变，说明已有新一轮切歌开始，
+    // 本轮开始执行时的代数：重置完成后若代数已变，说明已有新一轮切歌开始，
     // 不得再动播放器状态（否则会把新一轮的成功状态清掉）。
-    final generationAtStart = ++_sourceChangeGeneration;
+    //
+    // 必须在 await previous **之后**自增：排在后面的轮次已经创建了 future，
+    // 但还没拿到执行权。若在进入时就自增，排队中的下一轮会让本轮的重置
+    // 永远判定为过期，重置就彻底不会发生了。
+    int? generationAtStart;
     try {
       await previous;
+      generationAtStart = ++_sourceChangeGeneration;
       await operation().timeout(_sourceChangeCeiling);
     } on TimeoutException catch (_) {
       // 链条必须放行：否则后续每一次切歌都只会排在这一轮后面，永远轮不到。

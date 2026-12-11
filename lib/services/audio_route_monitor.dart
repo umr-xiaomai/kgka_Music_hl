@@ -187,14 +187,27 @@ class AudioRouteMonitor {
     try {
       // 低版本系统（Android 5.x / API 22 及以下）没有设备枚举能力：直接放弃，
       // 不查询也不订阅 —— 订阅会触发 audio_session 内部无法捕获的同类调用。
-      if (supportsDeviceEnumeration != null &&
-          !await supportsDeviceEnumeration!()) {
-        debugPrint(
-          '[KA Music][route] device enumeration unsupported, monitor disabled',
-        );
-        return;
+      if (supportsDeviceEnumeration != null) {
+        bool supported = true;
+        try {
+          supported = await supportsDeviceEnumeration!();
+        } catch (error) {
+          // 探测本身失败时按「支持」处理：保持原有行为，不因版本探测
+          // 反而把路由监听整体关掉。
+          debugPrint(
+            '[KA Music][route] enumeration probe failed ($error), '
+            'assuming supported',
+          );
+          supported = true;
+        }
+        if (_disposed) return;
+        if (!supported) {
+          debugPrint(
+            '[KA Music][route] device enumeration unsupported, monitor disabled',
+          );
+          return;
+        }
       }
-      if (_disposed) return;
 
       final session = await _sessionProvider();
       if (_disposed) return;
