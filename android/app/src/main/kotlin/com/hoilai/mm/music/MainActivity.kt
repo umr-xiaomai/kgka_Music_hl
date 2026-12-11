@@ -25,8 +25,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import com.kane.kamusic.widget.BaseMusicWidgetProvider
-import com.kane.kamusic.widget.WidgetStateStore
+import com.hoilai.mm.music.widget.BaseMusicWidgetProvider
+import com.hoilai.mm.music.widget.WidgetStateStore
 import com.ryanheise.audioservice.AudioServiceActivity
 import com.hchen.superlyricapi.SuperLyricHelper
 import com.hchen.superlyricapi.SuperLyricData
