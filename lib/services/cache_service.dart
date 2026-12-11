@@ -1,7 +1,9 @@
-import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'file_cache_store.dart';
 
 /// 缓存读取结果。
 class CacheResult<T> {
@@ -15,14 +17,48 @@ class CacheResult<T> {
 
 /// 统一数据缓存服务。
 ///
-/// 缓存载体为 SharedPreferences + JSON（决策1）。每条缓存存储为：
+/// 每条缓存存储为：
 /// `{ "savedAt": <毫秒时间戳>, "payload": <任意 JSON> }`
 ///
-/// 核心方法 [swr] 封装 stale-while-revalidate 模式：先返回缓存立即显示，
-/// 后台静默刷新，失败时降级到缓存。该模式推广自 AuthController 已有的
-/// 「先缓存后刷新 + 失败降级」逻辑。
+/// ## 存储载体
+///
+/// 优先使用 [FileCacheStore]（一条缓存一个文件）。历史上缓存存在
+/// SharedPreferences 里，而 Windows 版 `shared_preferences` 每次写入都会
+/// 全量重编码并同步写盘——首选项文件曾增长到 2.9 MB，导致任意一次缓存写入
+/// 都要重写整个文件，切歌时保存队列快照会卡顿约 140 ms。
+///
+/// 迁移策略：首次访问某 key 且文件不存在时，回退读取 SharedPreferences 中的
+/// 旧值并顺手迁移到文件，之后该 key 便不再出现在首选项里。
 class CacheService {
-  CacheService();
+  CacheService({FileCacheStore? store})
+    : _store = store ?? FileCacheStore();
+
+  final FileCacheStore _store;
+
+  /// 文件存储是否可用（共享同一个探测 Future，只执行一次）。
+  ///
+  /// 必须走 [FileCacheStore.ensureReady]：读写方法会把「目录不可用」与
+  /// 「条目不存在」一起吞掉并返回 null，用它们探测会永远得到「可用」，
+  /// 那样在缺少 path_provider 实现的环境里就会每次都抛
+  /// MissingPluginException 并刷日志。
+  Future<bool>? _fileStoreProbe;
+
+  /// 探测完成后的同步快照。
+  ///
+  /// `remove()` 这类被串行 await 多次的路径不能每次都多付一轮异步往返：
+  /// 收藏/歌单编辑把两次 remove 与持久化放在同一个 `Future.wait` 里，
+  /// 额外的微任务会让调用方在 widget 测试的 `pumpAndSettle` 之后仍看不到
+  /// 状态更新。探测只做一次，结果缓存在这里，之后同步读取。
+  bool? _fileStoreAvailable;
+
+  Future<bool> _canUseFileStore() {
+    final known = _fileStoreAvailable;
+    if (known != null) return Future<bool>.value(known);
+    return _fileStoreProbe ??= _store.ensureReady().then((value) {
+      _fileStoreAvailable = value;
+      return value;
+    });
+  }
 
   static const _savedAtKey = 'savedAt';
   static const _payloadKey = 'payload';
@@ -34,10 +70,12 @@ class CacheService {
   // 歌手详情：cache_artist_{artistId}
   // 用户信息：cache_user_{userId}
   // 用户歌单列表：cache_user_playlists_{userId}
+  // VIP 信息：cache_vip_{userId}
 
   /// 用户相关缓存 key 前缀，登出时按前缀清理。
   static const _userCachePrefixes = <String>[
     'cache_user_',
+    'cache_vip_',
     'cache_playlist_',
     'cache_album_',
     'cache_artist_',
@@ -49,8 +87,7 @@ class CacheService {
     required T Function(Map<String, dynamic> json) decode,
     Duration ttl = const Duration(hours: 24),
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(key);
+    final raw = await _readRaw(key);
     if (raw == null) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -58,7 +95,8 @@ class CacheService {
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
       final savedAt = decoded[_savedAtKey];
-      final isStale = savedAt is! num ||
+      final isStale =
+          savedAt is! num ||
           DateTime.now().millisecondsSinceEpoch - savedAt.toInt() >
               ttl.inMilliseconds;
       return CacheResult<T>(data: decode(payload), isStale: isStale);
@@ -67,72 +105,155 @@ class CacheService {
     }
   }
 
+  /// 读原始字符串：文件优先，其次旧 SharedPreferences（读取时惰性迁移）。
+  ///
+  /// 文件存储不可用（例如缺少 path_provider 实现的环境）时，退化为纯
+  /// SharedPreferences 读写，保证缓存功能不整体失效。
+  Future<String?> _readRaw(String key) async {
+    if (await _canUseFileStore()) {
+      final fromFile = await _store.readString(key);
+      if (fromFile != null) return fromFile;
+    }
+
+    String? legacy;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      legacy = prefs.getString(key);
+      if (legacy == null || legacy.isEmpty) return null;
+    } catch (error) {
+      debugPrint('[KA Music][cache] prefs read failed for $key: $error');
+      return null;
+    }
+
+    // 迁移旧数据：搬到文件，并从首选项删除，避免它继续撑大文件。
+    // 文件不可写时保留在首选项里（下次仍可读到），不要丢数据。
+    if (await _canUseFileStore() && await _store.writeString(key, legacy)) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(key);
+      } catch (_) {}
+    }
+    return legacy;
+  }
+
   /// 写入缓存（记录 savedAt = 当前时间）。
+  ///
+  /// 优先写文件；文件不可用时退回 SharedPreferences，避免缓存彻底不可用。
   Future<void> write(String key, Map<String, dynamic> payload) async {
-    final prefs = await SharedPreferences.getInstance();
     final wrapper = jsonEncode({
       _savedAtKey: DateTime.now().millisecondsSinceEpoch,
       _payloadKey: payload,
     });
-    await prefs.setString(key, wrapper);
+    if (await _canUseFileStore() && await _store.writeString(key, wrapper)) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, wrapper);
+    } catch (error) {
+      debugPrint('[KA Music][cache] write failed for $key: $error');
+    }
   }
 
   /// 移除单条缓存。
+  ///
+  /// 返回时首选项侧已删除完毕，调用方可以立刻重新读取而不会命中旧值 ——
+  /// 收藏、歌单编辑等流程依赖「删后即读」这个顺序保证。
+  ///
+  /// 文件侧只在**已经探测过且可用**时才删除，不主动触发探测：探测要调
+  /// `getApplicationSupportDirectory()`，在缺少 path_provider 实现的环境里
+  /// 抛出的 MissingPluginException 会经由平台通道逸出，污染调用方正在等待的
+  /// `Future.wait`（收藏流程把 remove 与持久化放在同一个 wait 里），连带让
+  /// 持久化不执行。写入路径本身已经探测过，所以删除不需要重复探测。
   Future<void> remove(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(key);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(key);
+    } catch (_) {}
+
+    if (_fileStoreAvailable == true) {
+      try {
+        await _store.remove(key);
+      } catch (error) {
+        debugPrint('[KA Music][cache] file remove failed for $key: $error');
+      }
+    }
   }
 
   /// 登出清理：清除用户相关缓存，保留匿名可访问内容（首页 cache_home）。
+  ///
+  /// [userId] 可能为 null（`AuthController._clearSession()` 就是这么调的），
+  /// 因此不能依赖它构造删除项，必须按前缀枚举。
   Future<void> clearUserCache(String? userId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final keys = prefs.getKeys().toList();
-    for (final key in keys) {
-      for (final prefix in _userCachePrefixes) {
-        if (key.startsWith(prefix)) {
-          await prefs.remove(key);
-          break;
+    if (await _canUseFileStore()) {
+      // 文件名里带编码后的 key，可以按前缀删除；userId 为空时也生效。
+      await _store.removeWhere((key) {
+        for (final prefix in _userCachePrefixes) {
+          if (key.startsWith(prefix)) return true;
+        }
+        return false;
+      });
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().toList();
+      for (final key in keys) {
+        for (final prefix in _userCachePrefixes) {
+          if (key.startsWith(prefix)) {
+            await prefs.remove(key);
+            break;
+          }
         }
       }
+    } catch (error) {
+      debugPrint('[KA Music][cache] clearUserCache failed: $error');
     }
   }
 
   /// 获取所有数据缓存的总大小（字节）。
   ///
-  /// 遍历 SharedPreferences 中的所有 key，计算以 `cache_` 开头或
-  /// 歌单缓存相关 key 的字符串大小（UTF-16 每字符约 2 字节）。
+  /// 统计文件缓存的实际占用，并叠加首选项中尚未迁移的旧缓存体积。
   Future<int> getCacheSize() async {
-    final prefs = await SharedPreferences.getInstance();
-    var total = 0;
-    for (final key in prefs.getKeys()) {
-      if (key.startsWith('cache_') ||
-          key.startsWith('ka_music_cached_playlists')) {
-        final value = prefs.getString(key);
-        if (value != null) {
-          total += value.length * 2; // UTF-16 每字符约 2 字节
+    var total = await _canUseFileStore() ? await _store.totalBytes() : 0;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys()) {
+        if (key.startsWith('cache_') ||
+            key.startsWith('ka_music_cached_playlists')) {
+          final value = prefs.getString(key);
+          if (value != null) {
+            total += value.length * 2; // UTF-16 每字符约 2 字节
+          }
         }
       }
-    }
+    } catch (_) {}
     return total;
   }
 
   /// 获取缓存条目数量。
   Future<int> getCacheCount() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs
-        .getKeys()
-        .where((key) => key.startsWith('cache_'))
-        .length;
+    var n = await _canUseFileStore() ? await _store.count() : 0;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      n += prefs.getKeys().where((key) => key.startsWith('cache_')).length;
+    } catch (_) {}
+    return n;
   }
 
   /// 清除所有数据缓存（保留用户歌单索引等必要数据）。
   Future<void> clearAllCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    final keys = prefs.getKeys().toList();
-    for (final key in keys) {
-      if (key.startsWith('cache_')) {
-        await prefs.remove(key);
+    if (await _canUseFileStore()) await _store.clear();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().toList();
+      for (final key in keys) {
+        if (key.startsWith('cache_')) {
+          await prefs.remove(key);
+        }
       }
+    } catch (error) {
+      debugPrint('[KA Music][cache] clearAllCache failed: $error');
     }
   }
 
