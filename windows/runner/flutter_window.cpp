@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "short_path.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -27,6 +28,11 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // 8.3 短路径查询：供 Dart 侧绕开 WinRT Uri 的 ANSI 代码页问题。
+  short_path_ = std::make_unique<ShortPath>(
+      flutter_controller_->engine()->messenger());
+  short_path_->Install();
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +46,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // 先释放通道：它持有 messenger 指针，必须在引擎销毁之前析构。
+  short_path_ = nullptr;
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

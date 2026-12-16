@@ -17,6 +17,7 @@ import 'services/cache_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
 import 'services/log_service.dart';
+import 'services/local_playback_path.dart';
 import 'services/search_ui_settings.dart';
 import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
@@ -108,7 +109,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _wireSystemMediaFavorite();
     _auth.restore();
     _downloads.initialize();
-    _restorePlaybackState();
+    // 先清理上次的播放别名缓存，再恢复播放：clearCache 会整目录删除别名，
+    // 若与恢复播放并发，可能把恢复过程中刚建好的别名删掉导致首次播放失败。
+    // 别名只是符号链接/副本，删掉不影响源文件。
+    unawaited(
+      LocalPlaybackPath.clearCache().whenComplete(() {
+        if (mounted) _restorePlaybackState();
+      }),
+    );
     DeepLinkService.initialize(player: _player, api: _api);
   }
 
