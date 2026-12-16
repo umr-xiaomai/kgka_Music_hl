@@ -144,14 +144,15 @@ class LocalPlaybackPath {
       } catch (_) {}
     }
 
-    // 硬链接：同卷、瞬时、零额外空间。
+    // 先尝试符号链接（Dart 无硬链接 API）：零额外空间，但 Windows 上通常
+    // 需要管理员权限或开发者模式；源文件被删除/替换后链接会失效。
     try {
       await Link(target.path).create(path);
       if (target.existsSync() && target.lengthSync() == stat.size) {
         return target.path;
       }
     } catch (_) {
-      // 跨卷或文件系统不支持硬链接，退化为复制。
+      // 无权限或文件系统不支持符号链接，退化为复制。
     }
 
     try {

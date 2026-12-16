@@ -20,7 +20,7 @@ class SourceSwapTimeoutException implements Exception {
   const SourceSwapTimeoutException();
 
   @override
-  String toString() => '音源加载超时，播放器状态已重置';
+  String toString() => '音源加载超时';
 }
 
 class MusicAudioHandler extends BaseAudioHandler
@@ -190,7 +190,7 @@ class MusicAudioHandler extends BaseAudioHandler
     return null;
   }
 
-  /// 单次音源切换的兜底超时。
+  /// 本地音源切换的兜底超时。
   ///
   /// Windows 上 just_audio_windows 把 WinRT `MediaPlayer` 直接暴露成
   /// `setUrl`/`setAudioSource`：原生 `loadSource()` 只是 `items.Clear()` 后
@@ -199,12 +199,29 @@ class MusicAudioHandler extends BaseAudioHandler
   /// 派发状态变化。此时 just_audio 的 `load()` 会永久阻塞在
   /// `processingStateStream.firstWhere((s) => s != ProcessingState.loading)`。
   ///
-  /// 正常切换的实测耗时是 200ms 量级，这里留足余量：只要还在正常打开音源
-  /// （哪怕网络较慢）都不该触发。
+  /// 本地文件正常切换的实测耗时是 200ms 量级，10s 已留足余量。
   static const Duration defaultSourceLoadTimeout = Duration(seconds: 10);
+
+  /// 网络音源切换的兜底超时。
+  ///
+  /// `setUrl` 默认 `preload: true`，需要等播放器进入 ready；慢速网络下首次
+  /// 缓冲超过 10s 很常见。卡死只发生在原生加载阶段，不能用本地文件的短超时
+  /// 误杀仍在正常缓冲的网络流，因此单独给 30s。
+  static const Duration defaultNetworkSourceLoadTimeout = Duration(seconds: 30);
 
   /// 单次音源切换实际使用的超时，测试可注入更短的值。
   final Duration sourceLoadTimeout;
+
+  /// 按音源类型取本次生效的超时。
+  ///
+  /// 测试注入的非默认值原样生效（覆盖本地与网络两种路径）；生产环境下网络
+  /// 音源用 [defaultNetworkSourceLoadTimeout]，本地音源用 [sourceLoadTimeout]。
+  Duration _loadTimeoutFor(String url) {
+    if (sourceLoadTimeout != defaultSourceLoadTimeout) return sourceLoadTimeout;
+    final isNetwork =
+        url.startsWith('http://') || url.startsWith('https://');
+    return isNetwork ? defaultNetworkSourceLoadTimeout : sourceLoadTimeout;
+  }
 
   /// 超时后重建原生播放器自身的兜底超时，避免「恢复动作也卡住」。
   static const Duration _platformResetTimeout = Duration(seconds: 5);
@@ -254,12 +271,13 @@ class MusicAudioHandler extends BaseAudioHandler
     // 这里给每次切换编号，loadSong 只接受「代数仍最新」的那次结果，
     // 迟到的旧请求即使返回也不再生效。
     final generation = ++_swapGeneration;
+    final effectiveTimeout = _loadTimeoutFor(playableUrl);
     try {
-      await _setSource(playableUrl).timeout(sourceLoadTimeout);
+      await _setSource(playableUrl).timeout(effectiveTimeout);
     } on TimeoutException {
       debugPrint(
         '[KA Music][playback] source swap timed out after '
-        '${sourceLoadTimeout.inSeconds}s, resetting native player',
+        '${effectiveTimeout.inSeconds}s, resetting native player',
       );
       throw SourceSwapTimeoutException();
     }

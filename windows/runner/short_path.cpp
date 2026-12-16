@@ -44,7 +44,11 @@ bool IsAscii(const std::wstring& text) {
 ShortPath::ShortPath(flutter::BinaryMessenger* messenger)
     : messenger_(messenger) {}
 
-ShortPath::~ShortPath() = default;
+ShortPath::~ShortPath() {
+  if (channel_) {
+    channel_->SetMethodCallHandler(nullptr);
+  }
+}
 
 void ShortPath::Install() {
   channel_ = std::make_unique<

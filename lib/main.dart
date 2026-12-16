@@ -109,11 +109,15 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _wireSystemMediaFavorite();
     _auth.restore();
     _downloads.initialize();
-    _restorePlaybackState();
+    // 先清理上次的播放别名缓存，再恢复播放：clearCache 会整目录删除别名，
+    // 若与恢复播放并发，可能把恢复过程中刚建好的别名删掉导致首次播放失败。
+    // 别名只是符号链接/副本，删掉不影响源文件。
+    unawaited(
+      LocalPlaybackPath.clearCache().whenComplete(() {
+        if (mounted) _restorePlaybackState();
+      }),
+    );
     DeepLinkService.initialize(player: _player, api: _api);
-    // 清理上次的播放别名缓存：跨卷复制出来的音频副本会持续留在临时目录，
-    // 不清理会越积越大。别名只是硬链接/副本，删掉不影响源文件。
-    unawaited(LocalPlaybackPath.clearCache());
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。

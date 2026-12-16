@@ -926,10 +926,12 @@ class PlayerController extends ChangeNotifier {
 
   /// 单轮音源切换的硬上限。
   ///
-  /// [MusicAudioHandler.loadSong] 自己已有超时，这里是第二道闸：串行链上还有
-  /// 暂停/静音/起播确认等其它 await，任何一处意外挂起都会让整条链停摆。
+  /// [MusicAudioHandler.loadSong] 自己已有超时（网络音源 30s、本地 10s，
+  /// 超时后重置并重试一次），这里是第二道闸：串行链上还有暂停/静音/起播
+  /// 确认等其它 await，任何一处意外挂起都会让整条链停摆。上限必须明显大于
+  /// 「加载超时 + 重置 + 重试」的最坏耗时，否则会抢在下层超时之前误判。
   /// 这个 bug 的表现就是「一直加载、重启才好」，因此不能只靠下层自律。
-  static const Duration defaultSourceChangeCeiling = Duration(seconds: 30);
+  static const Duration defaultSourceChangeCeiling = Duration(seconds: 90);
 
   /// 实际生效的上限，测试可注入更短的值。
   late final Duration _sourceChangeCeiling =
