@@ -409,6 +409,19 @@ class DownloadController extends ChangeNotifier {
 
   // ===== 下载操作 =====
 
+  /// 下载降级链：无损 → 320K → 128K。
+  /// 请求高质却无资源时逐级回退，记录实际成功档位。
+  AudioQuality? _nextLowerQuality(AudioQuality quality) {
+    switch (quality) {
+      case AudioQuality.lossless:
+        return AudioQuality.high;
+      case AudioQuality.high:
+        return AudioQuality.standard;
+      case AudioQuality.standard:
+        return null;
+    }
+  }
+
   /// 用户主动下载歌曲。
   Future<void> download(Song song, AudioQuality quality) async {
     final key = _downloadKey(song);
@@ -427,14 +440,34 @@ class DownloadController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final playUrl = song.source == SongSource.netease
-          ? await _resolveNeteaseDownloadUrl(song, quality)
-          : await _api.songUrl(song, quality: quality);
-      if (_downloadAttempts[key] != attempt) return;
-      if (playUrl.url.isEmpty) {
-        throw Exception('这首歌暂时没有可播放地址');
+      // 降级链：请求档位无地址时逐级回退（lossless → high → standard）。
+      AudioQuality effectiveQuality = quality;
+      PlayUrl? playUrl;
+      while (true) {
+        playUrl = song.source == SongSource.netease
+            ? await _resolveNeteaseDownloadUrl(song, effectiveQuality)
+            : await _api.songUrl(song, quality: effectiveQuality);
+        if (_downloadAttempts[key] != attempt) return;
+        if (playUrl.url.isNotEmpty) break;
+        final fallback = _nextLowerQuality(effectiveQuality);
+        if (fallback == null) {
+          throw Exception('这首歌暂时没有可播放地址');
+        }
+        debugPrint(
+          '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
+          '降级为 ${fallback.badge}',
+        );
+        effectiveQuality = fallback;
       }
-      await _transfer(song, quality, playUrl.url, attempt);
+      // 用实际成功的档位更新下载条目，避免索引/文件名标记为不可用的无损。
+      _downloads[key] = DownloadEntry(
+        song: song,
+        quality: effectiveQuality,
+        status: DownloadStatus.downloading,
+        progress: 0,
+      );
+      notifyListeners();
+      await _transfer(song, effectiveQuality, playUrl!.url, attempt);
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return;
       _downloads[key] = DownloadEntry(
@@ -771,7 +804,12 @@ class DownloadController extends ChangeNotifier {
     AudioQuality quality,
     String url,
   ) async {
-    if (_playCacheLimit <= 0) return;
+    // 按音质分池检查限额：有损走 _playCacheLimit，无损走 _playLosslessCacheLimit。
+    // -1 表示无限制，> 0 表示有上限，<= 0（除 -1 外）表示禁用。
+    final limit = quality == AudioQuality.lossless
+        ? _playLosslessCacheLimit
+        : _playCacheLimit;
+    if (limit != -1 && limit <= 0) return;
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存或已下载/正在下载则跳过
     if (_playCache[key] != null) return;

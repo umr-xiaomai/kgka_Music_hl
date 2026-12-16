@@ -152,4 +152,51 @@ void main() {
       expect(AudioQuality.high.index < AudioQuality.lossless.index, isTrue);
     });
   });
+
+  group('网易云 br bps 单位归一', () {
+    test('br=320000 (bps) 归一为 320K', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 320000,
+      });
+      expect(url.actualQualityLabel, '320K');
+    });
+
+    test('br=128000 (bps) 归一为 128K', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 128000,
+      });
+      expect(url.actualQualityLabel, '128K');
+    });
+
+    test('br=999000 (bps) 归一为 FLAC', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.flac'],
+        'hash': 'H',
+        'br': 999000,
+      });
+      expect(url.actualQualityLabel, 'FLAC');
+    });
+
+    test('请求无损但服务端返回 128000 bps 时识别假无损', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 128000,
+      });
+      expect(url.labelFor(AudioQuality.lossless), '128K');
+    });
+
+    test('请求 320K 但服务端返回 320000 bps 时不提示（相等）', () {
+      final url = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 320000,
+      });
+      expect(url.labelFor(AudioQuality.high), '');
+    });
+  });
 }

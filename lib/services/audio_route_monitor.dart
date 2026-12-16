@@ -290,6 +290,7 @@ class AudioRouteMonitor {
     final snapshot = AudioRouteSnapshot(
       known: true,
       hasExternalOutput: remaining.isNotEmpty,
+      hasBluetoothOutput: _current.hasBluetoothOutput && remaining.isEmpty,
       hasCallOnlyBluetooth:
           remaining.isNotEmpty ? false : _current.hasCallOnlyBluetooth,
       externalDeviceIds: remaining,
@@ -325,6 +326,7 @@ class AudioRouteMonitor {
     final snapshot = AudioRouteSnapshot(
       known: _current.known,
       hasExternalOutput: false,
+      hasBluetoothOutput: false,
       hasCallOnlyBluetooth: _current.hasCallOnlyBluetooth,
       externalDeviceIds: const {},
     );

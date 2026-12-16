@@ -1571,10 +1571,16 @@ class PlayUrl {
     String? format,
     AudioQuality? requested,
   }) {
-    if (br != null) {
-      final label = br >= 900
+    int? normalizedBr = br;
+    // 网易云 /song/url 返回的 br 单位是 bps（128000 / 320000 / 999000），
+    // 归一到 Kbps 后再分档，避免 128000 被误判为 FLAC。
+    if (normalizedBr != null && normalizedBr >= 10000) {
+      normalizedBr = normalizedBr ~/ 1000;
+    }
+    if (normalizedBr != null) {
+      final label = normalizedBr >= 900
           ? 'FLAC'
-          : (br >= 300 ? '320K' : '${br}K');
+          : (normalizedBr >= 300 ? '320K' : '${normalizedBr}K');
       // 只在「实际低于请求」时提示；相等或更好都不该占据副标题。
       if (requested != null && _qualityRank(label) >= _qualityRank(requested.badge)) {
         return '';

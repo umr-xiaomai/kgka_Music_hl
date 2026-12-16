@@ -835,6 +835,8 @@ class PlayerController extends ChangeNotifier {
     if (userInitiated) _handleManualPlay();
     final intentSerial = _playbackIntentSerial;
     final requestSerial = _beginSourceChange(playbackIntent: intentSerial);
+    // 每首新歌重置上次解析档位，避免本地播放路径沿用上一首的值。
+    _lastResolvedQuality = null;
     debugPrint(
       '[KA Music][playback] request=$requestSerial begin '
       'incomingQueue=${queue?.length ?? 0}',
@@ -921,8 +923,13 @@ class PlayerController extends ChangeNotifier {
       );
       if (local != null) {
         url = local;
+        // 本地播放无服务端码率信息，重置避免沿用上一首的实际档位。
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else if (song.source == SongSource.local) {
         url = song.id;
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else {
         debugPrint(
           '[KA Music][playback] request=$requestSerial url-resolve begin',
@@ -1001,7 +1008,11 @@ class PlayerController extends ChangeNotifier {
         _scheduleNextPrefetch(_lastResolvedQuality ?? audioQuality);
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
-          _schedulePlayCache(song, audioQuality, networkUrl);
+          _schedulePlayCache(
+            song,
+            _lastResolvedQuality ?? audioQuality,
+            networkUrl,
+          );
         }
       });
     } catch (error) {
@@ -1374,7 +1385,8 @@ class PlayerController extends ChangeNotifier {
     final planned = (await _decideQuality(audioQuality)).effective;
     _lastResolvedQuality = planned;
     // 预取命中：直接复用预热地址，省掉一次解析往返。
-    final warm = _warmCache.take(song.hash, planned);
+    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
+    final warm = _warmCache.take(songKey, planned);
     if (warm != null) {
       debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
       unawaited(_statsService.recordQualityOutcome(prefetchHits: 1));
@@ -2212,10 +2224,6 @@ class PlayerController extends ChangeNotifier {
       return;
     }
 
-    // 切音质同样走自适应策略：蓝牙/移动网络下不会真的去拉无损。
-    final planned = (await _decideQuality(quality)).effective;
-    _lastResolvedQuality = planned;
-
     final intentSerial = _playbackIntentSerial;
     final resumePlayback =
         audioPlayer.playing || _pendingPlaybackIntent == intentSerial;
@@ -2224,21 +2232,32 @@ class PlayerController extends ChangeNotifier {
         (identical(_audioHandler.loadedSong, song)
             ? smoothPosition
             : Duration.zero);
+    // 先占用 requestSerial 再 await，避免探测期间用户点下一首被旧请求覆盖。
     final requestSerial = _beginSourceChange(
       playbackIntent: resumePlayback ? intentSerial : null,
     );
     errorMessage = null;
     notifyListeners();
 
+    // 切音质同样走自适应策略：蓝牙/移动网络下不会真的去拉无损。
+    final planned = (await _decideQuality(quality)).effective;
+    if (requestSerial != _playRequestSerial) return;
+    _lastResolvedQuality = planned;
+
     try {
       String url;
       String? networkUrl;
-      final local = await downloadController?.localPathFor(song, quality);
+      final local = await downloadController?.localPathFor(song, planned);
       if (requestSerial != _playRequestSerial) return;
       if (local != null) {
         url = local;
+        // 本地播放无服务端码率信息，重置避免沿用上一首的实际档位。
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else if (song.source == SongSource.local) {
         url = song.id;
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else {
         final PlayUrl playUrl;
         if (song.isCloudDrive) {
@@ -3169,9 +3188,10 @@ class PlayerController extends ChangeNotifier {
         .clamp(-maxLyricOffsetMs, maxLyricOffsetMs);
     // 底部播放器收藏按钮固定展示（不再提供关闭开关）。
     showMiniPlayerFavorite = true;
-    audioQuality = AudioQuality.fromApiValue(
-      prefs.getString(_audioQualitySettingKey),
-    );
+    final savedQuality = prefs.getString(_audioQualitySettingKey);
+    if (savedQuality != null) {
+      audioQuality = AudioQuality.fromApiValue(savedQuality);
+    }
     smartQualityEnabled =
         prefs.getBool(_smartQualitySettingKey) ?? smartQualityEnabled;
     adaptiveQualityEnabled =
@@ -4203,6 +4223,7 @@ class PlayerController extends ChangeNotifier {
     );
     climax = null;
     unawaited(_loadClimax(song));
+    _lastResolvedQuality = null;
 
     // 在加载前保存恢复的进度（loadSong 会重置 position 为 0）。
     // 优先用磁盘上待应用的进度，其次才是内存中的 position。
@@ -4215,8 +4236,12 @@ class PlayerController extends ChangeNotifier {
       if (requestSerial != _playRequestSerial) return;
       if (local != null) {
         url = local;
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else if (song.source == SongSource.local) {
         url = song.id;
+        _currentActualBr = null;
+        _currentActualFormat = null;
       } else {
         final playUrl = await _resolvePlayUrl(song);
         if (requestSerial != _playRequestSerial) return;

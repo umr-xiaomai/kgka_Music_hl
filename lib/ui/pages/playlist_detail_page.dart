@@ -461,7 +461,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     try {
       final result = await downloads.enqueueBatch(
         selected,
-        widget.player.audioQuality,
+        widget.player.downloadQuality,
       );
       final parts = <String>['已加入下载队列 ${result.enqueued} 首'];
       if (result.skipped > 0) {
