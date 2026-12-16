@@ -79,6 +79,8 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             layoutId: Int,
             coverPx: Int,
         ) {
+            // 4x1 小部件布局缺少 album/progress/prev/next 等控件，条件跳过避免 RemoteViews 崩溃。
+            val hasExtendedViews = layoutId != R.layout.widget_music_small
             val state = WidgetStateStore.read(context)
             val views = RemoteViews(context.packageName, layoutId)
 
@@ -90,7 +92,9 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 R.id.widget_artist,
                 if (state.hasSong) state.artist else "轻点打开 KaMusic",
             )
-            views.setTextViewText(R.id.widget_album, state.album)
+            if (hasExtendedViews) {
+                views.setTextViewText(R.id.widget_album, state.album)
+            }
 
             val cover = if (state.hasSong && state.coverPath.isNotEmpty()) {
                 coverBitmap(state.coverPath, coverPx)
@@ -117,7 +121,7 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 else R.drawable.ic_widget_heart,
             )
 
-            if (state.durationMs > 0) {
+            if (hasExtendedViews && state.durationMs > 0) {
                 views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
                 val progress = ((state.positionMs * 1000) / state.durationMs)
                     .toInt().coerceIn(0, 1000)
@@ -130,7 +134,7 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                     R.id.widget_time_total,
                     formatTime(state.durationMs),
                 )
-            } else {
+            } else if (hasExtendedViews) {
                 views.setViewVisibility(R.id.widget_progress, View.INVISIBLE)
                 views.setTextViewText(R.id.widget_time_current, "")
                 views.setTextViewText(R.id.widget_time_total, "")
@@ -154,14 +158,16 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 R.id.widget_play,
                 mediaIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 20),
             )
-            views.setOnClickPendingIntent(
-                R.id.widget_prev,
-                mediaIntent(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS, 21),
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_next,
-                mediaIntent(context, KeyEvent.KEYCODE_MEDIA_NEXT, 22),
-            )
+            if (hasExtendedViews) {
+                views.setOnClickPendingIntent(
+                    R.id.widget_prev,
+                    mediaIntent(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS, 21),
+                )
+                views.setOnClickPendingIntent(
+                    R.id.widget_next,
+                    mediaIntent(context, KeyEvent.KEYCODE_MEDIA_NEXT, 22),
+                )
+            }
             views.setOnClickPendingIntent(
                 R.id.widget_favorite,
                 favoriteIntent(context),

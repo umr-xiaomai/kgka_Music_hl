@@ -30,7 +30,7 @@ class WidgetFavoriteReceiver : BroadcastReceiver() {
                 try {
                     val b = browser ?: return
                     val controller = MediaControllerCompat(context, b.sessionToken)
-                    controller.sendCommand("toggleFavorite", Bundle.EMPTY, null)
+                    controller.transportControls.sendCustomAction("toggleFavorite", Bundle.EMPTY)
                 } catch (_: Throwable) {
                     // 会话不可用：忽略本次点击。
                 } finally {
@@ -47,6 +47,7 @@ class WidgetFavoriteReceiver : BroadcastReceiver() {
             }
 
             override fun onConnectionFailed() {
+                browser?.disconnect()
                 browser = null
                 pendingResult.finish()
             }

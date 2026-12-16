@@ -80,6 +80,7 @@ class _AppShellState extends State<AppShell>
 
   void _onOpenPlayerRequest() {
     if (!mounted) return;
+    AppEvents.consumePendingOpenPlayer();
     _openPlayer();
   }
 

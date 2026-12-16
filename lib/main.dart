@@ -258,6 +258,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _downloads.dispose();
     _localMusic.dispose();
     _downloadService.dispose();
+    _widgetSync.dispose();
     _client.close();
     super.dispose();
   }

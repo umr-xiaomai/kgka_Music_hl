@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -13,7 +14,7 @@ import 'cover_service.dart';
 /// 桌面小部件状态同步。
 ///
 /// 监听播放器与登录态变化，把「当前歌曲 / 播放态 / 进度 / 封面 / 收藏」
-/// 经 `kamusic/widget` 通道推给原生，由原生写入 SharedPreferences 并刷新
+/// 经 `kgka_music_hl/widget` 通道推给原生，由原生写入 SharedPreferences 并刷新
 /// 已添加的小部件。
 ///
 /// 刷新节奏：状态变化即时推送（120ms 防抖），播放期间每 15 秒补一次进度，
@@ -21,7 +22,7 @@ import 'cover_service.dart';
 class WidgetSyncService {
   WidgetSyncService({required this.player, required this.auth});
 
-  static const _channel = MethodChannel('kamusic/widget');
+  static const _channel = MethodChannel('kgka_music_hl/widget');
   static const _progressInterval = Duration(seconds: 15);
 
   final PlayerController player;
@@ -84,8 +85,8 @@ class WidgetSyncService {
         'liked': song != null && auth.isLiked(song),
         'loggedIn': auth.isLoggedIn,
       });
-    } catch (_) {
-      // 小部件同步失败不影响播放主流程。
+    } catch (e) {
+      debugPrint('[WidgetSync] push failed: $e');
     } finally {
       _pushing = false;
       if (_pushQueued) {
