@@ -175,8 +175,25 @@ class AudioRouteMonitor {
     try {
       final session = await _sessionProvider();
       if (_disposed) return;
+
+      // 设备枚举是本监听唯一的硬前提：Android API 23 以下 audio_session 的
+      // getDevices() 直接抛 `Requires API level 23`。枚举失败时**整体放弃**，
+      // 不订阅任何 stream —— 订阅后会走设备事件回调并在内部再次枚举，
+      // 在低版本上变成无法从应用层捕获的未处理异常，反复刷屏。
+      final AudioRouteSnapshot initial;
+      try {
+        initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
+      } catch (error) {
+        debugPrint(
+          '[KA Music][route] device enumeration failed, monitor disabled: '
+          '$error',
+        );
+        return;
+      }
+      if (_disposed) return;
+      // 枚举成功后才认定 session 可用：此后的 refresh() 才允许查询设备。
       _session = session;
-      _current = AudioRouteSnapshot.fromDevices(await session.getDevices());
+      _current = initial;
       _changesController.add(AudioRouteChange(
         snapshot: _current,
         reason: AudioRouteChangeReason.snapshot,

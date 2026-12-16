@@ -13,18 +13,36 @@ class _MonitorShim implements AudioSession {
       StreamController<AudioDevicesChangedEvent>.broadcast();
   Set<AudioDevice> devices = {};
 
+  /// 订阅计数：验证「枚举失败后不得订阅任何 stream」。
+  int noisySubscriptions = 0;
+  int devicesChangedSubscriptions = 0;
+  int getDevicesCalls = 0;
+
+  /// 非 null 时 getDevices() 抛出该异常（模拟 API < 23）。
+  Object? enumerationError;
+
   @override
   Future<Set<AudioDevice>> getDevices({
     bool includeInputs = true,
     bool includeOutputs = true,
-  }) async => devices;
+  }) async {
+    getDevicesCalls++;
+    final error = enumerationError;
+    if (error != null) throw error;
+    return devices;
+  }
 
   @override
-  Stream<void> get becomingNoisyEventStream => noisy.stream;
+  Stream<void> get becomingNoisyEventStream {
+    noisySubscriptions++;
+    return noisy.stream;
+  }
 
   @override
-  Stream<AudioDevicesChangedEvent> get devicesChangedEventStream =>
-      devicesChanged.stream;
+  Stream<AudioDevicesChangedEvent> get devicesChangedEventStream {
+    devicesChangedSubscriptions++;
+    return devicesChanged.stream;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -215,6 +233,59 @@ void main() {
       await monitor.start();
       expect(monitor.current.known, isFalse);
       monitor.dispose();
+    });
+
+    test('枚举成功时两条 stream 各订阅一次（基线）', () async {
+      final session = _MonitorShim()..devices = {_speaker};
+      final monitor = await _start(session);
+      expect(session.getDevicesCalls, 1);
+      expect(session.noisySubscriptions, 1);
+      expect(session.devicesChangedSubscriptions, 1);
+      monitor.dispose();
+      session.close();
+    });
+
+    test('设备枚举失败时不订阅任何 stream（API < 23）', () async {
+      final session = _MonitorShim()
+        ..enumerationError = Exception('Requires API level 23');
+      final monitor = AudioRouteMonitor(
+        sessionProvider: () async => session,
+      );
+      await monitor.start();
+
+      expect(session.getDevicesCalls, 1);
+      expect(
+        session.noisySubscriptions,
+        0,
+        reason: '枚举失败后不得订阅 becomingNoisy',
+      );
+      expect(
+        session.devicesChangedSubscriptions,
+        0,
+        reason: '枚举失败后不得订阅 devicesChanged —— 其回调会再次枚举',
+      );
+      expect(
+        monitor.current.known,
+        isFalse,
+        reason: '没有真实路由信息时快照必须保持 unknown，闸门不做拦截',
+      );
+      monitor.dispose();
+      session.close();
+    });
+
+    test('枚举失败后 refresh() 不再触发枚举', () async {
+      final session = _MonitorShim()
+        ..enumerationError = Exception('Requires API level 23');
+      final monitor = AudioRouteMonitor(
+        sessionProvider: () async => session,
+      );
+      await monitor.start();
+      final snapshot = await monitor.refresh();
+
+      expect(session.getDevicesCalls, 1, reason: 'refresh 不得重试枚举');
+      expect(snapshot.known, isFalse);
+      monitor.dispose();
+      session.close();
     });
   });
 }
