@@ -145,6 +145,15 @@ class CacheService {
       _payloadKey: payload,
     });
     if (await _canUseFileStore() && await _store.writeString(key, wrapper)) {
+      // 写入成功后顺手清掉同 key 的首选项残留：未读先写的 key（如在线刷新
+      // 歌单）升级后旧的大块缓存会一直留在首选项里，继续被全量重写，
+      // 也会让 getCacheSize/getCacheCount 重复统计。
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.containsKey(key)) {
+          await prefs.remove(key);
+        }
+      } catch (_) {}
       return;
     }
     try {

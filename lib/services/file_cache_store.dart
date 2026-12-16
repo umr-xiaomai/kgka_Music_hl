@@ -233,44 +233,57 @@ class FileCacheStore {
     if (dir == null) return false;
     final file = _fileFor(dir, key);
     // 每次写入用独立的临时文件名：即使串行化被绕过，也不会互相截断。
-    final tmp = File('${file.path}.${_tmpCounter++}.tmp');
+    // 加入 pid 与时间戳，避免多个实例（各自持有独立计数器）撞名。
+    final tmp = File(
+      '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.'
+      '${_tmpCounter++}.tmp',
+    );
     try {
-      await tmp.writeAsString(value, flush: true);
-
-      const maxAttempts = 5;
-      for (var attempt = 0; attempt < maxAttempts; attempt++) {
-        try {
-          await tmp.rename(file.path);
-          return true;
-        } on FileSystemException catch (error) {
-          // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
-          // 重试处理；其它错误（磁盘满、路径非法）重试也没意义。
-          final transient =
-              error.osError?.errorCode == 32 ||
-              error.osError?.errorCode == 5;
-          if (!transient || attempt == maxAttempts - 1) {
-            rethrow;
-          }
-          // 递增退避：占用通常只持续几毫秒。
-          await Future<void>.delayed(
-            Duration(milliseconds: 10 * (attempt + 1)),
-          );
-        }
-      }
-      // 不可达：循环内要么 return，要么 rethrow。
-      return false;
-    } catch (error) {
-      // rename 一直失败，说明目标被长期占用。退化为直接覆盖写：
-      // 失去「原子」这一层保护，但比整次写入彻底失败要好——
-      // 这些键（队列快照、播放进度）宁可短暂不原子，也不能不更新。
       try {
-        await file.writeAsString(value, flush: true);
-        return true;
-      } catch (fallbackError) {
-        debugPrint(
-          '[KA Music][cache] write failed for $key: $fallbackError',
-        );
+        await tmp.writeAsString(value, flush: true);
+      } catch (error) {
+        // 临时文件都写不出来（磁盘满、无权限）：原文件仍是完好旧值，
+        // 绝不能继续走覆盖写把旧数据截断。
+        debugPrint('[KA Music][cache] write failed for $key: $error');
         return false;
+      }
+
+      try {
+        const maxAttempts = 5;
+        for (var attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            await tmp.rename(file.path);
+            return true;
+          } on FileSystemException catch (error) {
+            // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
+            // 重试处理；其它错误（磁盘满、路径非法）重试也没意义。
+            final transient =
+                error.osError?.errorCode == 32 ||
+                error.osError?.errorCode == 5;
+            if (!transient || attempt == maxAttempts - 1) {
+              rethrow;
+            }
+            // 递增退避：占用通常只持续几毫秒。
+            await Future<void>.delayed(
+              Duration(milliseconds: 10 * (attempt + 1)),
+            );
+          }
+        }
+        // 不可达：循环内要么 return，要么 rethrow。
+        return false;
+      } catch (error) {
+        // rename 一直失败，说明目标被长期占用。退化为直接覆盖写：
+        // 失去「原子」这一层保护，但比整次写入彻底失败要好——
+        // 这些键（队列快照、播放进度）宁可短暂不原子，也不能不更新。
+        try {
+          await file.writeAsString(value, flush: true);
+          return true;
+        } catch (fallbackError) {
+          debugPrint(
+            '[KA Music][cache] write failed for $key: $fallbackError',
+          );
+          return false;
+        }
       }
     } finally {
       // 无论成功与否都清掉本次的临时文件，避免缓存目录里堆积。
@@ -342,15 +355,33 @@ class FileCacheStore {
   }
 
   /// 删除 key 满足 [test] 的条目，返回删除数量。
+  ///
+  /// 直接按目录项删除，不经过 `remove(key)`：文件名里的 key 会被截断，
+  /// 超长 key 用截断后的 key 重新哈希对不上真实文件名，会导致删不掉。
   Future<int> removeWhere(bool Function(String key) test) async {
-    final keys = await this.keys();
-    var removed = 0;
-    for (final key in keys) {
-      if (!test(key)) continue;
-      await remove(key);
-      removed++;
+    try {
+      final dir = await _tryDirectory();
+      if (dir == null || !dir.existsSync()) return 0;
+      var removed = 0;
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isEmpty
+            ? entity.path
+            : entity.uri.pathSegments.last;
+        final key = _decodeKey(name);
+        if (key == null || !test(key)) continue;
+        try {
+          await entity.delete();
+          removed++;
+        } catch (error) {
+          debugPrint('[KA Music][cache] removeWhere failed for $key: $error');
+        }
+      }
+      return removed;
+    } catch (error) {
+      debugPrint('[KA Music][cache] removeWhere failed: $error');
+      return 0;
     }
-    return removed;
   }
 
   /// 删除**当前命名空间**下的全部缓存文件。

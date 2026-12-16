@@ -3214,13 +3214,18 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _cleanupLegacyPlaybackPrefs(SharedPreferences prefs) async {
     if (prefs.getBool(_legacyCleanupDoneKey) == true) return;
+    var allRemoved = true;
     for (final key in _legacyPlaybackPrefKeys) {
-      if (prefs.containsKey(key)) {
-        try {
-          await prefs.remove(key);
-        } catch (_) {}
+      if (!prefs.containsKey(key)) continue;
+      try {
+        await prefs.remove(key);
+      } catch (_) {
+        allRemoved = false;
       }
     }
+    // 有任意一条没删掉就不写完成标记：下次启动还会再试，避免几百 KB 的
+    // 旧快照永久留在首选项里。
+    if (!allRemoved) return;
     try {
       await prefs.setBool(_legacyCleanupDoneKey, true);
     } catch (_) {}
@@ -3295,7 +3300,19 @@ class PlayerController extends ChangeNotifier {
     if (payload == null) return;
     // 写独立文件：进度每 5 秒写一次，若走 SharedPreferences 会周期性
     // 触发整个首选项文件（数 MB）的全量重编码与同步写盘。
-    unawaited(_stateStore.writeString(_positionStoreKey, payload));
+    // 文件存储不可用时退回首选项，与 _readSavedPosition 的 prefs 回退配套，
+    // 避免进度静默丢失。
+    unawaited(() async {
+      final wrote = await _stateStore.writeString(
+        _positionStoreKey,
+        payload,
+      );
+      if (wrote) return;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_currentPositionKey, payload);
+      } catch (_) {}
+    }());
   }
 
   /// 生成要落盘的进度记录；null 表示保持磁盘原值不改写。

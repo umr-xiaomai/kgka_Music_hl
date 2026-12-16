@@ -357,6 +357,7 @@ void main() {
         ttl: Duration.zero,
       );
       expect(stale, isNotNull);
+      expect(stale!.isStale, isTrue);
     });
 
     test('旧 SharedPreferences 缓存会惰性迁移到文件', () async {
