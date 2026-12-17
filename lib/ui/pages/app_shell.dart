@@ -943,7 +943,11 @@ class _KaBottomDock extends StatelessWidget {
           15,
           bottomInset > 0 ? bottomInset : 12,
         ),
+        // heightFactor: 1 让底栏高度收缩到胶囊本身：作为 Scaffold 的
+        // bottomNavigationBar 时高度约束是有限的最大高度，不指定
+        // heightFactor 的 Center 会撑满整屏高度，导致胶囊被垂直居中。
         child: Center(
+          heightFactor: 1,
           child: Container(
             height: AppLayout.mobileDockHeight,
             constraints: const BoxConstraints(maxWidth: 390),
