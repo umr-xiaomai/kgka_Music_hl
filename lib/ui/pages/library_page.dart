@@ -711,64 +711,75 @@ class _LibraryQuickGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _QuickHubTile(
-                icon: Icons.favorite_rounded,
-                title: '收藏',
-                subtitle: '${auth.likedCount} 首',
-                accent: const Color(0xFFFF3366),
-                emphasized: true,
-                onTap: onOpenLiked,
+    final dividerColor = Theme.of(
+      context,
+    ).colorScheme.outlineVariant.withValues(alpha: .55);
+
+    return AppPanel(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
+      borderRadius: 20,
+      child: Row(
+        children: [
+          Expanded(
+            child: _QuickHubTile(
+              icon: Icons.favorite_rounded,
+              title: '收藏',
+              subtitle: '${auth.likedCount} 首',
+              accent: const Color(0xFFFF3366),
+              emphasized: true,
+              onTap: onOpenLiked,
+            ),
+          ),
+          _QuickHubDivider(color: dividerColor),
+          Expanded(
+            child: _QuickHubTile(
+              icon: Icons.access_time_filled_rounded,
+              title: '最近',
+              subtitle: '播放历史',
+              accent: const Color(0xFF2C7BF6),
+              onTap: onOpenRecent,
+            ),
+          ),
+          _QuickHubDivider(color: dividerColor),
+          Expanded(
+            child: AnimatedBuilder(
+              animation: localMusic,
+              builder: (context, _) => _QuickHubTile(
+                icon: Icons.computer_rounded,
+                title: '本地',
+                subtitle: '${localMusic.songs.length} 首',
+                accent: const Color(0xFF00BFA5),
+                onTap: onOpenLocal,
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _QuickHubTile(
-                icon: Icons.access_time_filled_rounded,
-                title: '最近',
-                subtitle: '播放历史',
-                accent: const Color(0xFF2C7BF6),
-                onTap: onOpenRecent,
+          ),
+          _QuickHubDivider(color: dividerColor),
+          Expanded(
+            child: AnimatedBuilder(
+              animation: downloads,
+              builder: (context, _) => _QuickHubTile(
+                icon: Icons.download_done_rounded,
+                title: '已下载',
+                subtitle: '${downloads.downloadedSongs.length} 首',
+                accent: const Color(0xFF0288D1),
+                onTap: onOpenDownloads,
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: AnimatedBuilder(
-                animation: localMusic,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.computer_rounded,
-                  title: '本地',
-                  subtitle: '${localMusic.songs.length} 首',
-                  accent: const Color(0xFF00BFA5),
-                  onTap: onOpenLocal,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: downloads,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.download_done_rounded,
-                  title: '已下载',
-                  subtitle: '${downloads.downloadedSongs.length} 首',
-                  accent: const Color(0xFF0288D1),
-                  onTap: onOpenDownloads,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
+  }
+}
+
+class _QuickHubDivider extends StatelessWidget {
+  const _QuickHubDivider({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(width: 1, height: 34, color: color);
   }
 }
 
@@ -804,83 +815,62 @@ class _QuickHubTileState extends State<_QuickHubTile> {
     final accentColor = widget.accent;
     final emphasized = widget.emphasized;
 
-    // 主次分明：仅「收藏」用主题色淡底强调，其余三项为低对比度幽灵卡片，
-    // 去掉阴影和纯白底，避免四个方块一起抢视线。
-    final background = emphasized
-        ? accentColor.withValues(alpha: isDark ? .20 : .11)
-        : colorScheme.surface.withValues(alpha: isDark ? .38 : .52);
-    final borderColor = emphasized
-        ? accentColor.withValues(alpha: isDark ? .42 : .26)
-        : colorScheme.outlineVariant.withValues(alpha: isDark ? .30 : .55);
+    // 四个入口收进同一张面板里，靠竖向分隔线区分；
+    // 仅「收藏」用主题红实心图标强调，其余保持中性，主次清楚又不喧宾夺主。
     final iconBackground = emphasized
-        ? accentColor.withValues(alpha: isDark ? .30 : .17)
-        : colorScheme.onSurface.withValues(alpha: isDark ? .09 : .06);
+        ? accentColor.withValues(alpha: isDark ? .28 : .14)
+        : colorScheme.onSurface.withValues(alpha: isDark ? .10 : .05);
+    final iconColor = emphasized
+        ? accentColor
+        : colorScheme.onSurfaceVariant;
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTapDown: (_) => setState(() => _isPressed = true),
       onTapUp: (_) => setState(() => _isPressed = false),
       onTapCancel: () => setState(() => _isPressed = false),
       onTap: widget.onTap,
       child: AnimatedScale(
-        scale: _isPressed ? 0.96 : 1.0,
+        scale: _isPressed ? 0.94 : 1.0,
         duration: const Duration(milliseconds: 140),
         curve: AppMotion.ease,
-        child: Container(
-          height: 58,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: borderColor),
-          ),
-          child: Row(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
                   color: iconBackground,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  shape: BoxShape.circle,
                 ),
-                child: Icon(
-                  widget.icon,
-                  color: emphasized ? accentColor : colorScheme.onSurfaceVariant,
-                  size: emphasized ? 19 : 18,
+                child: Icon(widget.icon, color: iconColor, size: 20),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: emphasized ? FontWeight.w800 : FontWeight.w600,
+                  fontSize: 13,
+                  color: emphasized
+                      ? colorScheme.onSurface
+                      : colorScheme.onSurface.withValues(alpha: .86),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: emphasized
-                            ? FontWeight.w800
-                            : FontWeight.w600,
-                        fontSize: 14.5,
-                        color: emphasized
-                            ? colorScheme.onSurface
-                            : colorScheme.onSurface.withValues(alpha: .86),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      widget.subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: 12,
-                        color: colorScheme.onSurfaceVariant.withValues(
-                          alpha: emphasized ? .95 : .8,
-                        ),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+              const SizedBox(height: 2),
+              Text(
+                widget.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant.withValues(
+                    alpha: emphasized ? .95 : .78,
+                  ),
                 ),
               ),
             ],
