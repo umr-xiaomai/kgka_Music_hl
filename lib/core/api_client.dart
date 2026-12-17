@@ -83,6 +83,24 @@ class ApiClient {
     );
   }
 
+  /// POST 并保留响应外层结构（不剥离 `data`）。
+  ///
+  /// 需要读取顶层 `status` / `error_code` 判断结果是否被服务端接受的接口用这个。
+  Future<dynamic> postEnvelope(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) {
+    return _sendWithRetry(
+      () => _client.post(
+        AppConfig.apiUri(path, query),
+        headers: _headers,
+        body: body == null ? null : jsonEncode(body),
+      ),
+      unwrap: false,
+    );
+  }
+
   Map<String, String> get _headers {
     final headers = <String, String>{
       'Accept': 'application/json',

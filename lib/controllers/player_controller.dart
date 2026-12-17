@@ -427,6 +427,10 @@ class PlayerController extends ChangeNotifier {
   /// 上一次写入本地听歌统计的累计时长（用于增量落盘）。
   Duration _lastStatsFlush = Duration.zero;
   bool _isReportingListenTime = false;
+
+  /// 听歌等级上报的本地账本（单调递增基线，秒）及其所属会话标识。
+  int _gradeLedgerSeconds = 0;
+  String? _gradeLedgerSession;
   int _seekSerial = 0;
   bool _isSeeking = false;
   bool _isScrubbing = false;
@@ -3197,6 +3201,8 @@ class PlayerController extends ChangeNotifier {
     _listenTimeStartedAt = null;
     _pendingListenTime = Duration.zero;
     _lastStatsFlush = Duration.zero;
+    _gradeLedgerSeconds = 0;
+    _gradeLedgerSession = null;
     _listenTimeTimer?.cancel();
     _listenTimeTimer = null;
     SharedPreferences.getInstance()
@@ -3227,7 +3233,31 @@ class PlayerController extends ChangeNotifier {
       // 先把服务端上报前已累积的本地时长结清，避免上报成功后水位跳变
       // 让后续增量算成负数而丢失。
       await _flushListenStats();
-      await _api.addListeningTime();
+      // 上报模式需要同时传 d_sec（服务端基线累计秒数）与 diff_sec（新增秒数），
+      // 否则接口只会查询听歌等级而不会累加时长。先查询基线再上报。
+      final deltaSeconds = _listenTimeReportInterval.inSeconds;
+      final sessionKey = _api.clientSessionId;
+      if (_gradeLedgerSession != sessionKey) {
+        _gradeLedgerSeconds = 0;
+        _gradeLedgerSession = sessionKey;
+      }
+      final serverSeconds = await _api.listeningGradeSeconds();
+      if (serverSeconds == null) {
+        throw StateError('听歌等级基线无效');
+      }
+      final baseline = serverSeconds > _gradeLedgerSeconds
+          ? serverSeconds
+          : _gradeLedgerSeconds;
+      final accepted = await _api.reportListeningTime(
+        baselineSeconds: baseline,
+        deltaSeconds: deltaSeconds,
+      );
+      if (!accepted) {
+        throw StateError(
+          '听歌等级时长上报被服务端拒绝 (d_sec=$baseline, diff_sec=$deltaSeconds)',
+        );
+      }
+      _gradeLedgerSeconds = baseline + deltaSeconds;
       // 本地统计已由 _flushListenStats 独立累计，这里只清算上报水位。
       final stillPlaying = isPlaying && currentSong != null;
       final remainder = _trackedListeningTime() - _listenTimeReportInterval;

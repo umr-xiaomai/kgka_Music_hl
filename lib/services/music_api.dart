@@ -521,8 +521,44 @@ class MusicApi {
     return UpgradeVipResult.fromJson(json);
   }
 
-  Future<void> addListeningTime() async {
-    await _client.post('/listen/timeadd');
+  /// 查询服务端听歌等级累计时长（秒）。
+  ///
+  /// `POST /listen/timeadd` 不带参数时为查询模式，返回 `data.d_sec`
+  /// 即服务端累计听歌秒数，用于上报时的基线。未登录或响应无效时返回 null。
+  Future<int?> listeningGradeSeconds() async {
+    final json = asMap(await _client.postEnvelope('/listen/timeadd'));
+    if (!_gradeResponseAccepted(json)) return null;
+    final data = asMap(json['data']);
+    final raw = data['d_sec'];
+    final seconds = raw is num ? raw.toInt() : asInt(raw);
+    if (seconds == null || seconds < 0) return null;
+    return seconds;
+  }
+
+  /// 上报本次新增听歌时长（上报模式）。
+  ///
+  /// `d_sec` 为服务端基线累计秒数，`diff_sec` 为本次新增秒数，两者必须同时
+  /// 传入才会进入上报模式。返回服务端是否接受本次入账。
+  Future<bool> reportListeningTime({
+    required int baselineSeconds,
+    required int deltaSeconds,
+  }) async {
+    final json = asMap(
+      await _client.postEnvelope(
+        '/listen/timeadd',
+        query: {'d_sec': baselineSeconds, 'diff_sec': deltaSeconds},
+      ),
+    );
+    return _gradeResponseAccepted(json);
+  }
+
+  bool _gradeResponseAccepted(Map<String, dynamic> json) {
+    if (json.isEmpty) return false;
+    final status = asInt(json['status']);
+    if (status != null && (status == 0 || status >= 400)) return false;
+    final errorCode = asInt(json['error_code']) ?? asInt(json['errcode']);
+    if (errorCode != null && errorCode != 0) return false;
+    return true;
   }
 
   Future<AppVersionInfo> latestAppVersion(AppUpdatePlatform platform) async {

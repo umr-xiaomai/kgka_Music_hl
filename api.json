@@ -4110,10 +4110,36 @@
         "tags": [
           "Report"
         ],
-        "summary": "累加听歌时长。",
+        "summary": "查询或同步听歌等级时长（传 d_sec 和 diff_sec 时为上报模式）。",
+        "parameters": [
+          {
+            "name": "d_sec",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "diff_sec",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "听歌时长累加结果。"
+            "description": "听歌等级信息或上报结果。"
           }
         }
       }
@@ -7098,40 +7124,40 @@
             "format": "double"
           },
           "timeoffset": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
             "type": [
               "null",
-              "integer",
+              "number",
               "string"
             ],
-            "format": "int32"
+            "format": "double"
           },
           "timelength_128": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
             "type": [
               "null",
-              "integer",
+              "number",
               "string"
             ],
-            "format": "int64"
+            "format": "double"
           },
           "timelength_320": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
             "type": [
               "null",
-              "integer",
+              "number",
               "string"
             ],
-            "format": "int64"
+            "format": "double"
           },
           "timelength_flac": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
             "type": [
               "null",
-              "integer",
+              "number",
               "string"
             ],
-            "format": "int64"
+            "format": "double"
           },
           "privilege": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
@@ -7887,6 +7913,18 @@
               "$ref": "#/components/schemas/SingerLite"
             },
             "description": "歌手列表 (复用已有的 SingerLite)"
+          },
+          "source_platform": {
+            "type": "string",
+            "description": "自定义推荐源平台标识（如 ytmusic / netease，酷狗原生接口为空）。"
+          },
+          "source_feed": {
+            "type": "string",
+            "description": "自定义推荐源细分频道名（如 歌曲合辑 / 网易云每日推荐）。"
+          },
+          "source_id": {
+            "type": "string",
+            "description": "自定义推荐源原始曲目 ID。"
           },
           "status": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
@@ -9635,15 +9673,7 @@
             "type": [
               "null",
               "object"
-            ],
-            "additionalProperties": {
-              "pattern": "^-?(?:0|[1-9]\\d*)$",
-              "type": [
-                "integer",
-                "string"
-              ],
-              "format": "int64"
-            }
+            ]
           }
         },
         "description": "扩展转换参数 (包含各种 map 和备用 Hash)"
