@@ -1149,7 +1149,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
                 fontWeight: FontWeight.w600,
               ),
               activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
-                color: Colors.white.withValues(alpha: .82),
+                color: Colors.white.withValues(alpha: .55),
                 fontSize: fontSize,
                 height: 1.24,
                 fontWeight: FontWeight.w700,
@@ -2379,7 +2379,7 @@ class _LyricViewportState extends State<_LyricViewport> {
         letterSpacing: 0,
       ),
       activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
-        color: Colors.white.withValues(alpha: .94),
+        color: Colors.white.withValues(alpha: .55),
         fontSize: mainFontSize,
         height: 1.24,
         fontWeight: FontWeight.w700,
