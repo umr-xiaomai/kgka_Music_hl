@@ -824,20 +824,6 @@ class _RecommendHeader extends StatelessWidget {
                 },
               ),
               const SizedBox(height: AppSpacing.xl),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: isPersonalFmLoading ? null : onPersonalFmPlay,
-                  icon: isPersonalFmLoading
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.auto_awesome_rounded, size: 18),
-                  label: const Text('猜你喜欢'),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
               _SmartSearch(api: api, auth: auth, player: player),
             ],
             if (updateVersion != null) ...[
