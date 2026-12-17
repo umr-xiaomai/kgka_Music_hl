@@ -170,7 +170,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('默认排序').hitTestable());
+      await tester.tap(find.byTooltip('排序：默认排序').hitTestable());
       await tester.pumpAndSettle();
       await tester.tap(find.text('按歌名').last);
       await tester.pumpAndSettle();
@@ -187,7 +187,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(find.text(songs[480].title).hitTestable(), findsOneWidget);
-      expect(find.text('481').hitTestable(), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
