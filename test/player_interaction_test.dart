@@ -119,4 +119,75 @@ void main() {
     expect(find.text('Line 10', findRichText: true), findsOneWidget);
     expect(player.isPlaying, isFalse);
   });
+  testWidgets('暂停浏览不回弹，点击选中时间立即跳转并保持暂停', (tester) async {
+    final player = await openPlayer(tester);
+    await player.setLyricOffsetMs(500);
+    await player.seek(const Duration(seconds: 61));
+    await swipe(tester, -340);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    await tester.drag(view, const Offset(0, -210));
+    await tester.pumpAndSettle();
+    final selected = controller.selectedIndexNotifier.value;
+    expect(selected, greaterThan(20));
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(controller.selectedIndexNotifier.value, selected);
+    expect(controller.activeIndexNotifiter.value, 20);
+    expect(player.position, const Duration(seconds: 61));
+    expect(find.byTooltip('继续播放'), findsOneWidget);
+    final jump = find.textContaining('  Line $selected');
+    await tester.tap(jump);
+    await tester.pumpAndSettle();
+    expect(controller.isSelectingNotifier.value, isFalse);
+    expect(controller.activeIndexNotifiter.value, selected);
+    expect(player.position, Duration(seconds: selected * 3, milliseconds: 500));
+    expect(player.isPlaying, isFalse);
+  });
+
+  testWidgets('直接点歌词行只跳转一次，回到当前只移动视口', (tester) async {
+    final player = await openPlayer(tester);
+    await player.seek(const Duration(seconds: 60));
+    await swipe(tester, -340);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    await tester.drag(view, const Offset(0, 220));
+    await tester.pumpAndSettle();
+    final revision = player.seekRevision;
+    await tester.tap(find.byTooltip('回到当前歌词'));
+    await tester.pumpAndSettle();
+    expect(player.seekRevision, revision);
+    expect(controller.isSelectingNotifier.value, isFalse);
+    await tester.drag(view, const Offset(0, -180));
+    await tester.pumpAndSettle();
+    final target = controller.selectedIndexNotifier.value;
+    final rect = tester.getRect(view);
+    await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.43));
+    await tester.pumpAndSettle();
+    expect(player.seekRevision, revision + 1);
+    expect(player.position, Duration(seconds: target * 3));
+    expect(controller.isSelectingNotifier.value, isFalse);
+  });
+
+  testWidgets('播放中浏览继续更新当前行，停止浏览后恢复跟随', (tester) async {
+    final player = await openPlayer(tester);
+    await player.seek(const Duration(seconds: 60));
+    await swipe(tester, -340);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    player.isPlaying = true;
+    await player.seek(const Duration(seconds: 60));
+    await tester.pump();
+    await tester.drag(view, const Offset(0, 230));
+    await tester.pump(const Duration(milliseconds: 500));
+    player.position = const Duration(seconds: 66);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.isSelectingNotifier.value, isTrue);
+    expect(controller.activeIndexNotifiter.value, 22);
+    expect(controller.selectedIndexNotifier.value, isNot(22));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 1));
+    expect(controller.isSelectingNotifier.value, isFalse);
+    expect(controller.selectedIndexNotifier.value, 22);
+    player.isPlaying = false;
+    await player.seek(const Duration(seconds: 66));
+    await tester.pumpAndSettle();
+  });
 }

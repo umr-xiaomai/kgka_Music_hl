@@ -14,13 +14,14 @@ import 'package:flutter_lyric/widgets/mixins/lyric_line_highlight.dart';
 import 'package:flutter_lyric/widgets/mixins/lyric_line_switch_mixin.dart';
 import 'package:flutter_lyric/widgets/mixins/lyric_mask_mixin.dart';
 import 'package:flutter_lyric/widgets/mixins/lyric_scroll_mixin.dart';
-import 'package:flutter_lyric/widgets/mixins/lyric_touch_mixin.dart';
 
 /// 在 flutter_lyric 的基础上给非当前行增加随距离递增的高斯模糊。
 class BlurredLyricView extends StatefulWidget {
   const BlurredLyricView({
     super.key,
     required this.controller,
+    this.playing = true,
+    this.onEmptyTap,
     this.width,
     this.height,
     this.style,
@@ -29,6 +30,8 @@ class BlurredLyricView extends StatefulWidget {
   });
 
   final LyricController controller;
+  final bool playing;
+  final VoidCallback? onEmptyTap;
   final double? width;
   final double? height;
   final LyricStyle? style;
@@ -49,7 +52,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         LyricLayoutMixin,
         LyricScrollMixin,
         LyricMaskMixin,
-        LyricTouchMixin,
         LyricLineHightlightMixin,
         LyricLineSwitchMixin {
   @override
@@ -67,6 +69,85 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   @override
   final scrollYNotifier = ValueNotifier<double>(0.0);
 
+  // flutter_lyric 默认无条件定时回弹。这里让暂停阅读和播放跟随独立。
+  @override
+  double? dragScrollY;
+  Map<int, Rect> _lines = const {};
+  Timer? _resume;
+  bool _dragging = false;
+  late final AnimationController _fling;
+  late final VoidCallback _unregister;
+
+  @override
+  void initState() {
+    super.initState();
+    controller.isSelectingNotifier.addListener(_refreshSelection);
+    _unregister = controller.registerEvent(LyricEvent.stopSelection, (_) {
+      _fling.stop();
+      _resume?.cancel();
+      _dragging = false;
+      dragScrollY = null;
+      controller.isSelectingNotifier.value = false;
+      updateScrollY();
+    });
+    _fling = AnimationController.unbounded(vsync: this)
+      ..addListener(() => _moveTo(_fling.value));
+  }
+
+  @override
+  void dispose() {
+    _resume?.cancel();
+    controller.isSelectingNotifier.removeListener(_refreshSelection);
+    _unregister();
+    _fling.dispose();
+    scrollYNotifier.dispose();
+    super.dispose();
+  }
+
+  void _refreshSelection() => setState(() {});
+
+  void _scheduleResume() {
+    _resume?.cancel();
+    if (widget.playing &&
+        controller.isSelectingNotifier.value &&
+        !_dragging &&
+        !_fling.isAnimating) {
+      _resume = Timer(style.activeAutoResumeDuration, controller.stopSelection);
+    }
+  }
+
+  void _moveTo(double offset) {
+    final l = layout;
+    if (l == null || l.metrics.isEmpty) return;
+    final active = controller.activeIndexNotifiter.value;
+    final last = l.metrics.length - 1;
+    // 首尾两句也要能移到选中线，短歌词同样适用。
+    final min = l.getLineHeight(active == 0, 0) / 2 - l.selectionAnchorPosition;
+    final max =
+        contentHeight -
+        style.contentPadding.vertical -
+        l.getLineHeight(active == last, last) / 2 -
+        l.selectionAnchorPosition;
+    dragScrollY = offset.clamp(min, math.max(min, max));
+    updateScrollY(animate: false);
+    if (offset != dragScrollY && _fling.isAnimating) {
+      _fling.stop();
+      _scheduleResume();
+    }
+  }
+
+  void _tap(TapUpDetails tap) {
+    final y = tap.localPosition.dy;
+    for (final entry in _lines.entries) {
+      if (y >= entry.value.top - style.lineGap / 2 &&
+          y < entry.value.bottom + style.lineGap / 2) {
+        controller.notifyEvent(LyricEvent.tapLine, entry.key);
+        return;
+      }
+    }
+    widget.onEmptyTap?.call();
+  }
+
   @override
   void onLayoutChange(LyricLayout layout) {
     super.onLayoutChange(layout);
@@ -76,6 +157,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
 
   @override
   void didUpdateWidget(covariant BlurredLyricView oldWidget) {
+    if (widget.playing != oldWidget.playing) _scheduleResume();
     if (widget.style != oldWidget.style ||
         widget.maxBlurSigma != oldWidget.maxBlurSigma ||
         widget.blurStep != oldWidget.blurStep) {
@@ -86,9 +168,35 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
 
   @override
   Widget build(BuildContext context) {
-    return wrapTouchWidget(
-      context,
-      SizedBox(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: _tap,
+      onVerticalDragDown: (_) {
+        _fling.stop();
+        _resume?.cancel();
+      },
+      onVerticalDragStart: (_) {
+        _dragging = true;
+        controller.isSelectingNotifier.value = true;
+        _moveTo(scrollY);
+      },
+      onVerticalDragUpdate: (d) => _moveTo(scrollY - d.delta.dy),
+      onVerticalDragCancel: () {
+        _dragging = false;
+        _scheduleResume();
+      },
+      onVerticalDragEnd: (d) {
+        _dragging = false;
+        _fling
+            .animateWith(
+              ClampingScrollSimulation(
+                position: scrollY,
+                velocity: -d.velocity.pixelsPerSecond.dy,
+              ),
+            )
+            .then((_) => _scheduleResume());
+      },
+      child: SizedBox(
         width: widget.width ?? double.infinity,
         height: widget.height ?? double.infinity,
         child: Padding(
@@ -100,7 +208,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                   size.height != lyricSize.height) {
                 lyricSize = size;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  computeLyricLayout();
+                  if (mounted) computeLyricLayout();
                 });
               }
               if (layout == null) return const SizedBox.shrink();
@@ -113,7 +221,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                         painter: _BlurredLyricPainter(
                           layout: layout!,
                           onShowLineRectsChange: (rects) {
-                            showLineRects = rects;
+                            _lines = rects;
                           },
                           style: style,
                           playIndex: controller.activeIndexNotifiter.value,
@@ -122,7 +230,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                           scrollY: scrollY,
                           onAnchorIndexChange: (index) {
                             scheduleMicrotask(() {
-                              controller.selectedIndexNotifier.value = index;
+                              if (mounted)
+                                controller.selectedIndexNotifier.value = index;
                             });
                           },
                           switchState: switchState,
@@ -185,8 +294,21 @@ class _BlurredLyricPainter extends LyricPainter {
     bool isInAnchorArea,
   ) {
     final distance = (index - playIndex).abs();
-    // 当前行和紧邻行始终保持可读；更远的歌词才按距离渐进模糊。
-    final shouldStaySharp = distance <= 1 || (isSelecting && isInAnchorArea);
+    // 浏览时取消远端模糊。圆点标记实际播放行，短线标记待跳转行。
+    if (isSelecting) {
+      final paint = Paint()..color = Colors.white;
+      final height = layout.getLineHeight(index == playIndex, index);
+      if (index == playIndex) {
+        canvas.drawCircle(Offset(-10, height / 2), 3, paint);
+      }
+      if (isInAnchorArea) {
+        canvas.drawRect(
+          Rect.fromLTWH(0, height + 3, size.width, 1),
+          paint..color = Colors.white38,
+        );
+      }
+    }
+    final shouldStaySharp = distance <= 1 || isSelecting;
     if (shouldStaySharp || maxBlurSigma <= 0) {
       super.drawLine(canvas, metric, size, index, isInAnchorArea);
       return;
@@ -219,6 +341,7 @@ class _BlurredLyricPainter extends LyricPainter {
   @override
   bool shouldRepaint(covariant _BlurredLyricPainter oldDelegate) {
     return super.shouldRepaint(oldDelegate) ||
+        oldDelegate.isSelecting != isSelecting ||
         oldDelegate.maxBlurSigma != maxBlurSigma ||
         oldDelegate.blurStep != blurStep;
   }
