@@ -562,18 +562,18 @@ class _HomePageState extends State<HomePage> {
     }
     setState(() => _isStartingShortVideoFm = true);
     try {
-      var songs = _shortVideoFmPreviewSongs;
-      if (songs.isEmpty) {
-        songs = await widget.api.fmSongs(_shortVideoFmStation);
-        if (mounted && songs.isNotEmpty) {
-          setState(() => _shortVideoFmPreviewSongs = songs);
-        }
-      }
+      // 与电台页 _playStation 保持一致：每次点击都重新拉一批，而不是复用
+      // 预览缓存重播同一批（issue #194）。
+      final songs = await widget.api.fmSongs(_shortVideoFmStation);
       if (!mounted) return;
       if (songs.isEmpty) {
         Toast.info('短视频热门歌电台暂时没有可播放歌曲');
         return;
       }
+      setState(() {
+        _shortVideoFmPreviewSongs = songs;
+        _hasRequestedShortVideoFmPreview = true;
+      });
       await widget.player.playSong(songs.first, queue: songs);
     } catch (error) {
       if (mounted) {
