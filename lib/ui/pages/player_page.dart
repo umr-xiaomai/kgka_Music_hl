@@ -178,8 +178,8 @@ Future<void> _showAudioQualityPicker(
 
 class _PlayerBodyState extends State<_PlayerBody> {
   static const _posterPage = 0;
-  static const _queuePage = 1;
-  static const _lyricPage = 2;
+  static const _lyricPage = 1;
+  static const _queuePage = 2;
 
   final _pageController = PageController();
   var _page = 0;
@@ -243,20 +243,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
                       onArtistTap: _openArtist,
                       compact: isWatch,
                     ),
-                  if (!isCarLayout)
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        isWatch ? 8 : 20,
-                        0,
-                        isWatch ? 8 : 20,
-                        isWatch ? 4 : 6,
-                      ),
-                      child: _PageDots(
-                        page: _page,
-                        onSelected: _goToPage,
-                        compact: isWatch,
-                      ),
-                    ),
                   Expanded(
                     child: isCarLayout
                         ? ExcludeSemantics(
@@ -288,6 +274,15 @@ class _PlayerBodyState extends State<_PlayerBody> {
                                       _page == _posterPage || _pageScrolling,
                                   isWatch: isWatch,
                                 ),
+                                _LyricPlayerPage(
+                                  key: const PageStorageKey(
+                                    'lyric-player-page',
+                                  ),
+                                  player: widget.player,
+                                  song: widget.song,
+                                  isPageVisible: _lyricPageVisible,
+                                  isWatch: isWatch,
+                                ),
                                 Theme(
                                   data: ThemeData.dark(useMaterial3: true),
                                   child: Material(
@@ -300,15 +295,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
                                       auth: widget.auth,
                                     ),
                                   ),
-                                ),
-                                _LyricPlayerPage(
-                                  key: const PageStorageKey(
-                                    'lyric-player-page',
-                                  ),
-                                  player: widget.player,
-                                  song: widget.song,
-                                  isPageVisible: _lyricPageVisible,
-                                  isWatch: isWatch,
                                 ),
                               ],
                             ),
@@ -3087,86 +3073,6 @@ class _CommentEntry extends StatelessWidget {
               ),
             ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PageDots extends StatelessWidget {
-  const _PageDots({
-    required this.page,
-    required this.onSelected,
-    this.compact = false,
-  });
-
-  static const _labels = ['播放封面', '播放队列', '歌词'];
-  final int page;
-  final ValueChanged<int> onSelected;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final labels = compact ? const ['封面', '队列', '歌词'] : _labels;
-    return Align(
-      alignment: Alignment.center,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Container(
-          height: compact ? 30 : 36,
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: .09),
-            borderRadius: BorderRadius.circular(99),
-            border: Border.all(color: Colors.white.withValues(alpha: .12)),
-          ),
-          child: Row(
-            children: List.generate(_labels.length, (index) {
-              final active = index == page;
-              return Expanded(
-                child: Tooltip(
-                  message: _labels[index],
-                  child: Semantics(
-                    button: true,
-                    selected: active,
-                    label: _labels[index],
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(99),
-                        onTap: () => onSelected(index),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: active
-                                ? Colors.white.withValues(alpha: .94)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Text(
-                            labels[index],
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: active
-                                  ? const Color(0xFF111216)
-                                  : Colors.white.withValues(alpha: .54),
-                              fontSize: compact ? 10 : 12,
-                              fontWeight: active
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }),
-          ),
         ),
       ),
     );

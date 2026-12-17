@@ -85,7 +85,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
   }
 
-  testWidgets('one swipe opens the queue and locate jumps to a distant track', (
+  testWidgets('swipe opens lyrics then queue and locate jumps to a distant track', (
     tester,
   ) async {
     setScreen(tester);
@@ -107,6 +107,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final pages = find.byType(PageView);
+    // 页面顺序：封面 → 歌词 → 播放队列（已移除顶部三 tab 导航栏）。
+    await tester.drag(pages, const Offset(-365, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无歌词').hitTestable(), findsOneWidget);
     await tester.drag(pages, const Offset(-365, 0));
     await tester.pumpAndSettle();
     final queue = find.byType(PlayerQueueView);
@@ -132,10 +136,10 @@ void main() {
       isTrue,
     );
 
-    await tester.tap(find.byTooltip('歌词'));
+    // 向左滑两次回到封面页。
+    await tester.drag(pages, const Offset(365, 0));
     await tester.pumpAndSettle();
-    expect(find.text('暂无歌词').hitTestable(), findsOneWidget);
-    await tester.tap(find.byTooltip('播放封面'));
+    await tester.drag(pages, const Offset(365, 0));
     await tester.pumpAndSettle();
     expect(find.byTooltip('播放列表').hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
