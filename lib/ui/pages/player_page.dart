@@ -625,10 +625,34 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
   }
 }
 
+const _lyricDisplayModeKey = 'settings.lyric_display_mode';
+
 enum _LyricDisplayMode {
   lyricsWithTranslation,
   lyricsOnly,
   lyricsWithRomanization,
+}
+
+_LyricDisplayMode _parseLyricDisplayMode(String? raw) {
+  for (final mode in _LyricDisplayMode.values) {
+    if (mode.name == raw) return mode;
+  }
+  return _LyricDisplayMode.lyricsWithTranslation;
+}
+
+/// 根据当前歌曲实际具备的音轨计算本次生效的显示模式，不覆写用户的偏好设置。
+_LyricDisplayMode _resolveLyricDisplayMode(
+  List<LyricLine> lyrics,
+  _LyricDisplayMode preferred,
+) {
+  final availableModes = _availableLyricDisplayModes(lyrics);
+  if (availableModes.isEmpty) {
+    return _LyricDisplayMode.lyricsOnly;
+  }
+  if (availableModes.contains(preferred)) {
+    return preferred;
+  }
+  return _LyricDisplayMode.lyricsOnly;
 }
 
 List<_LyricDisplayMode> _availableLyricDisplayModes(List<LyricLine> lyrics) {
@@ -1241,15 +1265,15 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   /// 上次的准备状态快照：isPreparing 变化时也要刷新（"正在准备音乐..."->"暂无歌词"）。
   bool _lastPreparing = false;
   double _lyricScale = 1.0;
-  late _LyricDisplayMode _displayMode;
+  _LyricDisplayMode _preferredDisplayMode =
+      _LyricDisplayMode.lyricsWithTranslation;
 
   @override
   void initState() {
     super.initState();
     _loadedLyrics = widget.lyrics;
     _lastPreparing = widget.player.isPreparing;
-    _displayMode = _initialDisplayMode(_loadedLyrics);
-    _loadLyricScale();
+    _loadLyricPreferences();
     _lyricController = LyricController();
     _lyricController.setOnTapLineCallback((position) {
       widget.player.seek(position);
@@ -1264,11 +1288,18 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     _syncTicker();
   }
 
-  Future<void> _loadLyricScale() async {
+  Future<void> _loadLyricPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    if (mounted) {
-      setState(() => _lyricScale = prefs.getDouble(_lyricScaleKey) ?? 1.0);
-    }
+    if (!mounted) return;
+    final scale = prefs.getDouble(_lyricScaleKey) ?? 1.0;
+    final preferred = _parseLyricDisplayMode(
+      prefs.getString(_lyricDisplayModeKey),
+    );
+    setState(() {
+      _lyricScale = scale;
+      _preferredDisplayMode = preferred;
+      _syncLyrics();
+    });
   }
 
   Future<void> _setLyricScale(double scale) async {
@@ -1278,29 +1309,25 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     await prefs.setDouble(_lyricScaleKey, clamped);
   }
 
-  _LyricDisplayMode _initialDisplayMode(List<LyricLine> lyrics) {
-    final modes = _availableLyricDisplayModes(lyrics);
-    return modes.isNotEmpty ? modes.first : _LyricDisplayMode.lyricsOnly;
-  }
-
-  _LyricDisplayMode _normalizeDisplayMode(
-    List<LyricLine> lyrics,
-    _LyricDisplayMode currentMode,
-  ) {
-    final modes = _availableLyricDisplayModes(lyrics);
-    if (modes.contains(currentMode)) return currentMode;
-    return modes.isNotEmpty ? modes.first : _LyricDisplayMode.lyricsOnly;
+  Future<void> _setPreferredDisplayMode(_LyricDisplayMode mode) async {
+    setState(() {
+      _preferredDisplayMode = mode;
+      _syncLyrics();
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_lyricDisplayModeKey, mode.name);
   }
 
   void _toggleDisplayMode() {
     final modes = _availableLyricDisplayModes(_loadedLyrics);
     if (modes.length <= 1) return;
-    final idx = modes.indexOf(_displayMode);
+    final effective = _resolveLyricDisplayMode(
+      _loadedLyrics,
+      _preferredDisplayMode,
+    );
+    final idx = modes.indexOf(effective);
     final nextIdx = idx >= 0 ? (idx + 1) % modes.length : 0;
-    setState(() {
-      _displayMode = modes[nextIdx];
-      _syncLyrics();
-    });
+    unawaited(_setPreferredDisplayMode(modes[nextIdx]));
   }
 
   @override
@@ -1313,7 +1340,6 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     if (oldWidget.songHash != widget.songHash ||
         oldWidget.lyrics != widget.lyrics) {
       _loadedLyrics = widget.lyrics;
-      _displayMode = _normalizeDisplayMode(_loadedLyrics, _displayMode);
       _syncLyrics();
     }
     _syncTicker();
@@ -1343,7 +1369,6 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     if (changed) {
       _loadedLyrics = current;
       _lastPreparing = widget.player.isPreparing;
-      _displayMode = _normalizeDisplayMode(_loadedLyrics, _displayMode);
       setState(() {
         _syncLyrics();
         _syncTicker();
@@ -1356,7 +1381,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   void _syncLyrics() {
     final lyrics = _loadedLyrics;
     if (lyrics.isNotEmpty) {
-      final mode = _normalizeDisplayMode(lyrics, _displayMode);
+      final mode = _resolveLyricDisplayMode(lyrics, _preferredDisplayMode);
       final model = convertToFlutterLyricModel(
         lyrics,
         showTranslation: mode == _LyricDisplayMode.lyricsWithTranslation,
@@ -1411,7 +1436,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     final translationFontSize = (widget.compact ? 14.0 : 18.0) * _lyricScale;
     final availableModes = _availableLyricDisplayModes(lyrics);
     final canToggleMode = availableModes.length > 1;
-    final displayMode = _normalizeDisplayMode(lyrics, _displayMode);
+    final displayMode = _resolveLyricDisplayMode(lyrics, _preferredDisplayMode);
 
     return Stack(
       children: [
@@ -2283,7 +2308,8 @@ class _LyricPlayerPage extends StatefulWidget {
 
 class _LyricPlayerPageState extends State<_LyricPlayerPage>
     with AutomaticKeepAliveClientMixin {
-  late _LyricDisplayMode _displayMode;
+  _LyricDisplayMode _preferredDisplayMode =
+      _LyricDisplayMode.lyricsWithTranslation;
   List<LyricLine> _lastLyrics = const [];
 
   /// 歌词字体缩放倍率（持久化）。
@@ -2302,8 +2328,7 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     _lastLyrics = widget.player.lyrics;
     _lastLyricBlurEnabled = widget.player.lyricBlurEnabled;
     _lastIsPreparing = widget.player.isPreparing;
-    _displayMode = _initialLyricDisplayMode(_lastLyrics);
-    _loadLyricScale();
+    _loadLyricPreferences();
     widget.player.addListener(_onPlayerLyricsChanged);
   }
 
@@ -2324,17 +2349,19 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
       _lastLyrics = widget.player.lyrics;
       _lastLyricBlurEnabled = widget.player.lyricBlurEnabled;
       _lastIsPreparing = widget.player.isPreparing;
-      setState(() {
-        _displayMode = _normalizeLyricDisplayMode(_lastLyrics, _displayMode);
-      });
+      setState(() {});
     }
   }
 
-  Future<void> _loadLyricScale() async {
+  Future<void> _loadLyricPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    if (mounted) {
-      setState(() => _lyricScale = prefs.getDouble(_lyricScaleKey) ?? 1.0);
-    }
+    if (!mounted) return;
+    setState(() {
+      _lyricScale = prefs.getDouble(_lyricScaleKey) ?? 1.0;
+      _preferredDisplayMode = _parseLyricDisplayMode(
+        prefs.getString(_lyricDisplayModeKey),
+      );
+    });
   }
 
   Future<void> _setLyricScale(double scale) async {
@@ -2342,6 +2369,12 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     setState(() => _lyricScale = clamped);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_lyricScaleKey, clamped);
+  }
+
+  Future<void> _setPreferredDisplayMode(_LyricDisplayMode mode) async {
+    setState(() => _preferredDisplayMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_lyricDisplayModeKey, mode.name);
   }
 
   @override
@@ -2354,33 +2387,6 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
       oldWidget.player.removeListener(_onPlayerLyricsChanged);
       widget.player.addListener(_onPlayerLyricsChanged);
     }
-    if (oldWidget.song.hash != widget.song.hash ||
-        oldWidget.player.lyrics != widget.player.lyrics) {
-      _displayMode = _normalizeLyricDisplayMode(
-        widget.player.lyrics,
-        _displayMode,
-      );
-    }
-  }
-
-  _LyricDisplayMode _initialLyricDisplayMode(List<LyricLine> lyrics) {
-    final availableModes = _availableLyricDisplayModes(lyrics);
-    return availableModes.isNotEmpty
-        ? availableModes.first
-        : _LyricDisplayMode.lyricsOnly;
-  }
-
-  _LyricDisplayMode _normalizeLyricDisplayMode(
-    List<LyricLine> lyrics,
-    _LyricDisplayMode currentMode,
-  ) {
-    final availableModes = _availableLyricDisplayModes(lyrics);
-    if (availableModes.contains(currentMode)) {
-      return currentMode;
-    }
-    return availableModes.isNotEmpty
-        ? availableModes.first
-        : _LyricDisplayMode.lyricsOnly;
   }
 
   void _toggleLyricDisplayMode() {
@@ -2389,11 +2395,15 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
       return;
     }
 
-    final currentIndex = availableModes.indexOf(_displayMode);
+    final effective = _resolveLyricDisplayMode(
+      widget.player.lyrics,
+      _preferredDisplayMode,
+    );
+    final currentIndex = availableModes.indexOf(effective);
     final nextIndex = currentIndex >= 0
         ? (currentIndex + 1) % availableModes.length
         : 0;
-    setState(() => _displayMode = availableModes[nextIndex]);
+    unawaited(_setPreferredDisplayMode(availableModes[nextIndex]));
   }
 
   @override
@@ -2401,9 +2411,9 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     super.build(context);
     final availableModes = _availableLyricDisplayModes(widget.player.lyrics);
     final canToggleLyricDisplayMode = availableModes.length > 1;
-    final displayMode = _normalizeLyricDisplayMode(
+    final displayMode = _resolveLyricDisplayMode(
       widget.player.lyrics,
-      _displayMode,
+      _preferredDisplayMode,
     );
 
     return Padding(

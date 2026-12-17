@@ -542,4 +542,73 @@ void main() {
     expect(player.playerGameEnabled, isFalse);
     expect(find.byTooltip('音乐游戏'), findsNothing);
   });
+
+  testWidgets('播放无翻译歌曲后再播有翻译歌曲，翻译开关记忆不丢失且可持久化', (tester) async {
+    final translatedLyrics = List.generate(
+      10,
+      (i) => LyricLine(
+        time: Duration(seconds: i * 3),
+        text: 'Line $i',
+        translation: '翻译 $i',
+      ),
+    );
+    final plainLyrics = List.generate(
+      10,
+      (i) => LyricLine(time: Duration(seconds: i * 3), text: 'Plain $i'),
+    );
+
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    player.lyrics = translatedLyrics;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    await swipe(tester, -340);
+
+    expect(find.byTooltip('切换歌词模式（当前：歌词 + 翻译）'), findsOneWidget);
+
+    // 切到加载中空歌词，再切到无翻译歌曲
+    player.lyrics = const [];
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    player.currentSong = Song(
+      id: 'song2',
+      title: '纯歌词歌曲',
+      artist: '歌手',
+      hash: 'plain',
+    );
+    player.lyrics = plainLyrics;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('切换歌词模式（当前：歌词 + 翻译）'), findsNothing);
+
+    // 再切回有翻译的歌曲：应自动恢复“歌词 + 翻译”
+    player.currentSong = Song(
+      id: 'song3',
+      title: '翻译歌曲',
+      artist: '歌手',
+      hash: 'trans2',
+    );
+    player.lyrics = translatedLyrics;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('切换歌词模式（当前：歌词 + 翻译）'), findsOneWidget);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    expect(controller.lyricNotifier.value?.lines.first.translation, '翻译 0');
+
+    // 用户主动关闭翻译 -> 经无翻译歌曲切回后仍保持“仅歌词”，并持久化
+    await tester.tap(find.byTooltip('切换歌词模式（当前：歌词 + 翻译）'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('切换歌词模式（当前：仅歌词）'), findsOneWidget);
+
+    player.lyrics = plainLyrics;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    player.lyrics = translatedLyrics;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('切换歌词模式（当前：仅歌词）'), findsOneWidget);
+    expect(controller.lyricNotifier.value?.lines.first.translation, isNull);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('settings.lyric_display_mode'), 'lyricsOnly');
+  });
 }
