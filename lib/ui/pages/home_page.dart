@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import '../widgets/app_feedback.dart';
@@ -18,6 +19,7 @@ import '../../services/music_api.dart';
 import '../widgets/app_update_widgets.dart';
 import '../widgets/artwork.dart';
 import '../widgets/favorite_button.dart';
+import '../widgets/cover_palette.dart';
 import '../widgets/now_playing_badge.dart';
 import '../widgets/toast.dart';
 import 'artist_detail_page.dart';
@@ -708,14 +710,9 @@ class _HomePageState extends State<HomePage> {
                                 _personalFmPreviewSongs.isEmpty
                                 ? null
                                 : _personalFmPreviewSongs.first,
-                            onShortVideoFmPlay: _startShortVideoFm,
-                            isShortVideoFmLoading:
-                                _isStartingShortVideoFm ||
-                                _isLoadingShortVideoFmPreview,
-                            shortVideoFmPreviewSong:
-                                _shortVideoFmPreviewSongs.isEmpty
-                                ? null
-                                : _shortVideoFmPreviewSongs.first,
+                            personalFmPreviewSongs: _personalFmPreviewSongs,
+                            shortVideoFmPreviewSongs:
+                                _shortVideoFmPreviewSongs,
                           ),
                         ),
                       ),
@@ -1270,9 +1267,8 @@ class _RecommendContentView extends StatelessWidget {
     required this.onPersonalFmPlay,
     required this.isPersonalFmLoading,
     required this.personalFmPreviewSong,
-    required this.onShortVideoFmPlay,
-    required this.isShortVideoFmLoading,
-    required this.shortVideoFmPreviewSong,
+    required this.personalFmPreviewSongs,
+    required this.shortVideoFmPreviewSongs,
   });
 
   final _HomeData data;
@@ -1288,9 +1284,8 @@ class _RecommendContentView extends StatelessWidget {
   final VoidCallback onPersonalFmPlay;
   final bool isPersonalFmLoading;
   final Song? personalFmPreviewSong;
-  final VoidCallback onShortVideoFmPlay;
-  final bool isShortVideoFmLoading;
-  final Song? shortVideoFmPreviewSong;
+  final List<Song> personalFmPreviewSongs;
+  final List<Song> shortVideoFmPreviewSongs;
 
   @override
   Widget build(BuildContext context) {
@@ -1302,14 +1297,15 @@ class _RecommendContentView extends StatelessWidget {
       if (!isCarMode) ...[
         _DiscoveryHeroRail(
           player: player,
-          playlists: data.playlists,
+          songs: personalFmPreviewSongs.isNotEmpty
+              ? personalFmPreviewSongs
+              : (shortVideoFmPreviewSongs.isNotEmpty
+                    ? shortVideoFmPreviewSongs
+                    : data.daily.songs),
           onPersonalFmPlay: onPersonalFmPlay,
           isPersonalFmLoading: isPersonalFmLoading,
           personalFmPreviewSong: personalFmPreviewSong,
-          onShortVideoFmPlay: onShortVideoFmPlay,
-          isShortVideoFmLoading: isShortVideoFmLoading,
-          shortVideoFmPreviewSong: shortVideoFmPreviewSong,
-          onOpenPlaylist: onOpenPlaylist,
+          onPlay: onPlay,
         ),
         const SizedBox(height: AppSpacing.xxl),
       ],
@@ -1416,71 +1412,95 @@ class _RecommendContentView extends StatelessWidget {
 }
 
 /// 首页顶部横向推荐带：红心 Radio 卡片 + 短视频热歌 + 圆形歌单封面。
-class _DiscoveryHeroRail extends StatelessWidget {
+class _DiscoveryHeroRail extends StatefulWidget {
   const _DiscoveryHeroRail({
     required this.player,
-    required this.playlists,
+    required this.songs,
     required this.onPersonalFmPlay,
     required this.isPersonalFmLoading,
     required this.personalFmPreviewSong,
-    required this.onShortVideoFmPlay,
-    required this.isShortVideoFmLoading,
-    required this.shortVideoFmPreviewSong,
-    required this.onOpenPlaylist,
+    required this.onPlay,
   });
 
   final PlayerController player;
-  final List<PlaylistSummary> playlists;
+  final List<Song> songs;
   final VoidCallback onPersonalFmPlay;
   final bool isPersonalFmLoading;
   final Song? personalFmPreviewSong;
-  final VoidCallback onShortVideoFmPlay;
-  final bool isShortVideoFmLoading;
-  final Song? shortVideoFmPreviewSong;
-  final ValueChanged<PlaylistSummary> onOpenPlaylist;
+  final void Function(Song song, List<Song> queue) onPlay;
+
+  @override
+  State<_DiscoveryHeroRail> createState() => _DiscoveryHeroRailState();
+}
+
+class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
+  int _selectedIndex = 0;
+
+  @override
+  void didUpdateWidget(covariant _DiscoveryHeroRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.songs.isEmpty) {
+      _selectedIndex = 0;
+    } else if (_selectedIndex >= widget.songs.length) {
+      _selectedIndex = widget.songs.length - 1;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: player,
+      animation: widget.player,
       builder: (context, _) {
-        final currentFmSong = player.isPersonalFmActive
-            ? player.currentSong
-            : personalFmPreviewSong;
-        final fmLoading = isPersonalFmLoading || player.isLoadingPersonalFm;
-        final fmPlaying = player.isPersonalFmActive && player.isPlaying;
-        final circles = playlists.take(6).toList();
+        final currentFmSong = widget.player.isPersonalFmActive
+            ? widget.player.currentSong
+            : null;
+        final selectedSong = widget.songs.isEmpty
+            ? null
+            : widget.songs[_selectedIndex.clamp(0, widget.songs.length - 1)];
+        final heroSong =
+            currentFmSong ?? selectedSong ?? widget.personalFmPreviewSong;
+        final fmLoading =
+            widget.isPersonalFmLoading || widget.player.isLoadingPersonalFm;
+        final fmPlaying =
+            widget.player.isPersonalFmActive && widget.player.isPlaying;
 
         return SizedBox(
           height: 150,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.zero,
+          child: Stack(
+            clipBehavior: Clip.none,
             children: [
-              _RadioCard(
-                subtitle: currentFmSong == null
-                    ? '根据你的口味持续更新'
-                    : '${currentFmSong.artist} - ${currentFmSong.title}',
-                loading: fmLoading,
-                playing: fmPlaying,
-                onTap: fmLoading ? null : onPersonalFmPlay,
-              ),
-              const SizedBox(width: AppSpacing.md),
-              _ShortVideoCircle(
-                subtitle: shortVideoFmPreviewSong == null
-                    ? '短视频热门歌'
-                    : '${shortVideoFmPreviewSong!.artist} - ${shortVideoFmPreviewSong!.title}',
-                loading: isShortVideoFmLoading,
-                onTap: isShortVideoFmLoading ? null : onShortVideoFmPlay,
-              ),
-              for (final playlist in circles) ...[
-                const SizedBox(width: AppSpacing.md),
-                _CircleCover(
-                  coverUrl: playlist.coverUrl,
-                  tooltip: playlist.title,
-                  onTap: () => onOpenPlaylist(playlist),
+              // 左侧红心 Radio 卡片固定不动；右侧歌曲封面卡片可横向滑动，
+              // 第一张圆形封面有一半压在卡片下方，卡片右侧磨砂透出模糊封面。
+              Positioned(
+                left: 178 - 75,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: _SongCoverCarousel(
+                  songs: widget.songs,
+                  onSelected: (index) {
+                    if (index != _selectedIndex) {
+                      setState(() => _selectedIndex = index);
+                    }
+                  },
+                  onPlay: widget.onPlay,
                 ),
-              ],
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 178,
+                child: _RadioCard(
+                  subtitle: heroSong == null
+                      ? '根据你的口味持续更新'
+                      : '${heroSong.artist} - ${heroSong.title}',
+                  coverUrl: heroSong?.coverUrl,
+                  loading: fmLoading,
+                  playing: fmPlaying,
+                  onTap: fmLoading ? null : widget.onPersonalFmPlay,
+                ),
+              ),
             ],
           ),
         );
@@ -1489,215 +1509,308 @@ class _DiscoveryHeroRail extends StatelessWidget {
   }
 }
 
-class _RadioCard extends StatelessWidget {
+/// 横向滑动的歌曲封面卡片：松手吸附到最近的歌曲并播放。
+class _SongCoverCarousel extends StatefulWidget {
+  const _SongCoverCarousel({
+    required this.songs,
+    required this.onPlay,
+    this.onSelected,
+  });
+
+  final List<Song> songs;
+  final void Function(Song song, List<Song> queue) onPlay;
+  final ValueChanged<int>? onSelected;
+
+  @override
+  State<_SongCoverCarousel> createState() => _SongCoverCarouselState();
+}
+
+class _SongCoverCarouselState extends State<_SongCoverCarousel> {
+  static const _itemExtent = 162.0; // 150 圆形封面 + 12 间距
+
+  final _scrollController = ScrollController();
+  int _currentIndex = 0;
+  int _lastPlayedIndex = 0;
+
+  @override
+  void didUpdateWidget(covariant _SongCoverCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final maxIndex = widget.songs.isEmpty ? 0 : widget.songs.length - 1;
+    _currentIndex = _currentIndex.clamp(0, maxIndex);
+    _lastPlayedIndex = _lastPlayedIndex.clamp(0, maxIndex);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _playIndex(int index) {
+    if (index < 0 || index >= widget.songs.length) return;
+    if (index == _lastPlayedIndex) return;
+    _lastPlayedIndex = index;
+    widget.onPlay(widget.songs[index], widget.songs);
+  }
+
+  void _onScrollEnd() {
+    if (!_scrollController.hasClients || widget.songs.isEmpty) return;
+    final position = _scrollController.position;
+    final maxExtent = position.maxScrollExtent;
+    final offset = position.pixels.clamp(0.0, maxExtent);
+    var index = (offset / _itemExtent).round();
+    index = index.clamp(0, widget.songs.length - 1);
+    final target = (index * _itemExtent).clamp(0.0, maxExtent);
+    if ((offset - target).abs() > 0.5) {
+      _scrollController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (index != _currentIndex) {
+      setState(() => _currentIndex = index);
+      widget.onSelected?.call(index);
+    }
+    _playIndex(index);
+  }
+
+  void _onTapIndex(int index) {
+    if (index == _currentIndex) {
+      widget.onSelected?.call(index);
+      _lastPlayedIndex = -1;
+      _playIndex(index);
+      return;
+    }
+    if (!_scrollController.hasClients) return;
+    final target = (index * _itemExtent).clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
+    );
+    _scrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.songs.isEmpty) return const SizedBox.shrink();
+    return NotificationListener<ScrollEndNotification>(
+      onNotification: (notification) {
+        if (notification.depth == 0) _onScrollEnd();
+        return false;
+      },
+      child: ListView.builder(
+        controller: _scrollController,
+        scrollDirection: Axis.horizontal,
+        physics: const ClampingScrollPhysics(),
+        padding: EdgeInsets.zero,
+        itemExtent: _itemExtent,
+        itemCount: widget.songs.length,
+        itemBuilder: (context, index) {
+          final song = widget.songs[index];
+          return Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: GestureDetector(
+              onTap: () => _onTapIndex(index),
+              child: Tooltip(
+                message: '${song.title} - ${song.artist}',
+                child: ClipOval(
+                  child: Artwork(
+                    url: song.coverUrl,
+                    size: 150,
+                    borderRadius: 150,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _RadioCard extends StatefulWidget {
   const _RadioCard({
     required this.subtitle,
+    required this.coverUrl,
     required this.loading,
     required this.playing,
     required this.onTap,
   });
 
   final String subtitle;
+  final String? coverUrl;
   final bool loading;
   final bool playing;
   final VoidCallback? onTap;
 
   @override
+  State<_RadioCard> createState() => _RadioCardState();
+}
+
+class _RadioCardState extends State<_RadioCard> {
+  static const _fallbackAccent = Color(0xFFFF8A3D);
+
+  Color? _accent;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshAccent();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RadioCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.coverUrl != widget.coverUrl) {
+      _refreshAccent();
+    }
+  }
+
+  Future<void> _refreshAccent() async {
+    final url = widget.coverUrl;
+    final color = await CoverPalette.colorFor(url);
+    if (!mounted || widget.coverUrl != url) return;
+    setState(() => _accent = color);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 178,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
+    final accent = _accent ?? _fallbackAccent;
+    final light = Color.lerp(accent, Colors.white, .62)!;
+    final lighter = Color.lerp(accent, Colors.white, .84)!;
+    final subtitleColor = Color.lerp(accent, Colors.black, .55)!;
+    final playColor = Color.lerp(accent, Colors.black, .28)!;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        onTap: widget.onTap,
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(AppRadius.xl),
-          onTap: onTap,
-          child: Ink(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.xl),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFFDCC2), Color(0xFFFFF4EA)],
+          child: Stack(
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 110,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [light, lighter],
+                    ),
+                  ),
+                ),
               ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Text(
-                        '红心',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          height: 1.05,
-                          color: Color(0xFF2A1A12),
+              // 右侧与封面圆重叠的 75px 做磨砂模糊，让封面透出柔和效果。
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: 75,
+                child: IgnorePointer(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            lighter.withValues(alpha: .74),
+                            lighter.withValues(alpha: .34),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 5),
-                      Icon(
-                        Icons.favorite_rounded,
-                        size: 18,
-                        color: const Color(0xFFFF7A59).withValues(alpha: .9),
-                      ),
-                    ],
-                  ),
-                  const Text(
-                    'Radio',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                      height: 1.05,
-                      color: Color(0xFF2A1A12),
                     ),
                   ),
-                  const Spacer(),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF7A6255),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          '红心',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
+                            height: 1.05,
+                            color: Color(0xFF2A1A12),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Icon(
+                          Icons.favorite_rounded,
+                          size: 18,
+                          color: const Color(0xFFFF7A59).withValues(alpha: .9),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.bottomRight,
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFFF8A3D),
-                        shape: BoxShape.circle,
+                    const Text(
+                      'Radio',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                        height: 1.05,
+                        color: Color(0xFF2A1A12),
                       ),
-                      alignment: Alignment.center,
-                      child: loading
-                          ? const SizedBox.square(
-                              dimension: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
+                    ),
+                    const Spacer(),
+                    Text(
+                      widget.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: subtitleColor,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.bottomRight,
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: playColor,
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: widget.loading
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Icon(
+                                widget.playing
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
                                 color: Colors.white,
+                                size: 24,
                               ),
-                            )
-                          : Icon(
-                              playing
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 24,
-                            ),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ShortVideoCircle extends StatelessWidget {
-  const _ShortVideoCircle({
-    required this.subtitle,
-    required this.loading,
-    required this.onTap,
-  });
-
-  final String subtitle;
-  final bool loading;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: '短视频热歌',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: onTap,
-          child: Ink(
-            width: 150,
-            height: 150,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  colorScheme.primary.withValues(alpha: .22),
-                  colorScheme.surfaceContainerHighest,
-                ],
-              ),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (loading)
-                  const SizedBox.square(
-                    dimension: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  )
-                else
-                  Icon(
-                    Icons.local_fire_department_rounded,
-                    size: 34,
-                    color: colorScheme.primary,
-                  ),
-                const SizedBox(height: 6),
-                const Text(
-                  '短视频热歌',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CircleCover extends StatelessWidget {
-  const _CircleCover({
-    required this.coverUrl,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final String? coverUrl;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        child: ClipOval(
-          child: Artwork(url: coverUrl, size: 150, borderRadius: 150),
         ),
       ),
     );
