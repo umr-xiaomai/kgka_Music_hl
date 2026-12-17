@@ -23,7 +23,6 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
-import 'rank_page.dart';
 import 'search_page.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/download_controller.dart';
@@ -780,16 +779,6 @@ class _RecommendHeader extends StatelessWidget {
     final headerActions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton.outlined(
-          tooltip: '排行榜',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => RankPage(api: api, auth: auth, player: player),
-            ),
-          ),
-          icon: const Icon(Icons.leaderboard_rounded, size: 20),
-        ),
-        const SizedBox(width: AppSpacing.sm),
         IconButton.outlined(
           tooltip: '设置',
           onPressed: onSettingsTap,

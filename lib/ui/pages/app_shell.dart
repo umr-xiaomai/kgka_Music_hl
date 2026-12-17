@@ -54,7 +54,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin {
-  var _index = 1; // 0=我的, 1=推荐(首页), 2=电台
+  var _index = 1; // 0=我的, 1=推荐(首页), 2=电台, 3=排行榜
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   // 播放页覆盖层
@@ -194,18 +194,20 @@ class _AppShellState extends State<AppShell>
     );
   }
 
-  /// 竖屏/侧栏页面索引：0=首页(推荐)、1=电台、2=我的。
+  /// 竖屏/侧栏页面索引：0=首页(推荐)、1=排行榜、2=电台、3=我的。
   int _getPortraitIndex() {
-    if (_index == 0) return 2;
-    if (_index == 2) return 1;
-    return 0;
+    if (_index == 1) return 0;
+    if (_index == 3) return 1;
+    if (_index == 2) return 2;
+    return 3;
   }
 
   void _setPortraitIndex(int index) {
     setState(() {
       _index = switch (index) {
         0 => 1,
-        1 => 2,
+        1 => 3,
+        2 => 2,
         _ => 0,
       };
     });
@@ -290,6 +292,13 @@ class _AppShellState extends State<AppShell>
                               player: widget.player,
                             );
 
+                            final rankPage = RankPage(
+                              api: widget.api,
+                              auth: widget.auth,
+                              player: widget.player,
+                              embedded: true,
+                            );
+
                             final libraryPage = LibraryPage(
                               api: widget.api,
                               auth: widget.auth,
@@ -299,10 +308,16 @@ class _AppShellState extends State<AppShell>
                               localMusic: widget.localMusic,
                             );
 
-                            final pages = [homePage, libraryPage, radioPage];
+                            final pages = [
+                              homePage,
+                              libraryPage,
+                              radioPage,
+                              rankPage,
+                            ];
                             final activePageIndex = switch (_index) {
                               0 => 1,
                               2 => 2,
+                              3 => 3,
                               _ => 0,
                             };
 
@@ -350,6 +365,13 @@ class _AppShellState extends State<AppShell>
 
     final radioPage = RadioPage(api: widget.api, player: widget.player);
 
+    final rankPage = RankPage(
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      embedded: true,
+    );
+
     final libraryPage = LibraryPage(
       api: widget.api,
       auth: widget.auth,
@@ -359,7 +381,7 @@ class _AppShellState extends State<AppShell>
       localMusic: widget.localMusic,
     );
 
-    final pages = [homePage, radioPage, libraryPage];
+    final pages = [homePage, rankPage, radioPage, libraryPage];
 
     Widget mainContent = Stack(
       children: [
@@ -387,7 +409,6 @@ class _AppShellState extends State<AppShell>
             currentIndex: portraitIndex,
             auth: widget.auth,
             onTap: _setPortraitIndex,
-            onSearch: () => _openSearch(context),
             onSettings: () => _openSettings(context),
           ),
           Expanded(child: mainContent),
@@ -414,23 +435,10 @@ class _AppShellState extends State<AppShell>
               ? null
               : _KaBottomDock(
                   currentIndex: portraitIndex,
-                  onSearch: () => _openSearch(context),
                   onTap: _setPortraitIndex,
                   player: widget.player,
                   onOpenPlayer: _openPlayer,
                 ),
-        ),
-      ),
-    );
-  }
-
-  void _openSearch(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SearchPage(
-          api: widget.api,
-          auth: widget.auth,
-          player: widget.player,
         ),
       ),
     );
@@ -453,7 +461,7 @@ class _AppShellState extends State<AppShell>
   }
 
   Widget _buildCarTopNavBar(BuildContext context, ColorScheme colorScheme) {
-    final tabs = ['我的', '推荐', '电台'];
+    final tabs = ['我的', '推荐', '电台', '排行榜'];
     final topInset = MediaQuery.paddingOf(context).top;
     return Container(
       // 顶部加上状态栏高度，避免导航栏内容被状态栏遮挡
@@ -560,23 +568,6 @@ class _AppShellState extends State<AppShell>
                 ],
               ),
             ),
-          ),
-          // Rank Icon
-          IconButton(
-            tooltip: '排行榜',
-            iconSize: 28,
-            icon: const Icon(Icons.leaderboard_rounded),
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => RankPage(
-                    api: widget.api,
-                    auth: widget.auth,
-                    player: widget.player,
-                  ),
-                ),
-              );
-            },
           ),
           // Settings Icon
           IconButton(
@@ -749,14 +740,12 @@ class _KaNavigationRail extends StatelessWidget {
     required this.currentIndex,
     required this.auth,
     required this.onTap,
-    required this.onSearch,
     required this.onSettings,
   });
 
   final int currentIndex;
   final AuthController auth;
   final ValueChanged<int> onTap;
-  final VoidCallback onSearch;
   final VoidCallback onSettings;
 
   @override
@@ -799,27 +788,27 @@ class _KaNavigationRail extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         _KaRailDestination(
-                          label: '搜索',
-                          icon: Icons.search_rounded,
-                          selectedIcon: Icons.search_rounded,
-                          selected: false,
-                          onTap: onSearch,
+                          label: '排行榜',
+                          icon: Icons.leaderboard_rounded,
+                          selectedIcon: Icons.leaderboard_rounded,
+                          selected: currentIndex == 1,
+                          onTap: () => onTap(1),
                         ),
                         const SizedBox(height: 4),
                         _KaRailDestination(
                           label: '电台',
                           icon: Icons.radio_rounded,
                           selectedIcon: Icons.radio_rounded,
-                          selected: currentIndex == 1,
-                          onTap: () => onTap(1),
+                          selected: currentIndex == 2,
+                          onTap: () => onTap(2),
                         ),
                         const SizedBox(height: 4),
                         _KaRailDestination(
                           label: '我的',
                           icon: Icons.library_music_outlined,
                           selectedIcon: Icons.library_music_rounded,
-                          selected: currentIndex == 2,
-                          onTap: () => onTap(2),
+                          selected: currentIndex == 3,
+                          onTap: () => onTap(3),
                         ),
                         const SizedBox(height: 12),
                         _KaRailDestination(
@@ -917,18 +906,16 @@ class _KaRailDestination extends StatelessWidget {
   }
 }
 
-/// 移动端胶囊底栏：首页、搜索、中央唱片、电台、我的。
+/// 移动端胶囊底栏：首页、排行榜、中央唱片、电台、我的。
 class _KaBottomDock extends StatelessWidget {
   const _KaBottomDock({
     required this.currentIndex,
-    required this.onSearch,
     required this.onTap,
     required this.player,
     required this.onOpenPlayer,
   });
 
   final int currentIndex;
-  final VoidCallback onSearch;
   final ValueChanged<int> onTap;
   final PlayerController player;
   final VoidCallback onOpenPlayer;
@@ -981,11 +968,11 @@ class _KaBottomDock extends StatelessWidget {
                           onTap: () => onTap(0),
                         ),
                         _KaDockDestination(
-                          icon: Icons.search_rounded,
-                          activeIcon: Icons.search_rounded,
-                          label: '搜索',
-                          isSelected: false,
-                          onTap: onSearch,
+                          icon: Icons.leaderboard_rounded,
+                          activeIcon: Icons.leaderboard_rounded,
+                          label: '排行榜',
+                          isSelected: currentIndex == 1,
+                          onTap: () => onTap(1),
                         ),
                         Expanded(
                           child: _CenterPlayerDisc(
@@ -997,15 +984,15 @@ class _KaBottomDock extends StatelessWidget {
                           icon: Icons.radio_rounded,
                           activeIcon: Icons.radio_rounded,
                           label: '电台',
-                          isSelected: currentIndex == 1,
-                          onTap: () => onTap(1),
+                          isSelected: currentIndex == 2,
+                          onTap: () => onTap(2),
                         ),
                         _KaDockDestination(
                           icon: Icons.library_music_outlined,
                           activeIcon: Icons.library_music_rounded,
                           label: '我的',
-                          isSelected: currentIndex == 2,
-                          onTap: () => onTap(2),
+                          isSelected: currentIndex == 3,
+                          onTap: () => onTap(3),
                         ),
                       ],
                     ),

@@ -31,6 +31,7 @@ class RankPage extends StatefulWidget {
     required this.auth,
     required this.player,
     this.initialBoardId,
+    this.embedded = false,
   });
 
   final MusicApi api;
@@ -39,6 +40,9 @@ class RankPage extends StatefulWidget {
 
   /// 从其它入口进入时希望直接选中的榜单 id。
   final String? initialBoardId;
+
+  /// 是否作为主框架内的标签页嵌入（复用外层的背景与底部导航）。
+  final bool embedded;
 
   @override
   State<RankPage> createState() => _RankPageState();
@@ -206,22 +210,13 @@ class _RankPageState extends State<RankPage> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-
-    return StatusBarOverlay(
-      brightness: Theme.of(context).brightness,
-      child: LiquidGlassBackground(
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          body: AdaptiveContentPadding(
-            child: Stack(
-              children: [
-                RefreshIndicator(
-                  onRefresh: _reloadAll,
-                  child: CustomScrollView(
-                    controller: _scrollController,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      _buildAppBar(),
+    final content = RefreshIndicator(
+      onRefresh: _reloadAll,
+      child: CustomScrollView(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          _buildAppBar(),
                       if (_boardsLoading)
                         const SliverToBoxAdapter(
                           child: Padding(
@@ -330,11 +325,31 @@ class _RankPageState extends State<RankPage> {
                               },
                             ),
                           ),
-                        const SliverToBoxAdapter(child: SizedBox(height: 150)),
+                        SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: widget.embedded
+                                ? AppLayout.mobileChromeHeight + 14
+                                : 150,
+                          ),
+                        ),
                       ],
-                    ],
-                  ),
-                ),
+        ],
+      ),
+    );
+
+    if (widget.embedded) {
+      return SafeArea(bottom: false, child: content);
+    }
+
+    return StatusBarOverlay(
+      brightness: Theme.of(context).brightness,
+      child: LiquidGlassBackground(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: AdaptiveContentPadding(
+            child: Stack(
+              children: [
+                content,
                 Positioned(
                   left: 0,
                   right: 0,
