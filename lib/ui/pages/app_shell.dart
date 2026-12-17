@@ -23,6 +23,7 @@ import '../adaptive_layout.dart';
 import 'home_page.dart';
 import 'library_page.dart';
 import 'player_page.dart';
+import 'radio_page.dart';
 import 'rank_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
@@ -53,9 +54,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin {
-  var _index = 1; // Default to '推荐' tab (index 1) in landscape
-  var _lastHomeTab =
-      1; // Tracks the last active Home sub-tab (1 for Recommend, 2 for Radio)
+  var _index = 1; // 0=我的, 1=推荐(首页), 2=电台
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   // 播放页覆盖层
@@ -195,13 +194,20 @@ class _AppShellState extends State<AppShell>
     );
   }
 
+  /// 竖屏/侧栏页面索引：0=首页(推荐)、1=电台、2=我的。
   int _getPortraitIndex() {
-    return _index == 0 ? 1 : 0;
+    if (_index == 0) return 2;
+    if (_index == 2) return 1;
+    return 0;
   }
 
   void _setPortraitIndex(int index) {
     setState(() {
-      _index = index == 0 ? _lastHomeTab : 0;
+      _index = switch (index) {
+        0 => 1,
+        1 => 2,
+        _ => 0,
+      };
     });
   }
 
@@ -275,15 +281,13 @@ class _AppShellState extends State<AppShell>
                               theme: widget.theme,
                               downloads: widget.downloads,
                               localMusic: widget.localMusic,
-                              sectionIndex: _index == 2 ? 1 : 0,
-                              onTabSwitch: (index) {
-                                setState(() {
-                                  _index = index;
-                                  if (index == 1 || index == 2) {
-                                    _lastHomeTab = index;
-                                  }
-                                });
-                              },
+                              onSwitchToMyTab: () =>
+                                  setState(() => _index = 0),
+                            );
+
+                            final radioPage = RadioPage(
+                              api: widget.api,
+                              player: widget.player,
                             );
 
                             final libraryPage = LibraryPage(
@@ -295,8 +299,12 @@ class _AppShellState extends State<AppShell>
                               localMusic: widget.localMusic,
                             );
 
-                            final pages = [homePage, libraryPage];
-                            final activePageIndex = _index == 0 ? 1 : 0;
+                            final pages = [homePage, libraryPage, radioPage];
+                            final activePageIndex = switch (_index) {
+                              0 => 1,
+                              2 => 2,
+                              _ => 0,
+                            };
 
                             return Scaffold(
                               body: Column(
@@ -337,16 +345,10 @@ class _AppShellState extends State<AppShell>
       theme: widget.theme,
       downloads: widget.downloads,
       localMusic: widget.localMusic,
-      sectionIndex: _index == 2 ? 1 : 0,
-      onTabSwitch: (index) {
-        setState(() {
-          _index = index;
-          if (index == 1 || index == 2) {
-            _lastHomeTab = index;
-          }
-        });
-      },
+      onSwitchToMyTab: () => setState(() => _index = 0),
     );
+
+    final radioPage = RadioPage(api: widget.api, player: widget.player);
 
     final libraryPage = LibraryPage(
       api: widget.api,
@@ -357,7 +359,7 @@ class _AppShellState extends State<AppShell>
       localMusic: widget.localMusic,
     );
 
-    final pages = [homePage, libraryPage];
+    final pages = [homePage, radioPage, libraryPage];
 
     Widget mainContent = Stack(
       children: [
@@ -531,9 +533,6 @@ class _AppShellState extends State<AppShell>
                           if (selected) {
                             setState(() {
                               _index = entry.$1;
-                              if (entry.$1 == 1 || entry.$1 == 2) {
-                                _lastHomeTab = entry.$1;
-                              }
                             });
                           }
                         },
@@ -808,11 +807,19 @@ class _KaNavigationRail extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         _KaRailDestination(
+                          label: '电台',
+                          icon: Icons.radio_rounded,
+                          selectedIcon: Icons.radio_rounded,
+                          selected: currentIndex == 1,
+                          onTap: () => onTap(1),
+                        ),
+                        const SizedBox(height: 4),
+                        _KaRailDestination(
                           label: '我的',
                           icon: Icons.library_music_outlined,
                           selectedIcon: Icons.library_music_rounded,
-                          selected: currentIndex == 1,
-                          onTap: () => onTap(1),
+                          selected: currentIndex == 2,
+                          onTap: () => onTap(2),
                         ),
                         const SizedBox(height: 12),
                         _KaRailDestination(
@@ -910,7 +917,7 @@ class _KaRailDestination extends StatelessWidget {
   }
 }
 
-/// 移动端胶囊底栏：首页、搜索、中央唱片、我的。
+/// 移动端胶囊底栏：首页、搜索、中央唱片、电台、我的。
 class _KaBottomDock extends StatelessWidget {
   const _KaBottomDock({
     required this.currentIndex,
@@ -985,11 +992,18 @@ class _KaBottomDock extends StatelessWidget {
                           onOpenPlayer: onOpenPlayer,
                         ),
                         _KaDockDestination(
+                          icon: Icons.radio_rounded,
+                          activeIcon: Icons.radio_rounded,
+                          label: '电台',
+                          isSelected: currentIndex == 1,
+                          onTap: () => onTap(1),
+                        ),
+                        _KaDockDestination(
                           icon: Icons.library_music_outlined,
                           activeIcon: Icons.library_music_rounded,
                           label: '我的',
-                          isSelected: currentIndex == 1,
-                          onTap: () => onTap(1),
+                          isSelected: currentIndex == 2,
+                          onTap: () => onTap(2),
                         ),
                       ],
                     ),
@@ -1251,10 +1265,10 @@ class _KaDockDestination extends StatelessWidget {
           highlightColor: colorScheme.primary.withValues(alpha: .05),
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
+                  horizontal: 4,
                   vertical: 5,
                 ),
                 child: Column(
