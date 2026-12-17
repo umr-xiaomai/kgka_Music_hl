@@ -498,9 +498,12 @@ class _SearchPageState extends State<SearchPage> {
           elevation: 0,
           toolbarHeight: 64,
           titleSpacing: 4,
-          title: AppPanel(
-            padding: EdgeInsets.zero,
-            borderRadius: AppRadius.pill,
+          title: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colorScheme.surface,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(color: colorScheme.outlineVariant),
+            ),
             child: SizedBox(
               height: 42,
               child: Stack(
