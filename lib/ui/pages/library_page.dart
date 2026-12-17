@@ -629,89 +629,56 @@ class _UserProfileHeader extends StatelessWidget {
                     fontSize: 20,
                   ),
                 ),
-                const SizedBox(height: 5),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 7.5,
-                          height: 7.5,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: auth.isLoggedIn
-                                ? const Color(0xFF4CAF50)
-                                : colorScheme.onSurfaceVariant.withValues(
-                                    alpha: .45,
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          auth.isLoggedIn ? '已登录' : '未登录',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (auth.isLoggedIn)
-                      GestureDetector(
-                        onTap: onOpenVip,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: auth.vipInfo?.hasActiveVip == true
-                                ? const LinearGradient(
-                                    colors: [
-                                      Color(0xFFF7D774),
-                                      Color(0xFFE8A33D),
-                                    ],
-                                  )
-                                : null,
-                            color: auth.vipInfo?.hasActiveVip == true
-                                ? null
-                                : colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.workspace_premium_rounded,
-                                size: 13,
-                                color: auth.vipInfo?.hasActiveVip == true
-                                    ? const Color(0xFF4A2B00)
-                                    : colorScheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                auth.vipInfo?.hasActiveVip == true
-                                    ? '${auth.vipInfo!.displayLabel}${auth.vipInfo!.primaryEndTime != null ? ' · ${auth.vipInfo!.primaryEndTime!.split(' ').first}到期' : ''}'
-                                    : '每日VIP福利',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                  color: auth.vipInfo?.hasActiveVip == true
-                                      ? const Color(0xFF4A2B00)
-                                      : colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                const SizedBox(height: 6),
+                if (auth.isLoggedIn)
+                  GestureDetector(
+                    onTap: onOpenVip,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
                       ),
-                  ],
-                ),
+                      decoration: BoxDecoration(
+                        gradient: auth.vipInfo?.hasActiveVip == true
+                            ? const LinearGradient(
+                                colors: [
+                                  Color(0xFFF7D774),
+                                  Color(0xFFE8A33D),
+                                ],
+                              )
+                            : null,
+                        color: auth.vipInfo?.hasActiveVip == true
+                            ? null
+                            : colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.workspace_premium_rounded,
+                            size: 13,
+                            color: auth.vipInfo?.hasActiveVip == true
+                                ? const Color(0xFF4A2B00)
+                                : colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            auth.vipInfo?.hasActiveVip == true
+                                ? '${auth.vipInfo!.displayLabel}${auth.vipInfo!.primaryEndTime != null ? ' · ${auth.vipInfo!.primaryEndTime!.split(' ').first}到期' : ''}'
+                                : '每日VIP福利',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: auth.vipInfo?.hasActiveVip == true
+                                  ? const Color(0xFF4A2B00)
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -753,7 +720,8 @@ class _LibraryQuickGrid extends StatelessWidget {
                 icon: Icons.favorite_rounded,
                 title: '收藏',
                 subtitle: '${auth.likedCount} 首',
-                gradientColors: const [Color(0xFFFF85A1), Color(0xFFFF3366)],
+                accent: const Color(0xFFFF3366),
+                emphasized: true,
                 onTap: onOpenLiked,
               ),
             ),
@@ -763,13 +731,13 @@ class _LibraryQuickGrid extends StatelessWidget {
                 icon: Icons.access_time_filled_rounded,
                 title: '最近',
                 subtitle: '播放历史',
-                gradientColors: const [Color(0xFF70B9FE), Color(0xFF2C7BF6)],
+                accent: const Color(0xFF2C7BF6),
                 onTap: onOpenRecent,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Row(
           children: [
             Expanded(
@@ -779,7 +747,7 @@ class _LibraryQuickGrid extends StatelessWidget {
                   icon: Icons.computer_rounded,
                   title: '本地',
                   subtitle: '${localMusic.songs.length} 首',
-                  gradientColors: const [Color(0xFF67E3C8), Color(0xFF00BFA5)],
+                  accent: const Color(0xFF00BFA5),
                   onTap: onOpenLocal,
                 ),
               ),
@@ -792,7 +760,7 @@ class _LibraryQuickGrid extends StatelessWidget {
                   icon: Icons.download_done_rounded,
                   title: '已下载',
                   subtitle: '${downloads.downloadedSongs.length} 首',
-                  gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
+                  accent: const Color(0xFF0288D1),
                   onTap: onOpenDownloads,
                 ),
               ),
@@ -809,15 +777,17 @@ class _QuickHubTile extends StatefulWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
-    required this.gradientColors,
+    required this.accent,
     required this.onTap,
+    this.emphasized = false,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
-  final List<Color> gradientColors;
+  final Color accent;
   final VoidCallback? onTap;
+  final bool emphasized;
 
   @override
   State<_QuickHubTile> createState() => _QuickHubTileState();
@@ -830,8 +800,21 @@ class _QuickHubTileState extends State<_QuickHubTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accentColor = widget.accent;
+    final emphasized = widget.emphasized;
 
-    final accentColor = widget.gradientColors.last;
+    // 主次分明：仅「收藏」用主题色淡底强调，其余三项为低对比度幽灵卡片，
+    // 去掉阴影和纯白底，避免四个方块一起抢视线。
+    final background = emphasized
+        ? accentColor.withValues(alpha: isDark ? .20 : .11)
+        : colorScheme.surface.withValues(alpha: isDark ? .38 : .52);
+    final borderColor = emphasized
+        ? accentColor.withValues(alpha: isDark ? .42 : .26)
+        : colorScheme.outlineVariant.withValues(alpha: isDark ? .30 : .55);
+    final iconBackground = emphasized
+        ? accentColor.withValues(alpha: isDark ? .30 : .17)
+        : colorScheme.onSurface.withValues(alpha: isDark ? .09 : .06);
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isPressed = true),
@@ -839,54 +822,68 @@ class _QuickHubTileState extends State<_QuickHubTile> {
       onTapCancel: () => setState(() => _isPressed = false),
       onTap: widget.onTap,
       child: AnimatedScale(
-        scale: _isPressed ? 0.95 : 1.0,
+        scale: _isPressed ? 0.96 : 1.0,
         duration: const Duration(milliseconds: 140),
         curve: AppMotion.ease,
-        child: AppPanel(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: SizedBox(
-            height: 42,
-            child: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: accentColor.withValues(
-                      alpha: theme.brightness == Brightness.dark ? .22 : .11,
+        child: Container(
+          height: 58,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: borderColor),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: iconBackground,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Icon(
+                  widget.icon,
+                  color: emphasized ? accentColor : colorScheme.onSurfaceVariant,
+                  size: emphasized ? 19 : 18,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: emphasized
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                        fontSize: 14.5,
+                        color: emphasized
+                            ? colorScheme.onSurface
+                            : colorScheme.onSurface.withValues(alpha: .86),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                  ),
-                  child: Icon(widget.icon, color: accentColor, size: 21),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.title,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
+                    const SizedBox(height: 1),
+                    Text(
+                      widget.subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: emphasized ? .95 : .8,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.subtitle,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
