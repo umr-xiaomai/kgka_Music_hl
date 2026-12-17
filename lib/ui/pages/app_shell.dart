@@ -411,26 +411,13 @@ class _AppShellState extends State<AppShell>
           ),
           bottomNavigationBar: useNavRail
               ? null
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: MiniPlayer(
-                        player: widget.player,
-                        auth: widget.auth,
-                        onOpenPlayer: _openPlayer,
-                      ),
-                    ),
-                    _KaBottomDock(
-                      currentIndex: portraitIndex,
-                      onSearch: () => _openSearch(context),
-                      onTap: _setPortraitIndex,
-                      player: widget.player,
-                      auth: widget.auth,
-                      onOpenPlayer: _openPlayer,
-                    ),
-                  ],
+              : _KaBottomDock(
+                  currentIndex: portraitIndex,
+                  onSearch: () => _openSearch(context),
+                  onTap: _setPortraitIndex,
+                  player: widget.player,
+                  auth: widget.auth,
+                  onOpenPlayer: _openPlayer,
                 ),
         ),
       ),
@@ -1279,18 +1266,10 @@ class _KaDockDestination extends StatelessWidget {
           child: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: AnimatedContainer(
-                duration: AppMotion.fast,
-                curve: AppMotion.ease,
+              child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? colorScheme.primary.withValues(alpha: .10)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
