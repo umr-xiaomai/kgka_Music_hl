@@ -1628,7 +1628,7 @@ class PlayUrl {
     return PlayUrl(
       url: url,
       hash: asString(json['hash']) ?? '',
-      actualBr: asInt(json['br'] ?? json['bitrate'] ?? json[' Bitrate']),
+      actualBr: asInt(json['br'] ?? json['bitrate']),
       actualFormat:
           asString(json['ext'] ?? json['format'] ?? json['type']) ??
           formatFromUrl(url),

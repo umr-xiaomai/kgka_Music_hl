@@ -1383,11 +1383,11 @@ class PlayerController extends ChangeNotifier {
     }
     // 自适应降档：移动网络/蓝牙下把无损降到 320K（只降不升）。
     final planned = (await _decideQuality(audioQuality)).effective;
-    _lastResolvedQuality = planned;
     // 预取命中：直接复用预热地址，省掉一次解析往返。
     final songKey = song.hash.isNotEmpty ? song.hash : song.id;
     final warm = _warmCache.take(songKey, planned);
     if (warm != null) {
+      _lastResolvedQuality = planned;
       debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
       unawaited(_statsService.recordQualityOutcome(prefetchHits: 1));
       return warm;
@@ -1397,7 +1397,6 @@ class PlayerController extends ChangeNotifier {
     }
 
     // 按曲记忆：上次成功起播的档位直接使用，跳过试探。
-    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
     final remembered = _effectiveQuality[songKey];
     final requestQuality =
         smartQualityEnabled && remembered != null && remembered.index < planned.index
@@ -1412,6 +1411,7 @@ class PlayerController extends ChangeNotifier {
       );
       if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
         _effectiveQuality[songKey] = requestQuality;
+        _lastResolvedQuality = requestQuality;
         return playUrl;
       }
       // 返回空地址：按智能音质策略降级重试
@@ -1424,6 +1424,7 @@ class PlayerController extends ChangeNotifier {
       );
       if (retryUrl.url.isNotEmpty) {
         _effectiveQuality[songKey] = fallback;
+        _lastResolvedQuality = fallback;
         debugPrint(
           '[KaMusic][smart-quality] ${requestQuality.badge} 空地址，'
           '已降级为 ${fallback.badge}（记入本曲有效档位）',
@@ -1443,6 +1444,7 @@ class PlayerController extends ChangeNotifier {
         );
         if (retryUrl.url.isNotEmpty) {
           _effectiveQuality[songKey] = fallback;
+          _lastResolvedQuality = fallback;
           debugPrint(
             '[KaMusic][smart-quality] ${requestQuality.badge} 失败，'
             '已降级为 ${fallback.badge}（记入本曲有效档位）',
@@ -1577,7 +1579,6 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
 
     if (reloadCurrent &&
-        !sameQuality &&
         audioQuality == quality &&
         _playRequestSerial == requestSerial) {
       await _reloadCurrentSongForQuality(quality);
@@ -4247,6 +4248,8 @@ class PlayerController extends ChangeNotifier {
         if (requestSerial != _playRequestSerial) return;
         if (playUrl.url.isEmpty) return;
         url = playUrl.url;
+        _currentActualBr = playUrl.actualBr;
+        _currentActualFormat = playUrl.actualFormat;
       }
 
       // 恢复音源与用户主动点歌共用同一串行队列。覆盖安装后，

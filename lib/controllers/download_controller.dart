@@ -422,6 +422,32 @@ class DownloadController extends ChangeNotifier {
     }
   }
 
+  /// 解析下载地址并自动降级（lossless → high → standard）。
+  /// 返回实际成功的档位与地址；全部档位无地址时抛异常。
+  Future<({AudioQuality quality, String url})> _resolveDownloadUrlWithFallback(
+    Song song,
+    AudioQuality quality,
+  ) async {
+    AudioQuality effectiveQuality = quality;
+    while (true) {
+      final playUrl = song.source == SongSource.netease
+          ? await _resolveNeteaseDownloadUrl(song, effectiveQuality)
+          : await _api.songUrl(song, quality: effectiveQuality);
+      if (playUrl.url.isNotEmpty) {
+        return (quality: effectiveQuality, url: playUrl.url);
+      }
+      final fallback = _nextLowerQuality(effectiveQuality);
+      if (fallback == null) {
+        throw Exception('这首歌暂时没有可播放地址');
+      }
+      debugPrint(
+        '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
+        '降级为 ${fallback.badge}',
+      );
+      effectiveQuality = fallback;
+    }
+  }
+
   /// 用户主动下载歌曲。
   Future<void> download(Song song, AudioQuality quality) async {
     final key = _downloadKey(song);
@@ -440,34 +466,16 @@ class DownloadController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      // 降级链：请求档位无地址时逐级回退（lossless → high → standard）。
-      AudioQuality effectiveQuality = quality;
-      PlayUrl? playUrl;
-      while (true) {
-        playUrl = song.source == SongSource.netease
-            ? await _resolveNeteaseDownloadUrl(song, effectiveQuality)
-            : await _api.songUrl(song, quality: effectiveQuality);
-        if (_downloadAttempts[key] != attempt) return;
-        if (playUrl.url.isNotEmpty) break;
-        final fallback = _nextLowerQuality(effectiveQuality);
-        if (fallback == null) {
-          throw Exception('这首歌暂时没有可播放地址');
-        }
-        debugPrint(
-          '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
-          '降级为 ${fallback.badge}',
-        );
-        effectiveQuality = fallback;
-      }
+      final resolved = await _resolveDownloadUrlWithFallback(song, quality);
       // 用实际成功的档位更新下载条目，避免索引/文件名标记为不可用的无损。
       _downloads[key] = DownloadEntry(
         song: song,
-        quality: effectiveQuality,
+        quality: resolved.quality,
         status: DownloadStatus.downloading,
         progress: 0,
       );
       notifyListeners();
-      await _transfer(song, effectiveQuality, playUrl!.url, attempt);
+      await _transfer(song, resolved.quality, resolved.url, attempt);
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return;
       _downloads[key] = DownloadEntry(
@@ -519,26 +527,20 @@ class DownloadController extends ChangeNotifier {
         notifyListeners();
 
         try {
-          final playUrl = song.source == SongSource.netease
-              ? await _resolveNeteaseDownloadUrl(song, quality)
-              : await _api.songUrl(song, quality: quality);
+          final resolved = await _resolveDownloadUrlWithFallback(song, quality);
           if (_downloadAttempts[key] != attempt) {
             skipped++;
             continue;
           }
-          if (playUrl.url.isEmpty) {
-            _downloads[key] = DownloadEntry(
-              song: song,
-              quality: quality,
-              status: DownloadStatus.failed,
-              error: '这首歌暂时没有可播放地址',
-            );
-            notifyListeners();
-            failed++;
-            continue;
-          }
+          _downloads[key] = DownloadEntry(
+            song: song,
+            quality: resolved.quality,
+            status: DownloadStatus.downloading,
+            progress: 0,
+          );
+          notifyListeners();
           enqueued++;
-          unawaited(_transfer(song, quality, playUrl.url, attempt));
+          unawaited(_transfer(song, resolved.quality, resolved.url, attempt));
         } catch (error) {
           if (_downloadAttempts[key] != attempt) continue;
           _downloads[key] = DownloadEntry(
