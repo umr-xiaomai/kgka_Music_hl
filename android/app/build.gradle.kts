@@ -121,6 +121,9 @@ dependencies {
     implementation("com.github.HChenX:SuperLyricApi:3.4") {
         isChanging = true
     }
+    // 桌面小部件收藏按钮：MediaBrowserCompat/MediaControllerCompat
+    // （audio_service 传递依赖，显式声明供直接引用）。
+    implementation("androidx.media:media:1.7.0")
 }
 
 flutter {

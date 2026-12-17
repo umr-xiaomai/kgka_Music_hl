@@ -81,6 +81,44 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_file_paths" />
         </provider>
+        <!-- 桌面小部件：4x1 / 4x2 / 4x4 三种形态 -->
+        <receiver
+            android:name=".widget.MusicWidgetSmallProvider"
+            android:exported="true"
+            android:label="@string/widget_music_small_desc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_music_small_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.MusicWidgetMediumProvider"
+            android:exported="true"
+            android:label="@string/widget_music_medium_desc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_music_medium_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.MusicWidgetLargeProvider"
+            android:exported="true"
+            android:label="@string/widget_music_large_desc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_music_large_info" />
+        </receiver>
+        <!-- 小部件收藏：后台 MediaSession 通路，不打开 Activity -->
+        <receiver
+            android:name=".widget.WidgetFavoriteReceiver"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
