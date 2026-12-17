@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -75,132 +76,143 @@ class _AboutPageState extends State<AboutPage> {
                 surfaceTintColor: Colors.transparent,
                 backgroundColor: Colors.transparent,
               ),
-            SliverToBoxAdapter(
-              child: Column(
-                children: [
-                  const SizedBox(height: 12),
-                  _AppLogo(),
-                  const SizedBox(height: 16),
-                  Text(
-                    AppConfig.appName,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '版本 ${AppConfig.appVersion}',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '一个专注播放体验的音乐应用。',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 22),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: AppUpdateService.isSupportedPlatform
-                              ? FilledButton.icon(
-                                  onPressed: () => checkAppUpdateManually(
-                                    context: context,
-                                    api: widget.api,
-                                  ),
-                                  icon: const Icon(
-                                    Icons.system_update_alt_rounded,
-                                  ),
-                                  label: const Text('检查更新'),
-                                )
-                              : OutlinedButton.icon(
-                                  onPressed: null,
-                                  icon: const Icon(
-                                    Icons.system_update_alt_rounded,
-                                  ),
-                                  label: const Text('暂不支持检查更新'),
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
-                child: _InfoSection(
-                  children: [
-                    const _InfoRow(label: '应用名称', value: AppConfig.appName),
-                    const _InfoRow(label: '当前版本', value: AppConfig.appVersion),
-                    const _InfoRow(
-                      label: '作者',
-                      value: '小埋-XiaoMai，其他Github开发者',
-                    ),
-                    _InfoRow(
-                      label: '服务地址',
-                      value: AppConfig.hasCustomBaseUrl
-                          ? AppConfig.customBaseUrl!
-                          : AppConfig.apiBaseUrl,
-                    ),
-                    _InfoLinkRow(
-                      label: 'GitHub',
-                      value: 'umr-xiaomai/kgka_Music_hl',
-                      onTap: () => _openRepository(context),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (_changelogLoaded && _versions.isNotEmpty) ...[
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 24, 22, 8),
-                  child: Row(
+                  padding: const EdgeInsets.fromLTRB(22, 10, 22, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        Icons.history_rounded,
-                        size: 20,
-                        color: colorScheme.primary,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          _AppLogo(),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  AppConfig.appName,
+                                  style: Theme.of(context).textTheme.titleLarge
+                                      ?.copyWith(fontWeight: FontWeight.w800),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '版本 ${AppConfig.appVersion}',
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  '一个专注播放体验的音乐应用。',
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                        height: 1.4,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '更新日志',
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w800),
+                      const SizedBox(height: 18),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: AppUpdateService.isSupportedPlatform
+                            ? FilledButton.icon(
+                                onPressed: () => checkAppUpdateManually(
+                                  context: context,
+                                  api: widget.api,
+                                ),
+                                icon: const Icon(
+                                  Icons.system_update_alt_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('检查更新'),
+                              )
+                            : OutlinedButton.icon(
+                                onPressed: null,
+                                icon: const Icon(
+                                  Icons.system_update_alt_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('暂不支持检查更新'),
+                              ),
                       ),
                     ],
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 22),
-                sliver: SliverList.separated(
-                  itemCount: _versions.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final version = _versions[index];
-                    return _VersionCard(
-                      version: version,
-                      initiallyExpanded: index == 0,
-                    );
-                  },
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 24, 22, 8),
+                  child: Column(
+                    children: [
+                      const AppSectionHeader(title: '应用信息'),
+                      const SizedBox(height: 10),
+                      _InfoSection(
+                        children: [
+                          const _InfoRow(
+                            label: '应用名称',
+                            value: AppConfig.appName,
+                          ),
+                          const _InfoRow(
+                            label: '当前版本',
+                            value: AppConfig.appVersion,
+                          ),
+                          const _InfoRow(
+                            label: '作者',
+                            value: '小埋-XiaoMai，其他Github开发者',
+                          ),
+                          _InfoRow(
+                            label: '服务地址',
+                            value: AppConfig.hasCustomBaseUrl
+                                ? AppConfig.customBaseUrl!
+                                : AppConfig.apiBaseUrl,
+                          ),
+                          _InfoLinkRow(
+                            label: 'GitHub',
+                            value: 'umr-xiaomai/kgka_Music_hl',
+                            onTap: () => _openRepository(context),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const SliverToBoxAdapter(child: SizedBox(height: 32)),
-            ] else if (_changelogLoaded) ...[
-              const SliverToBoxAdapter(child: SizedBox(height: 32)),
+              if (_changelogLoaded && _versions.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 24, 22, 8),
+                    child: const AppSectionHeader(title: '更新日志'),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
+                  sliver: SliverList.separated(
+                    itemCount: _versions.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      final version = _versions[index];
+                      return _VersionCard(
+                        version: version,
+                        initiallyExpanded: index == 0,
+                      );
+                    },
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 32)),
+              ] else if (_changelogLoaded) ...[
+                const SliverToBoxAdapter(child: SizedBox(height: 32)),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -212,20 +224,20 @@ class _AppLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
-      width: 108,
-      height: 108,
+      width: 76,
+      height: 76,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
+        borderRadius: BorderRadius.circular(AppRadius.xl),
         boxShadow: [
           BoxShadow(
-            color: colorScheme.primary.withValues(alpha: .22),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
+            color: Colors.black.withValues(alpha: .12),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
+        borderRadius: BorderRadius.circular(AppRadius.xl),
         child: Image.asset(
           'lib/assets/logo.png',
           fit: BoxFit.cover,
@@ -234,7 +246,7 @@ class _AppLogo extends StatelessWidget {
               color: colorScheme.primaryContainer,
               child: Icon(
                 Icons.music_note_rounded,
-                size: 56,
+                size: 38,
                 color: colorScheme.primary,
               ),
             );
@@ -305,10 +317,9 @@ class _InfoSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LiquidGlassCard(
+    return AppPanel(
       borderRadius: AppRadius.lg,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      enableTouchFlex: false,
       child: Column(children: children),
     );
   }
@@ -372,103 +383,100 @@ class _VersionCardState extends State<_VersionCard> {
     final version = widget.version;
     final isCurrent = version.version == 'v${AppConfig.appVersion}';
 
-    return LiquidGlassCard(
+    return AppPanel(
       borderRadius: AppRadius.lg,
       padding: EdgeInsets.zero,
-      enableTouchFlex: false,
       borderColor: isCurrent ? colorScheme.primary.withValues(alpha: .5) : null,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: () => setState(() => _expanded = !_expanded),
           child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isCurrent
+                            ? colorScheme.primary
+                            : colorScheme.primary.withValues(alpha: .12),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                      ),
+                      child: Text(
+                        version.version,
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           color: isCurrent
-                              ? colorScheme.primary
-                              : colorScheme.primary.withValues(alpha: .12),
-                          borderRadius: BorderRadius.circular(AppRadius.sm),
-                        ),
-                        child: Text(
-                          version.version,
-                          style: Theme.of(context).textTheme.labelLarge
-                              ?.copyWith(
-                                color: isCurrent
-                                    ? colorScheme.onPrimary
-                                    : colorScheme.primary,
-                                fontWeight: FontWeight.w800,
-                              ),
+                              ? colorScheme.onPrimary
+                              : colorScheme.primary,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      if (version.date != null) ...[
-                        const SizedBox(width: 10),
-                        Text(
-                          version.date!,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: colorScheme.onSurfaceVariant),
-                        ),
-                      ],
-                      const Spacer(),
-                      AnimatedRotation(
-                        turns: _expanded ? 0.25 : 0,
-                        duration: const Duration(milliseconds: 180),
-                        child: Icon(
-                          Icons.chevron_right_rounded,
-                          color: colorScheme.outline,
+                    ),
+                    if (version.date != null) ...[
+                      const SizedBox(width: 10),
+                      Text(
+                        version.date!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ],
-                  ),
-                ),
-                AnimatedCrossFade(
-                  duration: const Duration(milliseconds: 180),
-                  crossFadeState: _expanded
-                      ? CrossFadeState.showSecond
-                      : CrossFadeState.showFirst,
-                  firstChild: const SizedBox(width: double.infinity),
-                  secondChild: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Divider(
-                          height: 1,
-                          color: colorScheme.outlineVariant.withValues(
-                            alpha: .4,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        if (version.lines.isEmpty)
-                          Text(
-                            '暂无更新说明',
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(color: colorScheme.onSurfaceVariant),
-                          )
-                        else
-                          ...version.lines.map(
-                            (line) => _ChangelogLine(text: line),
-                          ),
-                      ],
+                    const Spacer(),
+                    AnimatedRotation(
+                      turns: _expanded ? 0.25 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        color: colorScheme.outline,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 180),
+                crossFadeState: _expanded
+                    ? CrossFadeState.showSecond
+                    : CrossFadeState.showFirst,
+                firstChild: const SizedBox(width: double.infinity),
+                secondChild: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Divider(
+                        height: 1,
+                        color: colorScheme.outlineVariant.withValues(alpha: .7),
+                      ),
+                      const SizedBox(height: 10),
+                      if (version.lines.isEmpty)
+                        Text(
+                          '暂无更新说明',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        )
+                      else
+                        ...version.lines.map(
+                          (line) => _ChangelogLine(text: line),
+                        ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-      );
-    }
+      ),
+    );
   }
+}
 
 class _ChangelogLine extends StatelessWidget {
   const _ChangelogLine({required this.text});

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
+import '../widgets/app_section.dart';
 
 import '../../controllers/player_controller.dart';
 import '../../services/desktop_lyrics_service.dart';
@@ -14,8 +15,7 @@ class DesktopLyricsSettingsPage extends StatefulWidget {
       _DesktopLyricsSettingsPageState();
 }
 
-class _DesktopLyricsSettingsPageState
-    extends State<DesktopLyricsSettingsPage> {
+class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   late DesktopLyricsSettings _settings;
 
   @override
@@ -45,9 +45,13 @@ class _DesktopLyricsSettingsPageState
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('桌面歌词设置')),
+      appBar: AppBar(
+        title: const Text('桌面歌词设置'),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+      ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
         children: [
           // Background opacity
           _SectionHeader(title: '外观'),
@@ -88,7 +92,8 @@ class _DesktopLyricsSettingsPageState
                   Color(0xFFFF6347), // Tomato
                   Color(0xFF000000), // Black
                 ],
-                onChanged: (c) => _update((s) => s.copyWith(textColor: c.toARGB32())),
+                onChanged: (c) =>
+                    _update((s) => s.copyWith(textColor: c.toARGB32())),
               ),
               _SettingsDivider(),
               _ColorPickerTile(
@@ -103,7 +108,8 @@ class _DesktopLyricsSettingsPageState
                   Color(0xFF2A1E3B), // Dark Purple
                   Color(0xFF1E353B), // Dark Teal
                 ],
-                onChanged: (c) => _update((s) => s.copyWith(backgroundColor: c.toARGB32())),
+                onChanged: (c) =>
+                    _update((s) => s.copyWith(backgroundColor: c.toARGB32())),
               ),
             ],
           ),
@@ -119,19 +125,21 @@ class _DesktopLyricsSettingsPageState
                 title: '锁定位置',
                 subtitle: '锁定后无法拖动移动歌词悬浮窗',
                 value: _settings.locked,
-                onChanged: (v) => _update((s) => s.copyWith(
-                  locked: v,
-                  passthrough: v ? true : s.passthrough, // Lock auto-enables passthrough
-                )),
+                onChanged: (v) => _update(
+                  (s) => s.copyWith(
+                    locked: v,
+                    passthrough: v
+                        ? true
+                        : s.passthrough, // Lock auto-enables passthrough
+                  ),
+                ),
               ),
               _SettingsDivider(),
               _SwitchTile(
                 icon: Icons.touch_app_rounded,
                 iconColor: colorScheme.primary,
                 title: '触摸穿透',
-                subtitle: _settings.locked
-                    ? '锁定位置时自动开启'
-                    : '启用后点击事件会穿透到下层应用',
+                subtitle: _settings.locked ? '锁定位置时自动开启' : '启用后点击事件会穿透到下层应用',
                 value: _settings.locked ? true : _settings.passthrough,
                 onChanged: _settings.locked
                     ? null // Disabled when locked (auto-enabled)
@@ -155,14 +163,7 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-          color: Theme.of(context).colorScheme.primary,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.8,
-        ),
-      ),
+      child: AppSectionHeader(title: title),
     );
   }
 }
@@ -173,14 +174,12 @@ class _SettingsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
+    final radius = BorderRadius.circular(AppRadius.lg);
+    return AppPanel(
+      borderRadius: AppRadius.lg,
+      padding: EdgeInsets.zero,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: radius,
         child: Column(children: children),
       ),
     );
@@ -192,8 +191,9 @@ class _SettingsDivider extends StatelessWidget {
   Widget build(BuildContext context) {
     return Divider(
       height: 1,
-      indent: 54,
-      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .4),
+      indent: 62,
+      endIndent: 14,
+      color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .7),
     );
   }
 }
@@ -229,31 +229,47 @@ class _SliderTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 22, color: iconColor),
-              const SizedBox(width: 14),
+              _SettingsIcon(icon: icon, color: iconColor),
+              const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   title,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyLarge
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
-              Text(
-                label,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: FontWeight.w700,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: .10),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
           ),
-          Slider(
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            onChanged: onChanged,
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              onChanged: onChanged,
+            ),
           ),
         ],
       ),
@@ -280,41 +296,67 @@ class _SwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 32,
-            child: Icon(icon, size: 22, color: iconColor),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyLarge
-                      ?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 41),
+        child: Row(
+          children: [
+            _SettingsIcon(icon: icon, color: iconColor),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                   Text(
-                    subtitle!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    title,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          Switch(value: value, onChanged: onChanged),
-        ],
+            const SizedBox(width: 8),
+            Switch(value: value, onChanged: onChanged),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon({required this.icon, required this.color});
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .10),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: 19, color: color),
     );
   }
 }
@@ -341,27 +383,30 @@ class _ColorPickerTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.palette_rounded, size: 22),
-              const SizedBox(width: 14),
+              _SettingsIcon(
+                icon: Icons.palette_rounded,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 12),
               Text(
                 title,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyLarge
-                    ?.copyWith(fontWeight: FontWeight.w600),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
             children: [
               for (final color in presets)
                 GestureDetector(
                   onTap: () => onChanged(color),
                   child: Container(
-                    width: 36,
-                    height: 36,
+                    width: 34,
+                    height: 34,
                     decoration: BoxDecoration(
                       color: color,
                       shape: BoxShape.circle,
@@ -369,26 +414,19 @@ class _ColorPickerTile extends StatelessWidget {
                         color: currentColor.toARGB32() == color.toARGB32()
                             ? Theme.of(context).colorScheme.primary
                             : (color.toARGB32() == Colors.black.toARGB32()
-                                ? Colors.white30
-                                : Colors.transparent),
-                        width: 3,
+                                  ? Colors.white30
+                                  : Colors.transparent),
+                        width: 2.5,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: color.toARGB32() == Colors.black.toARGB32()
-                              ? Colors.white12
-                              : color.withValues(alpha: .4),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
                     ),
                     child: currentColor.toARGB32() == color.toARGB32()
-                        ? Icon(Icons.check_rounded,
+                        ? Icon(
+                            Icons.check_rounded,
                             color: color.toARGB32() == Colors.black.toARGB32()
                                 ? Colors.white70
                                 : Colors.black54,
-                            size: 20)
+                            size: 20,
+                          )
                         : null,
                   ),
                 ),

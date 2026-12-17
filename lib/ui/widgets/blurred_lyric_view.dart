@@ -172,13 +172,14 @@ class _BlurredLyricPainter extends LyricPainter {
     bool isInAnchorArea,
   ) {
     final distance = (index - playIndex).abs();
-    final shouldStaySharp = distance == 0 || (isSelecting && isInAnchorArea);
+    // 当前行和紧邻行始终保持可读；更远的歌词才按距离渐进模糊。
+    final shouldStaySharp = distance <= 1 || (isSelecting && isInAnchorArea);
     if (shouldStaySharp || maxBlurSigma <= 0) {
       super.drawLine(canvas, metric, size, index, isInAnchorArea);
       return;
     }
 
-    final sigma = math.min(maxBlurSigma, blurStep * distance).toDouble();
+    final sigma = math.min(maxBlurSigma, blurStep * (distance - 1)).toDouble();
     if (sigma <= 0) {
       super.drawLine(canvas, metric, size, index, isInAnchorArea);
       return;

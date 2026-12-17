@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
@@ -9,6 +8,7 @@ import '../../config/app_config.dart';
 import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../widgets/liquid_glass_ui.dart';
 import '../widgets/toast.dart';
 
 class LoginPage extends StatefulWidget {
@@ -160,7 +160,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       await widget.auth.sendCode(mobile);
       if (!mounted) return;
 
-      if (widget.auth.errorMessage != null && widget.auth.errorMessage!.isNotEmpty) {
+      if (widget.auth.errorMessage != null &&
+          widget.auth.errorMessage!.isNotEmpty) {
         _showErrorDialog(widget.auth.errorMessage!);
       } else {
         _startCodeCountdown();
@@ -210,13 +211,19 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       final result = await widget.auth.login(mobile, code);
       if (!mounted) return;
 
-      if (widget.auth.errorMessage != null && widget.auth.errorMessage!.isNotEmpty) {
+      if (widget.auth.errorMessage != null &&
+          widget.auth.errorMessage!.isNotEmpty) {
         _showErrorDialog(widget.auth.errorMessage!);
         return;
       }
 
       if (result?.requiresUserSelection == true) {
-        await _showAccountSelection(result!.accounts, mobile, code, result.message);
+        await _showAccountSelection(
+          result!.accounts,
+          mobile,
+          code,
+          result.message,
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -247,7 +254,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     try {
       await widget.auth.login(mobile, code, userId: selected.userId);
       if (!mounted) return;
-      if (widget.auth.errorMessage != null && widget.auth.errorMessage!.isNotEmpty) {
+      if (widget.auth.errorMessage != null &&
+          widget.auth.errorMessage!.isNotEmpty) {
         _showErrorDialog(widget.auth.errorMessage!);
       }
     } catch (e) {
@@ -305,7 +313,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                 onPressed: () => Navigator.of(dialogContext).pop(''),
                 child: Text(
                   '恢复默认',
-                  style: TextStyle(color: Theme.of(dialogContext).colorScheme.error),
+                  style: TextStyle(
+                    color: Theme.of(dialogContext).colorScheme.error,
+                  ),
                 ),
               ),
             FilledButton(
@@ -374,7 +384,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
           try {
             await widget.auth.loginWithSession(session);
             if (!mounted) return;
-            if (widget.auth.errorMessage != null && widget.auth.errorMessage!.isNotEmpty) {
+            if (widget.auth.errorMessage != null &&
+                widget.auth.errorMessage!.isNotEmpty) {
               _showErrorDialog(widget.auth.errorMessage!);
             }
           } catch (e) {
@@ -404,37 +415,18 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Scaffold(
-      resizeToAvoidBottomInset: true,
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: isDark
-                ? const [Color(0xFF10233A), Color(0xFF06070A)]
-                : const [Color(0xFFDCEEFF), Color(0xFFF7FBFF), Colors.white],
-            stops: isDark ? const [0, 1] : const [0, .58, 1],
-          ),
-        ),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _LoginBackgroundPainter(
-                  primary: colorScheme.primary,
-                  secondary: colorScheme.secondary,
-                  outline: colorScheme.outlineVariant,
-                  isDark: isDark,
-                ),
-              ),
-            ),
-            SafeArea(
-              child: LayoutBuilder(
+    return LiquidGlassBackground(
+      showOrbs: false,
+      child: Scaffold(
+        resizeToAvoidBottomInset: true,
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Stack(
+            children: [
+              LayoutBuilder(
                 builder: (context, constraints) {
                   return SingleChildScrollView(
                     padding: EdgeInsets.fromLTRB(
@@ -493,17 +485,17 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                   );
                 },
               ),
-            ),
-            Positioned(
-              top: MediaQuery.paddingOf(context).top + 10,
-              right: 16,
-              child: IconButton(
-                tooltip: '设置 API 服务器地址',
-                icon: const Icon(Icons.dns_rounded),
-                onPressed: () => _editApiBaseUrl(context),
+              Positioned(
+                top: 8,
+                right: 12,
+                child: IconButton(
+                  tooltip: '设置 API 服务器地址',
+                  icon: const Icon(Icons.dns_rounded),
+                  onPressed: () => _editApiBaseUrl(context),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -575,16 +567,10 @@ class _LoginForm extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: colorScheme.surface.withValues(alpha: .92),
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: colorScheme.outlineVariant),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: .06),
-            blurRadius: 24,
-            offset: const Offset(0, 14),
-          ),
-        ],
+        boxShadow: AppShadow.card,
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
@@ -596,7 +582,7 @@ class _LoginForm extends StatelessWidget {
               '手机号登录',
               style: textTheme.titleLarge?.copyWith(
                 color: colorScheme.onSurface,
-                fontWeight: FontWeight.w900,
+                fontWeight: FontWeight.w800,
               ),
             ),
             const SizedBox(height: 18),
@@ -729,9 +715,9 @@ class _AccountOptionTile extends StatelessWidget {
 
     return Material(
       color: colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(AppRadius.xl),
+      borderRadius: BorderRadius.circular(AppRadius.lg),
       child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.xl),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         onTap: () => Navigator.of(context).pop(account),
         child: Padding(
           padding: const EdgeInsets.all(14),
@@ -839,13 +825,13 @@ class _LoginTextField extends StatelessWidget {
         final focused = focusNode.hasFocus;
         return AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          height: 58,
+          height: 54,
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
             color: focused
-                ? colorScheme.primary.withValues(alpha: .08)
-                : colorScheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(AppRadius.xl),
+                ? colorScheme.primary.withValues(alpha: .06)
+                : colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(AppRadius.md),
             border: Border.all(
               color: focused ? colorScheme.primary : colorScheme.outlineVariant,
               width: focused ? 1.4 : 1,
@@ -929,13 +915,13 @@ class _CodeButton extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         width: 104,
-        height: 58,
+        height: 54,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: enabled
               ? colorScheme.primary.withValues(alpha: .12)
               : colorScheme.surfaceContainerHighest.withValues(alpha: .68),
-          borderRadius: BorderRadius.circular(AppRadius.xl),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           border: Border.all(
             color: enabled
                 ? colorScheme.primary.withValues(alpha: .28)
@@ -972,20 +958,13 @@ class _PrimaryLoginButton extends StatelessWidget {
       onTap: isLoading ? null : onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        height: 52,
+        height: 48,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: isLoading
               ? colorScheme.primary.withValues(alpha: .58)
               : colorScheme.primary,
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          boxShadow: [
-            BoxShadow(
-              color: colorScheme.primary.withValues(alpha: .24),
-              blurRadius: 18,
-              offset: const Offset(0, 10),
-            ),
-          ],
+          borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
         child: isLoading
             ? SizedBox.square(
@@ -1018,9 +997,11 @@ class _LoginTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: .68),
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: colorScheme.outlineVariant),
       ),
       child: Row(
         children: [
@@ -1029,12 +1010,14 @@ class _LoginTabBar extends StatelessWidget {
               onTap: () => onChanged(0),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(vertical: 12),
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 decoration: BoxDecoration(
                   color: selectedIndex == 0
                       ? colorScheme.surface
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  boxShadow: selectedIndex == 0 ? AppShadow.card : null,
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -1055,12 +1038,14 @@ class _LoginTabBar extends StatelessWidget {
               onTap: () => onChanged(1),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(vertical: 12),
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 decoration: BoxDecoration(
                   color: selectedIndex == 1
                       ? colorScheme.surface
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  boxShadow: selectedIndex == 1 ? AppShadow.card : null,
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -1104,16 +1089,10 @@ class _QrLoginForm extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: colorScheme.surface.withValues(alpha: .92),
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: colorScheme.outlineVariant),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: .06),
-            blurRadius: 24,
-            offset: const Offset(0, 14),
-          ),
-        ],
+        boxShadow: AppShadow.card,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 18),
@@ -1123,9 +1102,7 @@ class _QrLoginForm extends StatelessWidget {
             if (isLoading)
               Padding(
                 padding: const EdgeInsets.all(60),
-                child: CircularProgressIndicator(
-                  color: colorScheme.primary,
-                ),
+                child: CircularProgressIndicator(color: colorScheme.primary),
               )
             else if (qrCode != null && qrCode!.imageUrl.isNotEmpty)
               ClipRRect(
@@ -1172,7 +1149,7 @@ class _QrLoginForm extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: colorScheme.primary,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
                   ),
                   child: Text(
                     '刷新二维码',
@@ -1230,18 +1207,14 @@ class _QrImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget fallback() => Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            color: fallbackColor,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-          ),
-          child: Icon(
-            Icons.qr_code_2_rounded,
-            size: 80,
-            color: iconColor,
-          ),
-        );
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: fallbackColor,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+      ),
+      child: Icon(Icons.qr_code_2_rounded, size: 80, color: iconColor),
+    );
 
     final uri = Uri.tryParse(imageUrl);
     if (uri == null) return fallback();
@@ -1271,96 +1244,5 @@ class _QrImage extends StatelessWidget {
         errorBuilder: (_, _, _) => fallback(),
       ),
     );
-  }
-}
-
-class _LoginBackgroundPainter extends CustomPainter {
-  const _LoginBackgroundPainter({
-    required this.primary,
-    required this.secondary,
-    required this.outline,
-    required this.isDark,
-  });
-
-  final Color primary;
-  final Color secondary;
-  final Color outline;
-  final bool isDark;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..color = outline.withValues(alpha: isDark ? .28 : .58)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1;
-
-    for (var i = 0; i < 5; i++) {
-      final y = size.height * (.12 + i * .05);
-      final path = Path()
-        ..moveTo(-20, y)
-        ..cubicTo(
-          size.width * .24,
-          y - 30,
-          size.width * .42,
-          y + 34,
-          size.width * .66,
-          y + 2,
-        )
-        ..cubicTo(
-          size.width * .82,
-          y - 20,
-          size.width * .98,
-          y + 18,
-          size.width + 30,
-          y - 4,
-        );
-      canvas.drawPath(path, linePaint);
-    }
-
-    final accentPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 8;
-
-    final center = Offset(size.width * .84, size.height * .21);
-    final radius = math.min(size.width, size.height) * .18;
-    accentPaint.color = primary.withValues(alpha: isDark ? .30 : .22);
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      math.pi * .72,
-      math.pi * .64,
-      false,
-      accentPaint,
-    );
-    accentPaint.color = secondary.withValues(alpha: isDark ? .22 : .16);
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius + 22),
-      math.pi * .88,
-      math.pi * .46,
-      false,
-      accentPaint,
-    );
-
-    final barPaint = Paint()
-      ..color = primary.withValues(alpha: isDark ? .18 : .14)
-      ..style = PaintingStyle.fill;
-    final baseY = size.height * .78;
-    for (var i = 0; i < 18; i++) {
-      final x = size.width * .06 + i * 18;
-      final h = 18 + (math.sin(i * .8) + 1) * 22;
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(x, baseY - h, 6, h),
-        const Radius.circular(999),
-      );
-      canvas.drawRRect(rect, barPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _LoginBackgroundPainter oldDelegate) {
-    return oldDelegate.primary != primary ||
-        oldDelegate.secondary != secondary ||
-        oldDelegate.outline != outline ||
-        oldDelegate.isDark != isDark;
   }
 }

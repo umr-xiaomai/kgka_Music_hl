@@ -1,6 +1,7 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
+import 'package:kgka_music_hl/ui/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -50,6 +51,18 @@ void main() {
       final reloaded = ThemeController();
       await reloaded.load();
       expect(reloaded.liquidGlassEnabled, isFalse);
+    });
+
+    test('自定义主题色仍会进入全局 ColorScheme', () {
+      const preset = Color(0xFFD63B4A);
+      final light = AppTheme.light(seedColor: preset);
+      final dark = AppTheme.dark(seedColor: preset);
+
+      expect(light.colorScheme.primary, preset);
+      expect(
+        dark.colorScheme.primary,
+        isNot(AppTheme.dark().colorScheme.primary),
+      );
     });
   });
 }

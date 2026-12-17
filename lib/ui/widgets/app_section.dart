@@ -1,28 +1,256 @@
 import 'package:flutter/material.dart';
 
+import '../design_tokens.dart';
+
 /// 统一的分区标题（标题 + 可选尾部操作）。
 class AppSectionHeader extends StatelessWidget {
-  const AppSectionHeader({super.key, required this.title, this.action});
+  const AppSectionHeader({
+    super.key,
+    required this.title,
+    this.action,
+    this.subtitle,
+  });
 
   final String title;
   final Widget? action;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
-          child: Text(
-            title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              color: Theme.of(context).colorScheme.onSurface,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  color: colorScheme.onSurface,
+                  letterSpacing: 0,
+                ),
+              ),
+              if (subtitle != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  subtitle!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (action != null) ...[const SizedBox(width: 12), action!],
+      ],
+    );
+  }
+}
+
+/// 页面级标题：大标题只用于页面首屏，不与 AppBar 重复。
+class AppPageTitle extends StatelessWidget {
+  const AppPageTitle({
+    super.key,
+    required this.title,
+    this.eyebrow,
+    this.subtitle,
+    this.trailing,
+  });
+
+  final String title;
+  final String? eyebrow;
+  final String? subtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (eyebrow != null) ...[
+                Text(
+                  eyebrow!.toUpperCase(),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: .04,
+                  ),
+                ),
+                const SizedBox(height: 7),
+              ],
+              Text(
+                title,
+                style: theme.textTheme.displaySmall?.copyWith(
+                  color: colorScheme.onSurface,
+                  letterSpacing: 0,
+                ),
+              ),
+              if (subtitle != null) ...[
+                const SizedBox(height: 7),
+                Text(
+                  subtitle!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (trailing != null) ...[const SizedBox(width: 16), trailing!],
+      ],
+    );
+  }
+}
+
+/// BitChord 风中性面板：细描边、低阴影，避免卡片套卡片。
+class AppPanel extends StatelessWidget {
+  const AppPanel({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(AppSpacing.lg),
+    this.margin,
+    this.onTap,
+    this.color,
+    this.borderColor,
+    this.borderRadius = AppRadius.lg,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? margin;
+  final VoidCallback? onTap;
+  final Color? color;
+  final Color? borderColor;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(borderRadius);
+    final body = Padding(padding: padding, child: child);
+    final decorated = DecoratedBox(
+      decoration: BoxDecoration(
+        color: color ?? colorScheme.surface,
+        borderRadius: radius,
+        border: Border.all(color: borderColor ?? colorScheme.outlineVariant),
+      ),
+      child: body,
+    );
+
+    return Container(
+      margin: margin,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: AppShadow.card,
+      ),
+      child: onTap == null
+          ? decorated
+          : Material(
+              color: Colors.transparent,
+              child: Ink(
+                decoration: BoxDecoration(
+                  color: color ?? colorScheme.surface,
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: borderColor ?? colorScheme.outlineVariant,
+                  ),
+                ),
+                child: InkWell(borderRadius: radius, onTap: onTap, child: body),
+              ),
+            ),
+    );
+  }
+}
+
+/// 黑白胶囊分段控件，替代视觉过重的 ChoiceChip / TabBar 组合。
+class AppSegmentedControl<T> extends StatelessWidget {
+  const AppSegmentedControl({
+    super.key,
+    required this.values,
+    required this.selected,
+    required this.labelBuilder,
+    required this.onSelected,
+    this.expanded = true,
+  });
+
+  final List<T> values;
+  final T selected;
+  final String Function(T value) labelBuilder;
+  final ValueChanged<T> onSelected;
+  final bool expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+        children: [
+          for (final value in values)
+            expanded
+                ? Expanded(child: _segment(context, value))
+                : _segment(context, value),
+        ],
+      ),
+    );
+  }
+
+  Widget _segment(BuildContext context, T value) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isSelected = value == selected;
+    return Semantics(
+      selected: isSelected,
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => onSelected(value),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: AnimatedContainer(
+            duration: AppMotion.fast,
+            curve: AppMotion.ease,
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: isSelected ? colorScheme.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              boxShadow: isSelected ? AppShadow.card : null,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              labelBuilder(value),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: isSelected
+                    ? colorScheme.onSurface
+                    : colorScheme.onSurfaceVariant,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              ),
             ),
           ),
         ),
-        ?action,
-      ],
+      ),
     );
   }
 }
