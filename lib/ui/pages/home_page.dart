@@ -1695,45 +1695,77 @@ class _RadioCardState extends State<_RadioCard> {
           borderRadius: BorderRadius.circular(AppRadius.xl),
           child: Stack(
             children: [
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: 110,
+              Positioned.fill(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
                       colors: [light, lighter],
                     ),
                   ),
                 ),
               ),
-              // 右侧与封面圆重叠的 75px 做磨砂模糊，让封面透出柔和效果。
-              Positioned(
-                right: 0,
-                top: 0,
-                bottom: 0,
-                width: 75,
-                child: IgnorePointer(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: [
-                            lighter.withValues(alpha: .74),
-                            lighter.withValues(alpha: .34),
-                          ],
-                        ),
+              // 右侧与封面圆重叠的 75px：用同一张封面做模糊，并通过渐变遮罩
+              // 从左到右淡入，避免卡片中间出现生硬的颜色断层。
+              if (widget.coverUrl != null)
+                Positioned(
+                  left: 178 - 75,
+                  top: 0,
+                  bottom: 0,
+                  width: 75,
+                  child: IgnorePointer(
+                    child: ClipRect(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ShaderMask(
+                            shaderCallback: (rect) => const LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              colors: [Colors.transparent, Colors.white],
+                              stops: [0.0, 0.6],
+                            ).createShader(rect),
+                            blendMode: BlendMode.dstIn,
+                            child: OverflowBox(
+                              alignment: Alignment.centerLeft,
+                              minWidth: 150,
+                              maxWidth: 150,
+                              minHeight: 150,
+                              maxHeight: 150,
+                              child: ImageFiltered(
+                                imageFilter: ImageFilter.blur(
+                                  sigmaX: 14,
+                                  sigmaY: 14,
+                                ),
+                                child: Image.network(
+                                  widget.coverUrl!,
+                                  width: 150,
+                                  height: 150,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) =>
+                                      const SizedBox.shrink(),
+                                ),
+                              ),
+                            ),
+                          ),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  lighter.withValues(alpha: 0),
+                                  lighter.withValues(alpha: .28),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-              ),
               Padding(
                 padding: const EdgeInsets.all(14),
                 child: Column(
