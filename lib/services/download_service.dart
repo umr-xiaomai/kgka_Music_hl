@@ -148,7 +148,12 @@ class DownloadService {
     return dir;
   }
 
+  /// 文件名顺序：false =「歌手-歌曲名」（默认），true =「歌曲名-歌手」（issue #195）。
+  bool titleFirst = false;
+
   /// 文件命名：{歌手}-{歌曲名}{音源}[{音质}]-{歌曲标识}.{ext}
+  ///
+  /// [titleFirst] 为 true 时改为「{歌曲名}-{歌手}」。
   ///
   /// 不能只用「歌手-歌名」：同一音源下同名不同 ID 的两首歌，以及同一首歌
   /// 的不同音质（无损被服务降级为 MP3 后与标准音质同扩展名）都会指向同一
@@ -158,7 +163,7 @@ class DownloadService {
     final safeArtist = _sanitizeFileName(song.artist);
     final safeTitle = _sanitizeFileName(song.title);
     final base = (safeArtist.isNotEmpty && safeTitle.isNotEmpty)
-        ? '$safeArtist-$safeTitle'
+        ? (titleFirst ? '$safeTitle-$safeArtist' : '$safeArtist-$safeTitle')
         : song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     // 酷狗是默认音源，不加来源标签；其它音源加标签区分。
     final sourceTag = switch (song.source) {

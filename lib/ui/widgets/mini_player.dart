@@ -296,15 +296,17 @@ class _MiniPlayerState extends State<MiniPlayer>
     ), // 58 Container 结束
   ), // Positioned(CD) 结束
                   // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠、零遮挡。
-                  Positioned(
-                    right: 0,
-                    top: 26, // 与 58 碟中心(39)对齐 39-13=26
-                    child: FavoriteBadge(
-                      song: song,
-                      auth: widget.auth,
-                      size: 26,
+                  // 可在设置中关闭（issue #206：底部悬浮按钮误触率高）。
+                  if (widget.player.showMiniPlayerFavorite)
+                    Positioned(
+                      right: 0,
+                      top: 26, // 与 58 碟中心(39)对齐 39-13=26
+                      child: FavoriteBadge(
+                        song: song,
+                        auth: widget.auth,
+                        size: 26,
+                      ),
                     ),
-                  ),
     ], // Stack children
     ), // 外层 Stack
     ), // SizedBox 84x78

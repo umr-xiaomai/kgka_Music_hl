@@ -105,6 +105,7 @@ class DownloadController extends ChangeNotifier {
   static const _playCacheIndexKey = 'ka_music_play_cache_index';
   static const _playCacheLimitKey = 'settings.play_cache_limit';
   static const _saveLyricsFileKey = 'settings.download_save_lyrics_file';
+  static const _downloadTitleFirstKey = 'settings.download_name_title_first';
   static const _playbackFileCheckTimeout = Duration(milliseconds: 400);
 
   final Map<String, DownloadEntry> _downloads = {}; // key = hash
@@ -121,6 +122,20 @@ class DownloadController extends ChangeNotifier {
 
   bool _saveLyricsFile = false;
   bool get saveLyricsFile => _saveLyricsFile;
+
+  bool _downloadTitleFirst = false;
+
+  /// 下载文件名顺序：false =「歌手-歌曲名」（默认），true =「歌曲名-歌手」。
+  bool get downloadTitleFirst => _downloadTitleFirst;
+
+  Future<void> setDownloadTitleFirst(bool enabled) async {
+    if (_downloadTitleFirst == enabled) return;
+    _downloadTitleFirst = enabled;
+    _service.titleFirst = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_downloadTitleFirstKey, enabled);
+    notifyListeners();
+  }
 
   /// Embedding is always attempted; this also keeps a portable UTF-8 LRC copy.
   Future<void> setSaveLyricsFile(bool enabled) async {
@@ -148,6 +163,9 @@ class DownloadController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
       _saveLyricsFile = prefs.getBool(_saveLyricsFileKey) ?? false;
+      _downloadTitleFirst =
+          prefs.getBool(_downloadTitleFirstKey) ?? false;
+      _service.titleFirst = _downloadTitleFirst;
       await _loadDownloads();
     } catch (error) {
       debugPrint('[KA Music] Failed to restore download index: $error');

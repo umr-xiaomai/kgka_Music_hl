@@ -243,6 +243,7 @@ class SettingsPage extends StatelessWidget {
               auth.vipClaim,
               player,
               ?localMusic,
+              ?downloads,
               theme,
             ]),
             builder: (context, _) {
@@ -466,6 +467,35 @@ class SettingsPage extends StatelessWidget {
                       value: player.playerGameEnabled,
                       onChanged: player.setPlayerGameEnabled,
                     ),
+                    _SettingsDivider(),
+                    _SettingsTile(
+                      icon: Icons.timer_outlined,
+                      iconColor: colorScheme.primary,
+                      title: '歌词延迟',
+                      subtitle: _lyricOffsetLabel(player.lyricOffsetMs),
+                      onTap: () => _selectLyricOffset(context, player),
+                    ),
+                    _SettingsDivider(),
+                    _SettingsSwitchTile(
+                      icon: Icons.favorite_outline_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '底部播放器收藏角标',
+                      subtitle: '关闭后底部悬浮唱片不再显示收藏按钮，避免误触',
+                      value: player.showMiniPlayerFavorite,
+                      onChanged: player.setShowMiniPlayerFavorite,
+                    ),
+                    if (downloads != null) ...[
+                      _SettingsDivider(),
+                      _SettingsTile(
+                        icon: Icons.drive_file_rename_outline_rounded,
+                        iconColor: colorScheme.primary,
+                        title: '下载文件名格式',
+                        subtitle: downloads!.downloadTitleFirst
+                            ? '歌曲名 - 歌手'
+                            : '歌手 - 歌曲名',
+                        onTap: () => _selectDownloadNameOrder(context),
+                      ),
+                    ],
                     if (player.isDesktopLyricsSupported) ...[
                       _SettingsDivider(),
                       _SettingsSwitchTile(
@@ -681,6 +711,138 @@ class SettingsPage extends StatelessWidget {
     );
     if (quality == null) return;
     await player.setAudioQuality(quality);
+  }
+
+  String _lyricOffsetLabel(int offsetMs) {
+    if (offsetMs == 0) return '不偏移';
+    final sign = offsetMs > 0 ? '延后' : '提前';
+    final seconds = (offsetMs.abs() / 1000).toStringAsFixed(1);
+    return '$sign ${seconds}s（${offsetMs > 0 ? '+' : ''}$offsetMs ms）';
+  }
+
+  /// 歌词延迟补偿：蓝牙/车机等链路有固定延迟时手动微调（issue #205）。
+  Future<void> _selectLyricOffset(
+    BuildContext context,
+    PlayerController player,
+  ) async {
+    var value = player.lyricOffsetMs;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '歌词延迟',
+                      style: Theme.of(sheetContext).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w900),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '歌词比声音慢时调大（延后），比声音快时调小（提前）。',
+                      style: Theme.of(sheetContext).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: Text(
+                        _lyricOffsetLabel(value),
+                        style: Theme.of(sheetContext).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    Slider(
+                      value: value.toDouble().clamp(-2000, 2000),
+                      min: -2000,
+                      max: 2000,
+                      divisions: 40,
+                      label: '${value}ms',
+                      onChanged: (v) =>
+                          setSheetState(() => value = v.round()),
+                    ),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => setSheetState(() => value = 0),
+                          child: const Text('重置'),
+                        ),
+                        const Spacer(),
+                        FilledButton(
+                          onPressed: () {
+                            player.setLyricOffsetMs(value);
+                            Navigator.of(sheetContext).pop();
+                          },
+                          child: const Text('保存'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 下载文件名顺序：歌手-歌曲名 / 歌曲名-歌手（issue #195）。
+  Future<void> _selectDownloadNameOrder(BuildContext context) async {
+    final downloads = this.downloads;
+    if (downloads == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) {
+        final selected = downloads.downloadTitleFirst;
+        Widget option(bool titleFirst, String title, String sample) {
+          final checked = titleFirst == selected;
+          return ListTile(
+            leading: Icon(
+              checked
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+            ),
+            title: Text(title),
+            subtitle: Text(sample),
+            onTap: () async {
+              await downloads.setDownloadTitleFirst(titleFirst);
+              if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+            },
+          );
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '下载文件名格式',
+                    style: Theme.of(sheetContext).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+              option(false, '歌手 - 歌曲名', '周杰伦-晴天[高品]-KG_HASH.mp3'),
+              option(true, '歌曲名 - 歌手', '晴天-周杰伦[高品]-KG_HASH.mp3'),
+              const SizedBox(height: 12),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   /// 打开缓存管理 BottomSheet。

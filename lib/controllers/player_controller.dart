@@ -202,6 +202,9 @@ class PlayerController extends ChangeNotifier {
   static const _keepScreenOnSettingKey = 'settings.keep_screen_on';
   static const _lyricBlurSettingKey = 'settings.lyric_blur_enabled';
   static const _playerGameEnabledSettingKey = 'settings.player_game_enabled';
+  static const _lyricOffsetSettingKey = 'settings.lyric_offset_ms';
+  static const _miniPlayerFavoriteSettingKey =
+      'settings.mini_player_favorite_enabled';
   static const _queueKey = 'playback.queue';
   static const _currentSongKey = 'playback.current_song';
   static const _currentPositionKey = 'playback.current_position';
@@ -485,6 +488,18 @@ class PlayerController extends ChangeNotifier {
   bool keepScreenOnEnabled = false;
   bool lyricBlurEnabled = false;
   bool playerGameEnabled = true;
+
+  /// 歌词延迟补偿（毫秒）：正值表示歌词延后显示，负值表示提前显示。
+  ///
+  /// 蓝牙/车机等链路存在固定延迟时，用户可手动补偿（issue #205）。
+  int lyricOffsetMs = 0;
+
+  /// 歌词延迟补偿的最大绝对值。
+  static const int maxLyricOffsetMs = 3000;
+
+  /// 底部悬浮播放器是否显示收藏角标（issue #206：误触率高，可关闭）。
+  bool showMiniPlayerFavorite = true;
+
   AudioQuality audioQuality = AudioQuality.standard;
 
   bool get isPersonalFmActive => _isPersonalFmActive;
@@ -633,15 +648,39 @@ class PlayerController extends ChangeNotifier {
     if (lyrics.isEmpty) {
       return -1;
     }
+    final position = lyricPosition;
     var index = 0;
     for (var i = 0; i < lyrics.length; i++) {
-      if (smoothPosition >= lyrics[i].time) {
+      if (position >= lyrics[i].time) {
         index = i;
       } else {
         break;
       }
     }
     return index;
+  }
+
+  /// 应用歌词延迟补偿后的播放位置，供歌词高亮/滚动/逐字进度统一使用。
+  Duration get lyricPosition =>
+      smoothPosition - Duration(milliseconds: lyricOffsetMs);
+
+  /// 设置歌词延迟补偿（毫秒，范围 ±[maxLyricOffsetMs]）。
+  Future<void> setLyricOffsetMs(int offsetMs) async {
+    final clamped = offsetMs.clamp(-maxLyricOffsetMs, maxLyricOffsetMs);
+    if (lyricOffsetMs == clamped) return;
+    lyricOffsetMs = clamped;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_lyricOffsetSettingKey, clamped);
+    notifyListeners();
+  }
+
+  /// 设置底部悬浮播放器是否显示收藏角标。
+  Future<void> setShowMiniPlayerFavorite(bool enabled) async {
+    if (showMiniPlayerFavorite == enabled) return;
+    showMiniPlayerFavorite = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_miniPlayerFavoriteSettingKey, enabled);
+    notifyListeners();
   }
 
   String get playbackModeLabel {
@@ -2697,7 +2736,7 @@ class PlayerController extends ChangeNotifier {
     if (!_shouldShowDesktopLyrics || lyrics.isEmpty) return;
     final index = activeLyricIndex;
     final line = lyrics[index.clamp(0, lyrics.length - 1)];
-    final position = smoothPosition;
+    final position = lyricPosition;
     final lineDuration = line.duration ?? _estimatedLineDuration(index);
 
     if (line.words.isEmpty) {
@@ -2917,6 +2956,11 @@ class PlayerController extends ChangeNotifier {
     lyricBlurEnabled = prefs.getBool(_lyricBlurSettingKey) ?? lyricBlurEnabled;
     playerGameEnabled =
         prefs.getBool(_playerGameEnabledSettingKey) ?? playerGameEnabled;
+    lyricOffsetMs = (prefs.getInt(_lyricOffsetSettingKey) ?? lyricOffsetMs)
+        .clamp(-maxLyricOffsetMs, maxLyricOffsetMs);
+    showMiniPlayerFavorite =
+        prefs.getBool(_miniPlayerFavoriteSettingKey) ??
+        showMiniPlayerFavorite;
     audioQuality = AudioQuality.fromApiValue(
       prefs.getString(_audioQualitySettingKey),
     );

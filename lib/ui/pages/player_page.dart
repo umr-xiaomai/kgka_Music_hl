@@ -1182,7 +1182,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     if (!mounted || widget.player.isScrubbing) {
       return;
     }
-    _lyricController.setProgress(widget.player.smoothPosition);
+    _lyricController.setProgress(widget.player.lyricPosition);
   }
 
   @override
@@ -1759,7 +1759,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
   @override
   void initState() {
     super.initState();
-    _positionNotifier.value = widget.player.smoothPosition;
+    _positionNotifier.value = widget.player.lyricPosition;
     _lastLyrics = widget.player.lyrics;
     _lastIsPreparing = widget.player.isPreparing;
     _currentIndex = _activeLyricIndexFor(_lastLyrics, _positionNotifier.value);
@@ -1776,7 +1776,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
       widget.player.addListener(_syncTicker);
     }
     if (!widget.player.isScrubbing) {
-      _positionNotifier.value = widget.player.smoothPosition;
+      _positionNotifier.value = widget.player.lyricPosition;
     }
     _syncTicker();
   }
@@ -1795,7 +1795,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     if (lyricsChanged || preparingChanged) {
       _lastLyrics = widget.player.lyrics;
       _lastIsPreparing = widget.player.isPreparing;
-      _positionNotifier.value = widget.player.smoothPosition;
+      _positionNotifier.value = widget.player.lyricPosition;
       _currentIndex = _activeLyricIndexFor(
         _lastLyrics,
         _positionNotifier.value,
@@ -1822,7 +1822,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     }
     final lyrics = widget.player.lyrics;
     if (lyrics.isEmpty) return;
-    final newPos = widget.player.smoothPosition;
+    final newPos = widget.player.lyricPosition;
     _positionNotifier.value = newPos;
     final newIndex = _activeLyricIndexFor(lyrics, newPos);
     // 只有换行时才调用 setState 重建组件树，避免卡拉OK逐字进度每帧全量 rebuild
@@ -2374,7 +2374,7 @@ class _LyricViewportState extends State<_LyricViewport> {
     if (!mounted || widget.player.isScrubbing) {
       return;
     }
-    _lyricController.setProgress(widget.player.smoothPosition);
+    _lyricController.setProgress(widget.player.lyricPosition);
   }
 
   @override

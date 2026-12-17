@@ -59,6 +59,20 @@ void main() {
     expect(downgraded, isNot(standard));
   });
 
+  test('可切换为「歌曲名-歌手」命名顺序（issue #195）', () {
+    service.titleFirst = true;
+    addTearDown(() => service.titleFirst = false);
+
+    expect(
+      service.fileNameFor(kugou, AudioQuality.high),
+      '晴天-周杰伦[高品]-KG_HASH.mp3',
+    );
+    expect(
+      service.fileNameFor(neteaseA, AudioQuality.high),
+      '晴天-周杰伦[网易云][高品]-ne_2.mp3',
+    );
+  });
+
   test('同名两条下载落盘后删除其一不影响另一条', () async {
     final dir = await Directory.systemTemp.createTemp('ka_download_name_');
     addTearDown(() => dir.delete(recursive: true));
