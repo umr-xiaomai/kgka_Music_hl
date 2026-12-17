@@ -62,6 +62,40 @@ class _LibraryPageState extends State<LibraryPage> {
   final Set<int> _selectedIndices = {};
   String _selectedSection = 'created'; // 'created' | 'collected' | 'albums'
 
+  // 「最近」卡片探出的封面：取播放历史第一首歌。
+  String? _recentCoverUrl;
+  String? _lastPlayerHash;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPlayerHash = widget.player.currentSong?.hash;
+    widget.player.addListener(_onPlayerChanged);
+    _loadRecentCover();
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_onPlayerChanged);
+    super.dispose();
+  }
+
+  void _onPlayerChanged() {
+    final hash = widget.player.currentSong?.hash;
+    if (hash == _lastPlayerHash) return;
+    _lastPlayerHash = hash;
+    _loadRecentCover();
+  }
+
+  Future<void> _loadRecentCover() async {
+    try {
+      final history = await widget.player.getPlaybackHistory(limit: 1);
+      final url = history.isEmpty ? null : history.first.coverUrl;
+      if (!mounted || url == _recentCoverUrl) return;
+      setState(() => _recentCoverUrl = url);
+    } catch (_) {}
+  }
+
   void _openPlaylist(PlaylistSummary playlist) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -356,18 +390,22 @@ class _LibraryPageState extends State<LibraryPage> {
                         auth: widget.auth,
                         downloads: widget.downloads,
                         localMusic: widget.localMusic,
+                        recentCoverUrl: _recentCoverUrl,
                         onOpenLiked: widget.auth.likedPlaylist == null
                             ? null
                             : () => _openPlaylist(widget.auth.likedPlaylist!),
-                        onOpenRecent: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => PlaybackHistoryPage(
-                              api: widget.api,
-                              auth: widget.auth,
-                              player: widget.player,
+                        onOpenRecent: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => PlaybackHistoryPage(
+                                api: widget.api,
+                                auth: widget.auth,
+                                player: widget.player,
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                          _loadRecentCover();
+                        },
                         onOpenLocal: () => Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => LocalSongsPage(
@@ -692,6 +730,7 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.auth,
     required this.downloads,
     required this.localMusic,
+    required this.recentCoverUrl,
     required this.onOpenLiked,
     required this.onOpenRecent,
     required this.onOpenLocal,
@@ -701,6 +740,7 @@ class _LibraryQuickGrid extends StatelessWidget {
   final AuthController auth;
   final DownloadController downloads;
   final LocalMusicController localMusic;
+  final String? recentCoverUrl;
   final VoidCallback? onOpenLiked;
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
@@ -717,6 +757,7 @@ class _LibraryQuickGrid extends StatelessWidget {
                 icon: Icons.favorite_rounded,
                 title: '收藏',
                 subtitle: '${auth.likedCount} 首',
+                coverUrl: auth.likedPlaylist?.coverUrl,
                 accent: const Color(0xFFFF3B5C),
                 onTap: onOpenLiked,
               ),
@@ -728,6 +769,7 @@ class _LibraryQuickGrid extends StatelessWidget {
                 title: '最近',
                 subtitle: '播放历史',
                 subtitleIcon: Icons.history_rounded,
+                coverUrl: recentCoverUrl,
                 accent: const Color(0xFF2C7BF6),
                 onTap: onOpenRecent,
               ),
@@ -744,6 +786,9 @@ class _LibraryQuickGrid extends StatelessWidget {
                   icon: Icons.computer_rounded,
                   title: '本地',
                   subtitle: '${localMusic.songs.length} 首',
+                  coverUrl: localMusic.songs.isEmpty
+                      ? null
+                      : localMusic.songs.first.coverUrl,
                   accent: const Color(0xFF00B8A9),
                   onTap: onOpenLocal,
                 ),
@@ -757,6 +802,9 @@ class _LibraryQuickGrid extends StatelessWidget {
                   icon: Icons.download_done_rounded,
                   title: '已下载',
                   subtitle: '${downloads.downloadedSongs.length} 首',
+                  coverUrl: downloads.downloadedSongs.isEmpty
+                      ? null
+                      : downloads.downloadedSongs.first.coverUrl,
                   accent: const Color(0xFF2E86FF),
                   onTap: onOpenDownloads,
                 ),
@@ -776,6 +824,7 @@ class _QuickHubTile extends StatefulWidget {
     required this.subtitle,
     required this.accent,
     required this.onTap,
+    this.coverUrl,
     this.subtitleIcon = Icons.play_arrow_rounded,
   });
 
@@ -783,6 +832,7 @@ class _QuickHubTile extends StatefulWidget {
   final String title;
   final String subtitle;
   final Color accent;
+  final String? coverUrl;
   final VoidCallback? onTap;
   final IconData subtitleIcon;
 
@@ -802,6 +852,8 @@ class _QuickHubTileState extends State<_QuickHubTile> {
     final tileBase = isDark
         ? colorScheme.surfaceContainerHighest
         : Colors.white;
+    final coverUrl = widget.coverUrl;
+    final hasCover = coverUrl != null && coverUrl.isNotEmpty;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -829,33 +881,58 @@ class _QuickHubTileState extends State<_QuickHubTile> {
           child: Row(
             children: [
               SizedBox(
-                width: 64,
+                width: 68,
                 height: 56,
                 child: Stack(
                   alignment: Alignment.centerLeft,
                   clipBehavior: Clip.none,
                   children: [
-                    // 右侧探出的倾斜色卡，呼应酷狗卡片里半露封面的层次感。
+                    // 右侧探出的倾斜小卡：优先展示该分类第一首歌的封面，
+                    // 缺封面时退回主色卡片，保留半露的层次感。
                     Positioned(
-                      left: 38,
-                      top: 10,
+                      left: hasCover ? 30 : 42,
+                      top: 9,
                       child: Transform.rotate(
                         angle: 0.16,
-                        child: Container(
-                          width: 26,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                accent.withValues(alpha: isDark ? .55 : .45),
-                                accent.withValues(alpha: isDark ? .22 : .18),
-                              ],
-                            ),
-                          ),
-                        ),
+                        child: hasCover
+                            ? Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x1F000000),
+                                      blurRadius: 6,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Artwork(
+                                  url: coverUrl,
+                                  size: 38,
+                                  borderRadius: 8,
+                                ),
+                              )
+                            : Container(
+                                width: 26,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      accent.withValues(
+                                        alpha: isDark ? .55 : .45,
+                                      ),
+                                      accent.withValues(
+                                        alpha: isDark ? .22 : .18,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
                     Container(
@@ -877,7 +954,7 @@ class _QuickHubTileState extends State<_QuickHubTile> {
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
