@@ -22,7 +22,9 @@ import 'cover_service.dart';
 class WidgetSyncService {
   WidgetSyncService({required this.player, required this.auth});
 
-  static const _channel = MethodChannel('kgka_music_hl/widget');
+  /// 与原生 MainActivity.kt 注册的通道名必须完全一致，测试会校验两者。
+  static const channelName = 'kgka_music_hl/widget';
+  static const _channel = MethodChannel(channelName);
   static const _progressInterval = Duration(seconds: 15);
 
   final PlayerController player;
