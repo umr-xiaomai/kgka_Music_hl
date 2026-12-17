@@ -315,11 +315,10 @@ class _LibraryPageState extends State<LibraryPage> {
         SafeArea(
           bottom: false,
           child: AnimatedBuilder(
-            animation: Listenable.merge([
-              widget.auth,
-              widget.downloads,
-              widget.localMusic,
-            ]),
+            // downloads / localMusic 仅在快捷卡片内使用（那里各自有局部
+            // AnimatedBuilder），不再整页监听：批量下载或扫描本地音乐时
+            // 避免整个歌单列表跟着频繁重建。
+            animation: widget.auth,
             builder: (context, _) {
               final created = widget.auth.createdPlaylists;
               final collected = widget.auth.collectedPlaylists;
@@ -639,6 +638,8 @@ class _UserProfileHeader extends StatelessWidget {
                           width: 54,
                           height: 54,
                           fit: BoxFit.cover,
+                          cacheWidth: 108,
+                          cacheHeight: 108,
                           errorBuilder: (_, _, _) => Center(
                             child: Icon(
                               Icons.person_rounded,

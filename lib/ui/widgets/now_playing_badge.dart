@@ -60,18 +60,20 @@ class _NowPlayingBadgeState extends State<NowPlayingBadge>
       return SizedBox.square(dimension: widget.size);
     }
 
-    return SizedBox.square(
-      dimension: widget.size,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          return CustomPaint(
-            painter: _NowPlayingPainter(
-              progress: widget.playing ? _controller.value : .42,
-              color: widget.color,
-            ),
-          );
-        },
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            return CustomPaint(
+              painter: _NowPlayingPainter(
+                progress: widget.playing ? _controller.value : .42,
+                color: widget.color,
+              ),
+            );
+          },
+        ),
       ),
     );
   }

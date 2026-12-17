@@ -2636,134 +2636,139 @@ class _Progress extends StatelessWidget {
     // 不依赖外层 AnimatedBuilder(player) 的全量广播。
     // 联合监听 player：暂停状态下歌曲 load 完成时 duration/climax
     // 异步解析完成后也能驱动重绘（暂停期间 positionNotifier 不派发）。
-    return ListenableBuilder(
-      listenable: Listenable.merge([player, player.positionNotifier]),
-      builder: (context, _) {
-        final position = player.positionNotifier.value;
-        final max = player.duration.inMilliseconds <= 0
-            ? 1.0
-            : player.duration.inMilliseconds.toDouble();
-        final value = position.inMilliseconds.clamp(0, max.toInt()).toDouble();
-        final textColor = bright
-            ? Colors.white.withValues(alpha: .64)
-            : Theme.of(context).colorScheme.onSurfaceVariant;
-        // 高潮片段时间点（进度条小圆点），无高潮或无效时为空。
-        final climax = player.climax;
-        final climaxFraction =
-            climax != null &&
-                climax.isValid &&
-                max > 0 &&
-                climax.startTime.inMilliseconds <= max.toInt()
-            ? climax.startTime.inMilliseconds / max
-            : null;
+    return RepaintBoundary(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([player, player.positionNotifier]),
+        builder: (context, _) {
+          final position = player.positionNotifier.value;
+          final max = player.duration.inMilliseconds <= 0
+              ? 1.0
+              : player.duration.inMilliseconds.toDouble();
+          final value = position.inMilliseconds
+              .clamp(0, max.toInt())
+              .toDouble();
+          final textColor = bright
+              ? Colors.white.withValues(alpha: .64)
+              : Theme.of(context).colorScheme.onSurfaceVariant;
+          // 高潮片段时间点（进度条小圆点），无高潮或无效时为空。
+          final climax = player.climax;
+          final climaxFraction =
+              climax != null &&
+                  climax.isValid &&
+                  max > 0 &&
+                  climax.startTime.inMilliseconds <= max.toInt()
+              ? climax.startTime.inMilliseconds / max
+              : null;
 
-        return Column(
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.maxWidth;
-                final thumbRadius = compact ? 3.0 : 4.0;
-                final dotSize = compact ? 5.0 : 6.0;
-                return Stack(
-                  alignment: Alignment.centerLeft,
-                  clipBehavior: Clip.none,
-                  children: [
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: compact ? 2 : 3,
-                        thumbShape: RoundSliderThumbShape(
-                          enabledThumbRadius: compact ? 3 : 4,
-                        ),
-                        overlayShape: RoundSliderOverlayShape(
-                          overlayRadius: compact ? 9 : 12,
-                        ),
-                        activeTrackColor: bright
-                            ? Colors.white.withValues(alpha: .92)
-                            : Theme.of(context).colorScheme.primary,
-                        inactiveTrackColor: bright
-                            ? Colors.white.withValues(alpha: .20)
-                            : Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHighest,
-                        thumbColor: bright
-                            ? Colors.white
-                            : Theme.of(context).colorScheme.onSurface,
-                      ),
-                      child: Slider(
-                        value: value,
-                        max: max,
-                        onChanged: (value) => player.previewSeek(
-                          Duration(milliseconds: value.round()),
-                        ),
-                        onChangeEnd: (value) =>
-                            player.seek(Duration(milliseconds: value.round())),
-                      ),
-                    ),
-                    if (climaxFraction != null)
-                      // 用 Stack 的 Alignment 定位垂直方向，而不是写死 top 值：
-                      // Slider 的实际高度随主题 / 紧凑档变化，硬编码会错位（手表上会跑到轨道下方）。
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Padding(
-                          padding: EdgeInsets.only(
-                            left:
-                                thumbRadius +
-                                climaxFraction * (width - 2 * thumbRadius) -
-                                dotSize / 2,
+          return Column(
+            children: [
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final thumbRadius = compact ? 3.0 : 4.0;
+                  final dotSize = compact ? 5.0 : 6.0;
+                  return Stack(
+                    alignment: Alignment.centerLeft,
+                    clipBehavior: Clip.none,
+                    children: [
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: compact ? 2 : 3,
+                          thumbShape: RoundSliderThumbShape(
+                            enabledThumbRadius: compact ? 3 : 4,
                           ),
-                          child: IgnorePointer(
-                            child: Container(
-                              width: dotSize,
-                              height: dotSize,
-                              decoration: BoxDecoration(
-                                color: bright
-                                    ? Colors.white
-                                    : Theme.of(context).colorScheme.primary,
-                                shape: BoxShape.circle,
-                                border: Border.all(
+                          overlayShape: RoundSliderOverlayShape(
+                            overlayRadius: compact ? 9 : 12,
+                          ),
+                          activeTrackColor: bright
+                              ? Colors.white.withValues(alpha: .92)
+                              : Theme.of(context).colorScheme.primary,
+                          inactiveTrackColor: bright
+                              ? Colors.white.withValues(alpha: .20)
+                              : Theme.of(
+                                  context,
+                                ).colorScheme.surfaceContainerHighest,
+                          thumbColor: bright
+                              ? Colors.white
+                              : Theme.of(context).colorScheme.onSurface,
+                        ),
+                        child: Slider(
+                          value: value,
+                          max: max,
+                          onChanged: (value) => player.previewSeek(
+                            Duration(milliseconds: value.round()),
+                          ),
+                          onChangeEnd: (value) => player.seek(
+                            Duration(milliseconds: value.round()),
+                          ),
+                        ),
+                      ),
+                      if (climaxFraction != null)
+                        // 用 Stack 的 Alignment 定位垂直方向，而不是写死 top 值：
+                        // Slider 的实际高度随主题 / 紧凑档变化，硬编码会错位（手表上会跑到轨道下方）。
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              left:
+                                  thumbRadius +
+                                  climaxFraction * (width - 2 * thumbRadius) -
+                                  dotSize / 2,
+                            ),
+                            child: IgnorePointer(
+                              child: Container(
+                                width: dotSize,
+                                height: dotSize,
+                                decoration: BoxDecoration(
                                   color: bright
-                                      ? Colors.black.withValues(alpha: .4)
-                                      : Colors.white,
-                                  width: 1.2,
+                                      ? Colors.white
+                                      : Theme.of(context).colorScheme.primary,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: bright
+                                        ? Colors.black.withValues(alpha: .4)
+                                        : Colors.white,
+                                    width: 1.2,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
-              child: Row(
-                children: [
-                  Text(
-                    formatDuration(position),
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: compact ? 10 : 11,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    formatDuration(player.duration),
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: compact ? 10 : 11,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
-            ),
-          ],
-        );
-      },
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
+                child: Row(
+                  children: [
+                    Text(
+                      formatDuration(position),
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: compact ? 10 : 11,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      formatDuration(player.duration),
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: compact ? 10 : 11,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

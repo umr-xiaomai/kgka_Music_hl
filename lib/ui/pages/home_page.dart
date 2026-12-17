@@ -694,13 +694,15 @@ class _HomePageState extends State<HomePage> {
                             auth: widget.auth,
                             player: widget.player,
                             onPlay: _playSong,
-                            onLikeTap: (song) =>
-                                FavoriteAction.toggle(context, widget.auth, song),
+                            onLikeTap: (song) => FavoriteAction.toggle(
+                              context,
+                              widget.auth,
+                              song,
+                            ),
                             onViewArtist: _openArtist,
                             onOpenPlaylist: _openPlaylist,
                             onOpenTopAlbum: _openTopAlbum,
-                            onOpenRecommendedSongCard:
-                                _openRecommendedSongCard,
+                            onOpenRecommendedSongCard: _openRecommendedSongCard,
                             onOpenDailyAll: _openDailyAll,
                             onPersonalFmPlay: _startPersonalFm,
                             isPersonalFmLoading:
@@ -711,8 +713,7 @@ class _HomePageState extends State<HomePage> {
                                 ? null
                                 : _personalFmPreviewSongs.first,
                             personalFmPreviewSongs: _personalFmPreviewSongs,
-                            shortVideoFmPreviewSongs:
-                                _shortVideoFmPreviewSongs,
+                            shortVideoFmPreviewSongs: _shortVideoFmPreviewSongs,
                           ),
                         ),
                       ),
@@ -1021,6 +1022,8 @@ class _FeatureShelf extends StatelessWidget {
                             Image.network(
                               heroImageUrl,
                               fit: BoxFit.cover,
+                              cacheWidth: 720,
+                              cacheHeight: 720,
                               errorBuilder: (_, _, _) =>
                                   const SizedBox.shrink(),
                             )
@@ -1715,53 +1718,57 @@ class _RadioCardState extends State<_RadioCard> {
                   bottom: 0,
                   width: 75,
                   child: IgnorePointer(
-                    child: ClipRect(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ShaderMask(
-                            shaderCallback: (rect) => const LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              colors: [Colors.transparent, Colors.white],
-                              stops: [0.0, 0.6],
-                            ).createShader(rect),
-                            blendMode: BlendMode.dstIn,
-                            child: OverflowBox(
-                              alignment: Alignment.centerLeft,
-                              minWidth: 150,
-                              maxWidth: 150,
-                              minHeight: 150,
-                              maxHeight: 150,
-                              child: ImageFiltered(
-                                imageFilter: ImageFilter.blur(
-                                  sigmaX: 14,
-                                  sigmaY: 14,
-                                ),
-                                child: Image.network(
-                                  widget.coverUrl!,
-                                  width: 150,
-                                  height: 150,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) =>
-                                      const SizedBox.shrink(),
-                                ),
-                              ),
-                            ),
-                          ),
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
+                    child: RepaintBoundary(
+                      child: ClipRect(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ShaderMask(
+                              shaderCallback: (rect) => const LinearGradient(
                                 begin: Alignment.centerLeft,
                                 end: Alignment.centerRight,
-                                colors: [
-                                  lighter.withValues(alpha: 0),
-                                  lighter.withValues(alpha: .28),
-                                ],
+                                colors: [Colors.transparent, Colors.white],
+                                stops: [0.0, 0.6],
+                              ).createShader(rect),
+                              blendMode: BlendMode.dstIn,
+                              child: OverflowBox(
+                                alignment: Alignment.centerLeft,
+                                minWidth: 150,
+                                maxWidth: 150,
+                                minHeight: 150,
+                                maxHeight: 150,
+                                child: ImageFiltered(
+                                  imageFilter: ImageFilter.blur(
+                                    sigmaX: 14,
+                                    sigmaY: 14,
+                                  ),
+                                  child: Image.network(
+                                    widget.coverUrl!,
+                                    width: 150,
+                                    height: 150,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 300,
+                                    cacheHeight: 300,
+                                    errorBuilder: (_, _, _) =>
+                                        const SizedBox.shrink(),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.centerLeft,
+                                  end: Alignment.centerRight,
+                                  colors: [
+                                    lighter.withValues(alpha: 0),
+                                    lighter.withValues(alpha: .28),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -2151,6 +2158,8 @@ class _DiscoveryBanner extends StatelessWidget {
                     Image.network(
                       coverUrl!,
                       fit: BoxFit.cover,
+                      cacheWidth: 480,
+                      cacheHeight: 480,
                       errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
                   DecoratedBox(

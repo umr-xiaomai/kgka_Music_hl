@@ -27,15 +27,17 @@ class BadgeAwareProgressRing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.square(
-      dimension: size,
-      child: CustomPaint(
-        painter: _RingPainter(
-          progress: progress.clamp(0.0, 1.0),
-          color: color,
-          strokeWidth: strokeWidth,
-          gapDegrees: gapDegrees,
-          gapCenterDegrees: gapCenterDegrees,
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: size,
+        child: CustomPaint(
+          painter: _RingPainter(
+            progress: progress.clamp(0.0, 1.0),
+            color: color,
+            strokeWidth: strokeWidth,
+            gapDegrees: gapDegrees,
+            gapCenterDegrees: gapCenterDegrees,
+          ),
         ),
       ),
     );

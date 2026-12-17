@@ -202,77 +202,80 @@ class CarLeftPlayerPanel extends StatelessWidget {
                     // Progress Bar
                     // 高频 position 独立订阅，不随进度全量重建车载面板；
                     // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                    ListenableBuilder(
-                      listenable: Listenable.merge([
-                        player,
-                        player.positionNotifier,
-                      ]),
-                      builder: (context, _) {
-                        final position = player.positionNotifier.value;
-                        final duration = player.duration;
-                        final max = duration.inMilliseconds <= 0
-                            ? 1.0
-                            : duration.inMilliseconds.toDouble();
-                        final value = position.inMilliseconds
-                            .clamp(0, max.toInt())
-                            .toDouble();
+                    RepaintBoundary(
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          player,
+                          player.positionNotifier,
+                        ]),
+                        builder: (context, _) {
+                          final position = player.positionNotifier.value;
+                          final duration = player.duration;
+                          final max = duration.inMilliseconds <= 0
+                              ? 1.0
+                              : duration.inMilliseconds.toDouble();
+                          final value = position.inMilliseconds
+                              .clamp(0, max.toInt())
+                              .toDouble();
 
-                        return Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 2,
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 3,
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2,
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 3,
+                                  ),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 9,
+                                  ),
+                                  activeTrackColor: colorScheme.onSurface,
+                                  inactiveTrackColor: isDark
+                                      ? Colors.white.withValues(alpha: .20)
+                                      : Colors.black.withValues(alpha: .12),
+                                  thumbColor: colorScheme.onSurface,
                                 ),
-                                overlayShape: const RoundSliderOverlayShape(
-                                  overlayRadius: 9,
+                                child: Slider(
+                                  value: value,
+                                  max: max,
+                                  onChanged: (val) => player.previewSeek(
+                                    Duration(milliseconds: val.round()),
+                                  ),
+                                  onChangeEnd: (val) => player.seek(
+                                    Duration(milliseconds: val.round()),
+                                  ),
                                 ),
-                                activeTrackColor: colorScheme.onSurface,
-                                inactiveTrackColor: isDark
-                                    ? Colors.white.withValues(alpha: .20)
-                                    : Colors.black.withValues(alpha: .12),
-                                thumbColor: colorScheme.onSurface,
                               ),
-                              child: Slider(
-                                value: value,
-                                max: max,
-                                onChanged: (val) => player.previewSeek(
-                                  Duration(milliseconds: val.round()),
-                                ),
-                                onChangeEnd: (val) => player.seek(
-                                  Duration(milliseconds: val.round()),
-                                ),
+                              const SizedBox(height: 2),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    _formatDuration(position),
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                  ),
+                                  Text(
+                                    _formatDuration(duration),
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  _formatDuration(position),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                ),
-                                Text(
-                                  _formatDuration(duration),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        );
-                      },
+                            ],
+                          );
+                        },
+                      ),
                     ),
                     SizedBox(height: progressGap),
                     SizedBox(

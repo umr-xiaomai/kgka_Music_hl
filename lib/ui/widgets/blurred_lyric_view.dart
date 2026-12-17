@@ -163,6 +163,19 @@ class _BlurredLyricPainter extends LyricPainter {
   final double maxBlurSigma;
   final double blurStep;
 
+  /// 按模糊强度缓存 Paint（sigma 离散取值很少），避免每帧为每一行
+  /// 重新分配 ImageFilter 与 Paint 对象。
+  static final Map<int, Paint> _blurPaintCache = {};
+
+  static Paint _blurPaintFor(double sigma) {
+    final key = (sigma * 100).round();
+    return _blurPaintCache.putIfAbsent(
+      key,
+      () =>
+          Paint()..imageFilter = ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+    );
+  }
+
   @override
   void drawLine(
     Canvas canvas,
@@ -185,9 +198,20 @@ class _BlurredLyricPainter extends LyricPainter {
       return;
     }
 
-    final blurPaint = Paint()
-      ..imageFilter = ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
-    canvas.saveLayer(null, blurPaint);
+    // 明确给出图层边界：不传 bounds 时 saveLayer 会按整个歌词视口大小
+    // 创建离屏层，可见的十几行模糊歌词每帧就是十几个全屏图层，极易掉帧。
+    // 只包住当前行文字 + 模糊扩散留白，效果不变但离屏层缩小到行尺寸。
+    final lineWidth = math.max(metric.width, metric.activeWidth);
+    final lineHeight =
+        math.max(metric.height, metric.activeHeight) + metric.translationHeight;
+    const pad = 12.0;
+    final bounds = Rect.fromLTWH(
+      -pad,
+      -pad,
+      lineWidth + pad * 2,
+      lineHeight + pad * 2,
+    );
+    canvas.saveLayer(bounds, _blurPaintFor(sigma));
     super.drawLine(canvas, metric, size, index, isInAnchorArea);
     canvas.restore();
   }

@@ -8,18 +8,30 @@ class CoverPalette {
   CoverPalette._();
 
   static final Map<String, Future<Color?>> _cache = {};
+  static const _maxCacheEntries = 200;
 
   /// 提取封面主色；加载失败或不支持的地址返回 null。
   static Future<Color?> colorFor(String? url) {
     if (url == null || url.isEmpty || url.startsWith('content://')) {
       return Future.value(null);
     }
+    if (_cache.length > _maxCacheEntries) {
+      _cache.clear();
+    }
     return _cache.putIfAbsent(url, () => _extract(url));
   }
 
   static Future<Color?> _extract(String url) {
     final completer = Completer<Color?>();
-    final stream = NetworkImage(url).resolve(const ImageConfiguration());
+    // 只取 64px 缩略图做取色：避免为了一张卡片的主色解码整张原图，
+    // 否则封面较大时会占满图片缓存并造成掉帧。
+    final provider = ResizeImage(
+      NetworkImage(url),
+      width: 64,
+      height: 64,
+      policy: ResizeImagePolicy.fit,
+    );
+    final stream = provider.resolve(const ImageConfiguration());
     late final ImageStreamListener listener;
 
     listener = ImageStreamListener(

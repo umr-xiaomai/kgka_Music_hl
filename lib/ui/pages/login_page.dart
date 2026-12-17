@@ -1241,6 +1241,8 @@ class _QrImage extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.contain,
+        cacheWidth: (size * 2).round(),
+        cacheHeight: (size * 2).round(),
         errorBuilder: (_, _, _) => fallback(),
       ),
     );

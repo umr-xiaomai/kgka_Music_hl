@@ -216,32 +216,34 @@ class MiniPlayer extends StatelessWidget {
                               left: 26,
                               right: 26,
                               bottom: 3,
-                              child: ListenableBuilder(
-                                listenable: player.positionNotifier,
-                                builder: (context, _) {
-                                  final durationMs =
-                                      player.duration.inMilliseconds;
-                                  final positionMs = player
-                                      .positionNotifier
-                                      .value
-                                      .inMilliseconds;
-                                  final progress = durationMs <= 0
-                                      ? 0.0
-                                      : (positionMs / durationMs).clamp(
-                                          0.0,
-                                          1.0,
-                                        );
-                                  return ClipRRect(
-                                    borderRadius: BorderRadius.circular(99),
-                                    child: LinearProgressIndicator(
-                                      minHeight: 2,
-                                      value: progress,
-                                      color: colorScheme.onSurface,
-                                      backgroundColor:
-                                          colorScheme.outlineVariant,
-                                    ),
-                                  );
-                                },
+                              child: RepaintBoundary(
+                                child: ListenableBuilder(
+                                  listenable: player.positionNotifier,
+                                  builder: (context, _) {
+                                    final durationMs =
+                                        player.duration.inMilliseconds;
+                                    final positionMs = player
+                                        .positionNotifier
+                                        .value
+                                        .inMilliseconds;
+                                    final progress = durationMs <= 0
+                                        ? 0.0
+                                        : (positionMs / durationMs).clamp(
+                                            0.0,
+                                            1.0,
+                                          );
+                                    return ClipRRect(
+                                      borderRadius: BorderRadius.circular(99),
+                                      child: LinearProgressIndicator(
+                                        minHeight: 2,
+                                        value: progress,
+                                        color: colorScheme.onSurface,
+                                        backgroundColor:
+                                            colorScheme.outlineVariant,
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ],

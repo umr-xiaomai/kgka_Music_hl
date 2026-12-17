@@ -345,6 +345,7 @@ class _RadioHeroCard extends StatelessWidget {
                 Image.network(
                   url,
                   fit: BoxFit.cover,
+                  cacheWidth: 800,
                   errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
               DecoratedBox(

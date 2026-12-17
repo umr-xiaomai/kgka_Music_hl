@@ -399,6 +399,8 @@ class _ArtistHeader extends StatelessWidget {
                 avatar,
                 fit: BoxFit.cover,
                 alignment: Alignment.topCenter,
+                cacheWidth: 720,
+                cacheHeight: 720,
                 errorBuilder: (context, error, stackTrace) =>
                     const _ArtistPosterFallback(),
               ),

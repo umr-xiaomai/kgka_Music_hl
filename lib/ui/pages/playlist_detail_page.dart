@@ -1303,12 +1303,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: _isSearching
-                ? ColoredBox(color: colorScheme.surface)
-                : _PlaylistBackdrop(
-                    accent: _accent,
-                    heroHeight: expandedHeight,
-                  ),
+            child: RepaintBoundary(
+              child: _isSearching
+                  ? ColoredBox(color: colorScheme.surface)
+                  : _PlaylistBackdrop(
+                      accent: _accent,
+                      heroHeight: expandedHeight,
+                    ),
+            ),
           ),
           AdaptiveContentPadding(
             child: Stack(
