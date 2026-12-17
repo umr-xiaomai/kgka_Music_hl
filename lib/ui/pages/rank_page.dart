@@ -216,7 +216,7 @@ class _RankPageState extends State<RankPage> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          _buildAppBar(),
+          _buildHeader(),
                       if (_boardsLoading)
                         const SliverToBoxAdapter(
                           child: Padding(
@@ -349,7 +349,7 @@ class _RankPageState extends State<RankPage> {
           body: AdaptiveContentPadding(
             child: Stack(
               children: [
-                content,
+                SafeArea(bottom: false, child: content),
                 Positioned(
                   left: 0,
                   right: 0,
@@ -364,22 +364,20 @@ class _RankPageState extends State<RankPage> {
     );
   }
 
-  SliverAppBar _buildAppBar() {
-    return SliverAppBar(
-      pinned: true,
-      backgroundColor: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      title: const Text(
-        '排行榜',
-        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-      ),
-      actions: [
-        IconButton(
-          tooltip: '刷新',
-          onPressed: _boardsLoading ? null : _reloadAll,
-          icon: const Icon(Icons.refresh_rounded),
+  Widget _buildHeader() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 14, 12, 0),
+        child: AppPageTitle(
+          title: '排行榜',
+          subtitle: '实时热门榜单',
+          trailing: IconButton(
+            tooltip: '刷新',
+            onPressed: _boardsLoading ? null : _reloadAll,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
         ),
-      ],
+      ),
     );
   }
 }
