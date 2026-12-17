@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -23,7 +22,7 @@ import '../../services/lyric_converter.dart';
 import '../widgets/audio_effects_sheet.dart';
 import '../widgets/audio_quality_sheet.dart';
 import '../widgets/blurred_lyric_view.dart';
-import '../widgets/retryable_network_image.dart';
+import '../widgets/baked_cover_image.dart';
 import '../widgets/playback_speed_sheet.dart';
 import '../widgets/player_queue_view.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -457,23 +456,28 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
               ClipRect(
                 child: Builder(
                   builder: (context) {
-                    final image = ColorFiltered(
+                    final liquidGlass =
+                        ThemeController.instance.liquidGlassEnabled;
+                    // 模糊半径换算到烘焙图尺寸：原 ImageFiltered 的 sigma 26
+                    // 是逻辑像素，封面按长边铺满屏幕，对应到烘焙图上的半径
+                    // 约为 26 * 烘焙尺寸 / 屏幕长边（手机竖屏约 11.7）。
+                    final maxDimension = MediaQuery.sizeOf(context).longestSide;
+                    final decodeSize = liquidGlass ? 360 : 720;
+                    final bakeSigma = liquidGlass && maxDimension > 0
+                        ? 26 * decodeSize / maxDimension
+                        : 0.0;
+                    return BakedCoverImage(
+                      url: coverUrl,
+                      decodeWidth: decodeSize,
+                      decodeHeight: decodeSize,
+                      blurSigma: bakeSigma,
                       colorFilter: const ColorFilter.mode(
                         Color(0xFF73777D),
                         BlendMode.saturation,
                       ),
-                      child: RetryableNetworkImage(
-                        url: coverUrl,
-                        cacheWidth: 720,
-                        cacheHeight: 720,
-                      ),
-                    );
-                    if (!ThemeController.instance.liquidGlassEnabled) {
-                      return image;
-                    }
-                    return ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                      child: image,
+                      filterQuality: liquidGlass
+                          ? FilterQuality.low
+                          : FilterQuality.medium,
                     );
                   },
                 ),

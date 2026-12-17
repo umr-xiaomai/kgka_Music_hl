@@ -109,7 +109,9 @@ class _AppShellState extends State<AppShell>
   Widget _wrapPlayerOverlay(Widget shell) {
     return Stack(
       children: [
-        shell,
+        // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层，
+        // 避免每帧连带重绘整个首页/列表。
+        RepaintBoundary(child: shell),
         if (_playerVisible) Positioned.fill(child: _buildPlayerOverlay()),
       ],
     );
