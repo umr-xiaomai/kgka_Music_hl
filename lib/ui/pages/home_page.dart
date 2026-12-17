@@ -864,7 +864,6 @@ class _RecommendHeader extends StatelessWidget {
                   final nickname = auth.profile?.nickname.trim();
                   final greeting = _homeGreeting(DateTime.now().hour);
                   return AppPageTitle(
-                    eyebrow: 'KA MUSIC',
                     title: greeting,
                     subtitle: nickname == null || nickname.isEmpty
                         ? '今天想从哪一首开始？'
