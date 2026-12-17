@@ -310,6 +310,15 @@ class _LibraryPageState extends State<LibraryPage> {
                               onPressed: _showCreatePlaylistDialog,
                               icon: const Icon(Icons.add_rounded),
                             ),
+                            IconButton(
+                              tooltip: '导入 QQ / 网易云歌单',
+                              onPressed: () => showImportPlaylistSheet(
+                                context: context,
+                                api: widget.api,
+                                auth: widget.auth,
+                              ),
+                              icon: const Icon(Icons.playlist_add_rounded),
+                            ),
                             if (!(_isLandscape(context) &&
                                 widget.theme.carModeEnabled))
                               IconButton(
@@ -382,21 +391,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     ),
                   ),
 
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-                      child: OutlinedButton.icon(
-                        onPressed: () => showImportPlaylistSheet(
-                          context: context,
-                          api: widget.api,
-                          auth: widget.auth,
-                        ),
-                        icon: const Icon(Icons.playlist_add_rounded),
-                        label: const Text('导入 QQ / 网易云歌单'),
-                      ),
-                    ),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 20)),
+                  const SliverToBoxAdapter(child: SizedBox(height: 16)),
 
                   // 4. 折叠分组 1：我创建的歌单
                   SliverToBoxAdapter(
