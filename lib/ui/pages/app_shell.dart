@@ -16,7 +16,6 @@ import '../../services/app_events.dart';
 import '../../services/music_api.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/badge_aware_progress_ring.dart';
-import '../widgets/favorite_button.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
 import '../widgets/car_left_player_panel.dart';
@@ -416,7 +415,6 @@ class _AppShellState extends State<AppShell>
                   onSearch: () => _openSearch(context),
                   onTap: _setPortraitIndex,
                   player: widget.player,
-                  auth: widget.auth,
                   onOpenPlayer: _openPlayer,
                 ),
         ),
@@ -919,7 +917,6 @@ class _KaBottomDock extends StatelessWidget {
     required this.onSearch,
     required this.onTap,
     required this.player,
-    required this.auth,
     required this.onOpenPlayer,
   });
 
@@ -927,7 +924,6 @@ class _KaBottomDock extends StatelessWidget {
   final VoidCallback onSearch;
   final ValueChanged<int> onTap;
   final PlayerController player;
-  final AuthController auth;
   final VoidCallback onOpenPlayer;
 
   @override
@@ -986,7 +982,6 @@ class _KaBottomDock extends StatelessWidget {
                         ),
                         _CenterPlayerDisc(
                           player: player,
-                          auth: auth,
                           onOpenPlayer: onOpenPlayer,
                         ),
                         _KaDockDestination(
@@ -1021,12 +1016,10 @@ class _KaBottomDock extends StatelessWidget {
 class _CenterPlayerDisc extends StatefulWidget {
   const _CenterPlayerDisc({
     required this.player,
-    required this.auth,
     required this.onOpenPlayer,
   });
 
   final PlayerController player;
-  final AuthController auth;
   final VoidCallback onOpenPlayer;
 
   @override
@@ -1109,7 +1102,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                     clipBehavior: Clip.none,
                     children: [
                     Positioned(
-                      left: 12,
+                      left: 25,
                       top: 7,
                       child: SizedBox.square(
                         dimension: 46,
@@ -1215,17 +1208,6 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                         ),
                       ),
                     ),
-                    // 收藏角标：完全外置于 CD/进度环（右侧外缘），零重叠。
-                    if (song != null)
-                      Positioned(
-                        right: 0,
-                        top: 17,
-                        child: FavoriteBadge(
-                          song: song,
-                          auth: widget.auth,
-                          size: 26,
-                        ),
-                      ),
                       ],
                     ),
                   ),
