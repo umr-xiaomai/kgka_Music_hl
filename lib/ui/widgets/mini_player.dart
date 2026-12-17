@@ -262,12 +262,22 @@ class _PlayerRoute extends PageRoute<void> {
   @override
   String? get barrierLabel => null;
 
+  void _close() {
+    if (!isActive || !isCurrent) return;
+    navigator?.pop();
+  }
+
   @override
   Widget buildPage(
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return PlayerPage(player: player, auth: auth, transition: controller);
+    return PlayerPage(
+      player: player,
+      auth: auth,
+      onClose: _close,
+      transition: controller,
+    );
   }
 }

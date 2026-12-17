@@ -75,33 +75,59 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   Map<int, Rect> _lines = const {};
   Timer? _resume;
   bool _dragging = false;
+  int _dragGeneration = 0;
+  int? _pinnedSelectedIndex;
+  Duration? _pinnedSelectedTime;
   late final AnimationController _fling;
-  late final VoidCallback _unregister;
+  late final VoidCallback _unregisterStopSelection;
+  late final VoidCallback _unregisterReset;
 
   @override
   void initState() {
     super.initState();
     controller.isSelectingNotifier.addListener(_refreshSelection);
-    _unregister = controller.registerEvent(LyricEvent.stopSelection, (_) {
-      _fling.stop();
-      _resume?.cancel();
-      _dragging = false;
-      dragScrollY = null;
-      controller.isSelectingNotifier.value = false;
-      updateScrollY();
-    });
+    _unregisterStopSelection = controller.registerEvent(
+      LyricEvent.stopSelection,
+      (_) => _abortSelection(updateScroll: true),
+    );
+    _unregisterReset = controller.registerEvent(
+      LyricEvent.reset,
+      (_) => _abortSelection(updateScroll: false),
+    );
     _fling = AnimationController.unbounded(vsync: this)
-      ..addListener(() => _moveTo(_fling.value));
+      ..addListener(() {
+        if (controller.isSelectingNotifier.value) {
+          _moveTo(_fling.value);
+        }
+      });
   }
 
   @override
   void dispose() {
     _resume?.cancel();
     controller.isSelectingNotifier.removeListener(_refreshSelection);
-    _unregister();
+    _unregisterStopSelection();
+    _unregisterReset();
     _fling.dispose();
     scrollYNotifier.dispose();
     super.dispose();
+  }
+
+  void _abortSelection({required bool updateScroll}) {
+    _dragGeneration++;
+    _fling.stop();
+    _resume?.cancel();
+    _dragging = false;
+    dragScrollY = null;
+    _pinnedSelectedIndex = null;
+    _pinnedSelectedTime = null;
+    if (!updateScroll) {
+      _lines = const {};
+    }
+    controller.isSelectingNotifier.value = false;
+    if (updateScroll) {
+      updateScrollY();
+    }
   }
 
   void _refreshSelection() => setState(() {});
@@ -112,13 +138,16 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         controller.isSelectingNotifier.value &&
         !_dragging &&
         !_fling.isAnimating) {
-      _resume = Timer(style.activeAutoResumeDuration, controller.stopSelection);
+      final gen = _dragGeneration;
+      _resume = Timer(style.activeAutoResumeDuration, () {
+        if (mounted && gen == _dragGeneration) {
+          controller.stopSelection();
+        }
+      });
     }
   }
 
-  void _moveTo(double offset) {
-    final l = layout;
-    if (l == null || l.metrics.isEmpty) return;
+  double _clampScrollOffset(LyricLayout l, double offset) {
     final active = controller.activeIndexNotifiter.value;
     final last = l.metrics.length - 1;
     // 首尾两句也要能移到选中线，短歌词同样适用。
@@ -128,7 +157,63 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         style.contentPadding.vertical -
         l.getLineHeight(active == last, last) / 2 -
         l.selectionAnchorPosition;
-    dragScrollY = offset.clamp(min, math.max(min, max));
+    return offset.clamp(min, math.max(min, max));
+  }
+
+  double _scrollOffsetForLine(LyricLayout l, int index) {
+    final active = controller.activeIndexNotifiter.value;
+    final clamped = index.clamp(0, l.metrics.length - 1);
+    var y = 0.0;
+    for (var i = 0; i < clamped; i++) {
+      y += l.getLineHeight(i == active, i) + style.lineGap;
+    }
+    final lineHeight = l.getLineHeight(clamped == active, clamped);
+    y += l.anchorOffsetY(
+      clamped,
+      clamped == active,
+      lineHeight,
+      style.selectionAlignment,
+    );
+    return y - l.selectionAnchorPosition;
+  }
+
+  int? _resolvePinnedIndex(LyricLayout l) {
+    final metrics = l.metrics;
+    if (metrics.isEmpty) return null;
+    final pinnedTime = _pinnedSelectedTime;
+    if (pinnedTime != null) {
+      var best = 0;
+      var bestDiff = (metrics[0].line.start - pinnedTime).abs();
+      for (var i = 1; i < metrics.length; i++) {
+        final diff = (metrics[i].line.start - pinnedTime).abs();
+        if (diff < bestDiff) {
+          best = i;
+          bestDiff = diff;
+        }
+      }
+      return best;
+    }
+    final idx = _pinnedSelectedIndex ?? controller.selectedIndexNotifier.value;
+    if (idx < 0 || idx >= metrics.length) {
+      return idx.clamp(0, metrics.length - 1);
+    }
+    return idx;
+  }
+
+  void _captureSelectedAnchor() {
+    if (!controller.isSelectingNotifier.value) return;
+    final idx = controller.selectedIndexNotifier.value;
+    final lines = controller.lyricNotifier.value?.lines;
+    if (lines == null || lines.isEmpty) return;
+    final clamped = idx.clamp(0, lines.length - 1);
+    _pinnedSelectedIndex = clamped;
+    _pinnedSelectedTime = lines[clamped].start;
+  }
+
+  void _moveTo(double offset) {
+    final l = layout;
+    if (l == null || l.metrics.isEmpty) return;
+    dragScrollY = _clampScrollOffset(l, offset);
     updateScrollY(animate: false);
     if (offset != dragScrollY && _fling.isAnimating) {
       _fling.stop();
@@ -137,11 +222,45 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   void _tap(TapUpDetails tap) {
+    final l = layout;
+    if (l == null || l.metrics.isEmpty) {
+      widget.onEmptyTap?.call();
+      return;
+    }
+    final x = tap.localPosition.dx;
     final y = tap.localPosition.dy;
+    final activeIndex = controller.activeIndexNotifiter.value;
+    final padLeft = style.contentPadding.left;
+    final verticalPad = math.min(style.lineGap * 0.25, 6.0);
     for (final entry in _lines.entries) {
-      if (y >= entry.value.top - style.lineGap / 2 &&
-          y < entry.value.bottom + style.lineGap / 2) {
-        controller.notifyEvent(LyricEvent.tapLine, entry.key);
+      final index = entry.key;
+      if (index < 0 || index >= l.metrics.length) continue;
+      if (y < entry.value.top - verticalPad ||
+          y > entry.value.bottom + verticalPad) {
+        continue;
+      }
+      final metric = l.metrics[index];
+      final textWidth = math.max(
+        index == activeIndex ? metric.activeWidth : metric.width,
+        metric.translationWidth,
+      );
+      if (textWidth <= 0) continue;
+      final double textLeft;
+      if (style.contentAlignment == CrossAxisAlignment.center) {
+        textLeft = padLeft + (lyricSize.width - textWidth) / 2;
+      } else if (style.contentAlignment == CrossAxisAlignment.end) {
+        textLeft = padLeft + (lyricSize.width - textWidth);
+      } else {
+        textLeft = padLeft;
+      }
+      // 仅命中歌词文字热区时触发跳转；点击右侧空白或边缘稳定切换底部控件。
+      final hitLeft = math.max(0.0, textLeft - 12);
+      final hitRight = math.min(
+        padLeft + lyricSize.width,
+        textLeft + textWidth + 16,
+      );
+      if (x >= hitLeft && x <= hitRight) {
+        controller.notifyEvent(LyricEvent.tapLine, index);
         return;
       }
     }
@@ -152,6 +271,22 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   void onLayoutChange(LyricLayout layout) {
     super.onLayoutChange(layout);
     updateHighlightWidth();
+    if (controller.isSelectingNotifier.value && layout.metrics.isNotEmpty) {
+      final targetIndex = _resolvePinnedIndex(layout);
+      if (targetIndex != null) {
+        dragScrollY = _clampScrollOffset(
+          layout,
+          _scrollOffsetForLine(layout, targetIndex),
+        );
+        controller.selectedIndexNotifier.value = targetIndex;
+      } else if (dragScrollY != null) {
+        dragScrollY = _clampScrollOffset(layout, dragScrollY!);
+      }
+      _pinnedSelectedIndex = null;
+      _pinnedSelectedTime = null;
+    } else {
+      dragScrollY = null;
+    }
     updateScrollY(animate: false);
   }
 
@@ -161,6 +296,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     if (widget.style != oldWidget.style ||
         widget.maxBlurSigma != oldWidget.maxBlurSigma ||
         widget.blurStep != oldWidget.blurStep) {
+      _captureSelectedAnchor();
       onStyleChange();
     }
     super.didUpdateWidget(oldWidget);
@@ -176,17 +312,24 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         _resume?.cancel();
       },
       onVerticalDragStart: (_) {
+        _dragGeneration++;
         _dragging = true;
         controller.isSelectingNotifier.value = true;
         _moveTo(scrollY);
       },
-      onVerticalDragUpdate: (d) => _moveTo(scrollY - d.delta.dy),
+      onVerticalDragUpdate: (d) {
+        if (!_dragging) return;
+        _moveTo(scrollY - d.delta.dy);
+      },
       onVerticalDragCancel: () {
+        if (!_dragging) return;
         _dragging = false;
         _scheduleResume();
       },
       onVerticalDragEnd: (d) {
+        if (!_dragging) return;
         _dragging = false;
+        final gen = _dragGeneration;
         _fling
             .animateWith(
               ClampingScrollSimulation(
@@ -194,7 +337,11 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                 velocity: -d.velocity.pixelsPerSecond.dy,
               ),
             )
-            .then((_) => _scheduleResume());
+            .then((_) {
+              if (mounted && gen == _dragGeneration) {
+                _scheduleResume();
+              }
+            });
       },
       child: SizedBox(
         width: widget.width ?? double.infinity,
@@ -295,19 +442,18 @@ class _BlurredLyricPainter extends LyricPainter {
     bool isInAnchorArea,
   ) {
     final distance = (index - playIndex).abs();
-    // 浏览时取消远端模糊。圆点标记实际播放行，短线标记待跳转行。
-    if (isSelecting) {
-      final paint = Paint()..color = Colors.white;
-      final height = layout.getLineHeight(index == playIndex, index);
-      if (index == playIndex) {
-        canvas.drawCircle(Offset(-10, height / 2), 3, paint);
-      }
-      if (isInAnchorArea) {
-        canvas.drawRect(
-          Rect.fromLTWH(0, height + 3, size.width, 1),
-          paint..color = Colors.white38,
-        );
-      }
+    // 浏览时取消远端模糊，采用无痕展示；仅用轻量化左侧竖条标记实际播放行，避免多余横线。
+    if (isSelecting && index == playIndex) {
+      final height = layout.getLineHeight(true, index);
+      final indicatorHeight = math.min(height * 0.48, 18.0);
+      final indicatorTop = (height - indicatorHeight) / 2;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(-11, indicatorTop, 3, indicatorHeight),
+          const Radius.circular(2),
+        ),
+        Paint()..color = Colors.white.withValues(alpha: 0.85),
+      );
     }
     final shouldStaySharp = distance <= 1 || isSelecting;
     if (shouldStaySharp || maxBlurSigma <= 0) {

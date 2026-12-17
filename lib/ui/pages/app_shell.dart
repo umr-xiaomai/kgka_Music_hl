@@ -99,8 +99,13 @@ class _AppShellState extends State<AppShell>
   }
 
   void _closePlayer() {
+    if (!_playerVisible) return;
+    if (_playerController.status == AnimationStatus.reverse ||
+        _playerController.isDismissed) {
+      return;
+    }
     _playerController.reverse().then((_) {
-      if (mounted) {
+      if (mounted && _playerController.isDismissed) {
         setState(() => _playerVisible = false);
       }
     });

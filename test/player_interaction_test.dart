@@ -147,7 +147,10 @@ void main() {
     expect(controller.activeIndexNotifiter.value, 20);
     expect(player.position, const Duration(seconds: 61));
     expect(find.byTooltip('继续播放'), findsOneWidget);
-    final jump = find.textContaining('  Line $selected');
+    final jump = find.byTooltip(
+      '跳转到 ${formatDuration(Duration(seconds: selected * 3, milliseconds: 500))}',
+    );
+    expect(jump, findsOneWidget);
     await tester.tap(jump);
     await tester.pumpAndSettle();
     expect(controller.isSelectingNotifier.value, isFalse);
@@ -156,11 +159,17 @@ void main() {
     expect(player.isPlaying, isFalse);
   });
 
-  testWidgets('直接点歌词行只跳转一次，回到当前只移动视口', (tester) async {
+  testWidgets('点歌词文字跳转、点右侧空白切换控件不误跳、回到当前只移动视口', (tester) async {
     final player = await openPlayer(tester);
     await player.seek(const Duration(seconds: 60));
     await swipe(tester, -340);
     final controller = tester.widget<BlurredLyricView>(view).controller;
+    // 左下角 A- / A+ 保持原版左对齐紧凑排布。
+    final decreaseRect = tester.getRect(find.byTooltip('缩小歌词'));
+    final increaseRect = tester.getRect(find.byTooltip('放大歌词'));
+    expect(decreaseRect.left, lessThan(40));
+    expect(increaseRect.left - decreaseRect.right, closeTo(8, 2));
+
     await tester.drag(view, const Offset(0, 220));
     await tester.pumpAndSettle();
     final revision = player.seekRevision;
@@ -168,11 +177,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.seekRevision, revision);
     expect(controller.isSelectingNotifier.value, isFalse);
+
+    // 点击右侧空白区切换底部控件显隐，不触发误跳转。
+    final rect = tester.getRect(view);
+    final rightEmpty = Offset(rect.right - 16, rect.top + rect.height * 0.43);
+    await tester.tapAt(rightEmpty);
+    await tester.pumpAndSettle();
+    expect(player.seekRevision, revision);
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: find.byTooltip('缩小歌词'),
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity,
+      0.0,
+    );
+    await tester.tapAt(rightEmpty);
+    await tester.pumpAndSettle();
+    expect(player.seekRevision, revision);
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: find.byTooltip('缩小歌词'),
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity,
+      1.0,
+    );
+
     await tester.drag(view, const Offset(0, -180));
     await tester.pumpAndSettle();
     final target = controller.selectedIndexNotifier.value;
-    final rect = tester.getRect(view);
-    await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.43));
+    await tester.tapAt(Offset(rect.left + 48, rect.top + rect.height * 0.43));
     await tester.pumpAndSettle();
     expect(player.seekRevision, revision + 1);
     expect(player.position, Duration(seconds: target * 3));
@@ -216,7 +261,9 @@ void main() {
       expect(artwork.height, artwork.width);
       expect(artwork.width / size.width, inInclusiveRange(.72, .76));
       final play = tester.getCenter(find.byTooltip('播放').first);
-      expect(play.dy / size.height, inInclusiveRange(.80, .89));
+      expect(play.dy / size.height, inInclusiveRange(.86, .93));
+      // 底部不过度留白：播控中心距底部不超过屏幕高度的 14%。
+      expect(size.height - play.dy, lessThan(size.height * .14));
     });
   }
 
@@ -285,6 +332,148 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PlayerPage), findsNothing);
       expect(find.byType(MiniPlayer), findsOneWidget);
+    }
+  });
+
+  testWidgets('下拉未松手时按系统返回，短拖不残留在屏幕上、长拖不多退一级', (tester) async {
+    await openPlayer(tester, mini: true);
+    final miniWidget = tester.widget<MiniPlayer>(find.byType(MiniPlayer));
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          body: MiniPlayer(player: miniWidget.player, auth: miniWidget.auth),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final priorRoute = ModalRoute.of(
+      tester.element(find.byType(MiniPlayer).last),
+    )!;
+
+    for (final pullDy in [60.0, 220.0]) {
+      await tester.tap(find.text('测试\n歌手', findRichText: true).last);
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsOneWidget);
+
+      final gesture = await tester.startGesture(tester.getCenter(cover));
+      await gesture.moveBy(const Offset(0, 24));
+      await gesture.moveBy(Offset(0, pullDy));
+      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 20));
+      await gesture.moveBy(const Offset(0, 12));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(priorRoute.isCurrent, isTrue);
+      expect(priorRoute.isActive, isTrue);
+      expect(nav.canPop(), isTrue);
+    }
+  });
+
+  testWidgets('下拉过程中旋转横屏自动结束拖动，不会停在半展开偏移位置', (tester) async {
+    await openPlayer(tester, mini: true);
+    await tester.tap(find.text('测试\n歌手', findRichText: true));
+    await tester.pumpAndSettle();
+
+    final gesture = await tester.startGesture(tester.getCenter(cover));
+    await gesture.moveBy(const Offset(0, 24));
+    await gesture.moveBy(const Offset(0, 160));
+    await tester.pump();
+
+    tester.view.physicalSize = const Size(915, 412);
+    await tester.pumpAndSettle();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PlayerPage), findsOneWidget);
+    final pageBox = tester.getRect(find.byType(Scaffold).last);
+    expect(pageBox.left, closeTo(0, 1));
+    expect(pageBox.top, closeTo(0, 1));
+  });
+
+  testWidgets('拖动歌词期间后台刷新歌词后废弃旧手势，自动跟随保持有效', (tester) async {
+    final player = await openPlayer(tester);
+    await player.seek(const Duration(seconds: 75));
+    await swipe(tester, -340);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    player.isPlaying = true;
+    await player.seek(const Duration(seconds: 75));
+    await tester.pump();
+
+    final gesture = await tester.startGesture(tester.getCenter(view));
+    await gesture.moveBy(const Offset(0, -180));
+    await tester.pump();
+    expect(controller.isSelectingNotifier.value, isTrue);
+
+    // 模拟后台静默刷新替换歌词列表
+    player.lyrics = List.generate(
+      60,
+      (i) => LyricLine(
+        time: Duration(seconds: i * 3),
+        text: 'Refreshed Line $i',
+      ),
+    );
+    player.notifyListeners();
+    await tester.pump();
+
+    // 旧手势继续移动并抬手，不能再次写入无效偏移
+    await gesture.moveBy(const Offset(0, -120));
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(controller.isSelectingNotifier.value, isFalse);
+    final state = tester.state(view) as dynamic;
+    final scrollBefore = state.scrollYNotifier.value as double;
+    player.position = const Duration(seconds: 120);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(controller.activeIndexNotifiter.value, 40);
+    expect(state.scrollYNotifier.value as double, greaterThan(scrollBefore));
+
+    player.isPlaying = false;
+    await player.seek(const Duration(seconds: 120));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('暂停浏览时连续缩放字号保持阅读句不漂移，末尾缩小时不越界，读屏语义可见', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final player = await openPlayer(tester);
+      await player.seek(const Duration(seconds: 120));
+      await swipe(tester, -340);
+      final controller = tester.widget<BlurredLyricView>(view).controller;
+      expect(find.bySemanticsLabel(RegExp('当前歌词：Line 40')), findsOneWidget);
+
+      await tester.drag(view, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      final initialSelected = controller.selectedIndexNotifier.value;
+      expect(initialSelected, greaterThan(40));
+      expect(
+        find.bySemanticsLabel(RegExp('已定位歌词：Line $initialSelected')),
+        findsOneWidget,
+      );
+
+      for (var i = 0; i < 5; i++) {
+        await tester.tap(find.byTooltip('放大歌词'));
+        await tester.pumpAndSettle();
+      }
+      expect(controller.isSelectingNotifier.value, isTrue);
+      expect(controller.selectedIndexNotifier.value, initialSelected);
+
+      // 滑到末尾再连续缩小字号，不应漂移越界
+      await tester.drag(view, const Offset(0, -2400));
+      await tester.pumpAndSettle();
+      final nearEndSelected = controller.selectedIndexNotifier.value;
+      for (var i = 0; i < 4; i++) {
+        await tester.tap(find.byTooltip('缩小歌词'));
+        await tester.pumpAndSettle();
+      }
+      expect(controller.selectedIndexNotifier.value, nearEndSelected);
+    } finally {
+      semantics.dispose();
     }
   });
 }
