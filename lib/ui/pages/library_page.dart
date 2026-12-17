@@ -641,10 +641,7 @@ class _UserProfileHeader extends StatelessWidget {
                       decoration: BoxDecoration(
                         gradient: auth.vipInfo?.hasActiveVip == true
                             ? const LinearGradient(
-                                colors: [
-                                  Color(0xFFF7D774),
-                                  Color(0xFFE8A33D),
-                                ],
+                                colors: [Color(0xFFF7D774), Color(0xFFE8A33D)],
                               )
                             : null,
                         color: auth.vipInfo?.hasActiveVip == true
@@ -711,75 +708,64 @@ class _LibraryQuickGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dividerColor = Theme.of(
-      context,
-    ).colorScheme.outlineVariant.withValues(alpha: .55);
-
-    return AppPanel(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
-      borderRadius: 20,
-      child: Row(
-        children: [
-          Expanded(
-            child: _QuickHubTile(
-              icon: Icons.favorite_rounded,
-              title: '收藏',
-              subtitle: '${auth.likedCount} 首',
-              accent: const Color(0xFFFF3366),
-              emphasized: true,
-              onTap: onOpenLiked,
-            ),
-          ),
-          _QuickHubDivider(color: dividerColor),
-          Expanded(
-            child: _QuickHubTile(
-              icon: Icons.access_time_filled_rounded,
-              title: '最近',
-              subtitle: '播放历史',
-              accent: const Color(0xFF2C7BF6),
-              onTap: onOpenRecent,
-            ),
-          ),
-          _QuickHubDivider(color: dividerColor),
-          Expanded(
-            child: AnimatedBuilder(
-              animation: localMusic,
-              builder: (context, _) => _QuickHubTile(
-                icon: Icons.computer_rounded,
-                title: '本地',
-                subtitle: '${localMusic.songs.length} 首',
-                accent: const Color(0xFF00BFA5),
-                onTap: onOpenLocal,
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _QuickHubTile(
+                icon: Icons.favorite_rounded,
+                title: '收藏',
+                subtitle: '${auth.likedCount} 首',
+                accent: const Color(0xFFFF3B5C),
+                onTap: onOpenLiked,
               ),
             ),
-          ),
-          _QuickHubDivider(color: dividerColor),
-          Expanded(
-            child: AnimatedBuilder(
-              animation: downloads,
-              builder: (context, _) => _QuickHubTile(
-                icon: Icons.download_done_rounded,
-                title: '已下载',
-                subtitle: '${downloads.downloadedSongs.length} 首',
-                accent: const Color(0xFF0288D1),
-                onTap: onOpenDownloads,
+            const SizedBox(width: 12),
+            Expanded(
+              child: _QuickHubTile(
+                icon: Icons.access_time_filled_rounded,
+                title: '最近',
+                subtitle: '播放历史',
+                subtitleIcon: Icons.history_rounded,
+                accent: const Color(0xFF2C7BF6),
+                onTap: onOpenRecent,
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: AnimatedBuilder(
+                animation: localMusic,
+                builder: (context, _) => _QuickHubTile(
+                  icon: Icons.computer_rounded,
+                  title: '本地',
+                  subtitle: '${localMusic.songs.length} 首',
+                  accent: const Color(0xFF00B8A9),
+                  onTap: onOpenLocal,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AnimatedBuilder(
+                animation: downloads,
+                builder: (context, _) => _QuickHubTile(
+                  icon: Icons.download_done_rounded,
+                  title: '已下载',
+                  subtitle: '${downloads.downloadedSongs.length} 首',
+                  accent: const Color(0xFF2E86FF),
+                  onTap: onOpenDownloads,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
-  }
-}
-
-class _QuickHubDivider extends StatelessWidget {
-  const _QuickHubDivider({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(width: 1, height: 34, color: color);
   }
 }
 
@@ -790,7 +776,7 @@ class _QuickHubTile extends StatefulWidget {
     required this.subtitle,
     required this.accent,
     required this.onTap,
-    this.emphasized = false,
+    this.subtitleIcon = Icons.play_arrow_rounded,
   });
 
   final IconData icon;
@@ -798,7 +784,7 @@ class _QuickHubTile extends StatefulWidget {
   final String subtitle;
   final Color accent;
   final VoidCallback? onTap;
-  final bool emphasized;
+  final IconData subtitleIcon;
 
   @override
   State<_QuickHubTile> createState() => _QuickHubTileState();
@@ -812,17 +798,10 @@ class _QuickHubTileState extends State<_QuickHubTile> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final accentColor = widget.accent;
-    final emphasized = widget.emphasized;
-
-    // 四个入口收进同一张面板里，靠竖向分隔线区分；
-    // 仅「收藏」用主题红实心图标强调，其余保持中性，主次清楚又不喧宾夺主。
-    final iconBackground = emphasized
-        ? accentColor.withValues(alpha: isDark ? .28 : .14)
-        : colorScheme.onSurface.withValues(alpha: isDark ? .10 : .05);
-    final iconColor = emphasized
-        ? accentColor
-        : colorScheme.onSurfaceVariant;
+    final accent = widget.accent;
+    final tileBase = isDark
+        ? colorScheme.surfaceContainerHighest
+        : Colors.white;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -831,46 +810,114 @@ class _QuickHubTileState extends State<_QuickHubTile> {
       onTapCancel: () => setState(() => _isPressed = false),
       onTap: widget.onTap,
       child: AnimatedScale(
-        scale: _isPressed ? 0.94 : 1.0,
+        scale: _isPressed ? 0.96 : 1.0,
         duration: const Duration(milliseconds: 140),
         curve: AppMotion.ease,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+        child: Container(
+          height: 78,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: colorScheme.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: colorScheme.outlineVariant.withValues(
+                alpha: isDark ? .30 : .55,
+              ),
+            ),
+            boxShadow: AppShadow.card,
+          ),
+          child: Row(
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: iconBackground,
-                  shape: BoxShape.circle,
+              SizedBox(
+                width: 64,
+                height: 56,
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  clipBehavior: Clip.none,
+                  children: [
+                    // 右侧探出的倾斜色卡，呼应酷狗卡片里半露封面的层次感。
+                    Positioned(
+                      left: 38,
+                      top: 10,
+                      child: Transform.rotate(
+                        angle: 0.16,
+                        child: Container(
+                          width: 26,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                accent.withValues(alpha: isDark ? .55 : .45),
+                                accent.withValues(alpha: isDark ? .22 : .18),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color.lerp(tileBase, accent, isDark ? .36 : .18)!,
+                            Color.lerp(tileBase, accent, isDark ? .22 : .09)!,
+                          ],
+                        ),
+                      ),
+                      child: Icon(widget.icon, color: accent, size: 25),
+                    ),
+                  ],
                 ),
-                child: Icon(widget.icon, color: iconColor, size: 20),
               ),
-              const SizedBox(height: 7),
-              Text(
-                widget.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: emphasized ? FontWeight.w800 : FontWeight.w600,
-                  fontSize: 13,
-                  color: emphasized
-                      ? colorScheme.onSurface
-                      : colorScheme.onSurface.withValues(alpha: .86),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                widget.subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontSize: 11,
-                  color: colorScheme.onSurfaceVariant.withValues(
-                    alpha: emphasized ? .95 : .78,
-                  ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Icon(
+                          widget.subtitleIcon,
+                          size: 13,
+                          color: colorScheme.onSurfaceVariant.withValues(
+                            alpha: .75,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Flexible(
+                          child: Text(
+                            widget.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 12,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ],
