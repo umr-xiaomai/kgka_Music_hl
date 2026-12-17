@@ -119,30 +119,6 @@ class _AboutPageState extends State<AboutPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 18),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: AppUpdateService.isSupportedPlatform
-                            ? FilledButton.icon(
-                                onPressed: () => checkAppUpdateManually(
-                                  context: context,
-                                  api: widget.api,
-                                ),
-                                icon: const Icon(
-                                  Icons.system_update_alt_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('检查更新'),
-                              )
-                            : OutlinedButton.icon(
-                                onPressed: null,
-                                icon: const Icon(
-                                  Icons.system_update_alt_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('暂不支持检查更新'),
-                              ),
-                      ),
                     ],
                   ),
                 ),
@@ -164,6 +140,18 @@ class _AboutPageState extends State<AboutPage> {
                             label: '当前版本',
                             value: AppConfig.appVersion,
                           ),
+                          if (AppUpdateService.isSupportedPlatform)
+                            _InfoLinkRow(
+                              label: '检查更新',
+                              value: '检查新版本',
+                              icon: Icons.system_update_alt_rounded,
+                              onTap: () => checkAppUpdateManually(
+                                context: context,
+                                api: widget.api,
+                              ),
+                            )
+                          else
+                            const _InfoRow(label: '检查更新', value: '暂不支持当前平台'),
                           const _InfoRow(
                             label: '作者',
                             value: '小埋-XiaoMai，其他Github开发者',
@@ -262,11 +250,13 @@ class _InfoLinkRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onTap,
+    this.icon = Icons.open_in_new_rounded,
   });
 
   final String label;
   final String value;
   final VoidCallback onTap;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
@@ -298,11 +288,7 @@ class _InfoLinkRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
-              Icons.open_in_new_rounded,
-              size: 18,
-              color: colorScheme.primary,
-            ),
+            Icon(icon, size: 18, color: colorScheme.primary),
           ],
         ),
       ),
