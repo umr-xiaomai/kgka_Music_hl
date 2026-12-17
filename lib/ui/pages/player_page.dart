@@ -111,9 +111,68 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final close =
+        widget.onClose ??
+        () {
+          final route = ModalRoute.of(context);
+          if (route == null || route.isCurrent) {
+            Navigator.of(context).pop();
+          }
+        };
     final song = _currentSong;
     if (song == null) {
-      return const Scaffold(body: SizedBox.shrink());
+      return StatusBarOverlay(
+        brightness: Brightness.dark,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              const _FallbackBackground(),
+              SafeArea(
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _GlassIconButton(
+                          tooltip: '返回',
+                          size: 40,
+                          onPressed: close,
+                          icon: Icons.keyboard_arrow_down_rounded,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.music_note_rounded,
+                              size: 48,
+                              color: Colors.white.withValues(alpha: .42),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              '暂无正在播放的歌曲',
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    color: Colors.white.withValues(alpha: .72),
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
     final body = _PlayerBody(
@@ -121,14 +180,7 @@ class _PlayerPageState extends State<PlayerPage> {
       player: widget.player,
       auth: widget.auth,
       song: song,
-      onClose:
-          widget.onClose ??
-          () {
-            final route = ModalRoute.of(context);
-            if (route == null || route.isCurrent) {
-              Navigator.of(context).pop();
-            }
-          },
+      onClose: close,
       onQueue: () => _showQueue(context),
     );
     final transition = widget.transition;
@@ -945,6 +997,16 @@ class _LandscapeHeader extends StatelessWidget {
               : null,
           onTap: () => showSleepTimerSheet(context: context, player: player),
         ),
+        SongSheetAction(
+          icon: Icons.sports_esports_outlined,
+          title: '播放页音乐游戏',
+          subtitle: player.playerGameEnabled ? '已开启（点击隐藏）' : '已关闭（点击开启）',
+          onTap: () async {
+            final next = !player.playerGameEnabled;
+            await player.setPlayerGameEnabled(next);
+            Toast.info(next ? '已开启播放页音乐游戏入口' : '已隐藏播放页音乐游戏入口');
+          },
+        ),
         if (player.isDesktopLyricsSupported) ...[
           SongSheetAction(
             icon: player.desktopLyricsEnabled
@@ -1643,6 +1705,16 @@ class _TopBar extends StatelessWidget {
               song: song,
             ),
           ),
+        SongSheetAction(
+          icon: Icons.sports_esports_outlined,
+          title: '播放页音乐游戏',
+          subtitle: player.playerGameEnabled ? '已开启（点击隐藏）' : '已关闭（点击开启）',
+          onTap: () async {
+            final next = !player.playerGameEnabled;
+            await player.setPlayerGameEnabled(next);
+            Toast.info(next ? '已开启播放页音乐游戏入口' : '已隐藏播放页音乐游戏入口');
+          },
+        ),
       ],
     );
   }
@@ -1736,9 +1808,9 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
         // 极矮横屏（某些分辨率）下：唱片区弹性缩放，控制按钮永不被挤出屏幕
         final tiny = constraints.maxHeight < 460;
         final portrait = constraints.maxHeight > constraints.maxWidth;
-        // 长屏温和收紧底部留白：既避免播控贴死底栏，也不在底部留下大片空白。
+        // 竖屏将进度条和播控提到单手自然握持区，消除评论与进度条之间的空档，同时封顶底部留白。
         final lift = portrait
-            ? ((constraints.maxHeight - 640) * .12).clamp(0.0, 26.0)
+            ? ((constraints.maxHeight - 580) * .38).clamp(0.0, 56.0)
             : 0.0;
         final artworkMaxWidth = portrait
             ? math.min(constraints.maxWidth * .74, 400.0)
@@ -1780,7 +1852,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
         );
 
         return Padding(
-          padding: EdgeInsets.fromLTRB(28, 12, 28, 18 + lift),
+          padding: EdgeInsets.fromLTRB(28, 8, 28, 18 + lift),
           child: Column(
             children: [
               Expanded(
@@ -1789,18 +1861,18 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
                   children: [
                     Flexible(child: artwork),
                     if (!tiny) ...[
-                      SizedBox(height: compact ? 14 : 26),
+                      SizedBox(height: compact ? 12 : 20),
                       _PosterLyricPreview(
                         player: widget.player,
                         isPageVisible: widget.isPageVisible,
                         compact: compact,
                       ),
-                      if (!compact) const SizedBox(height: 4),
                     ],
-                    _CommentEntry(player: widget.player, song: widget.song),
                   ],
                 ),
               ),
+              _CommentEntry(player: widget.player, song: widget.song),
+              SizedBox(height: tiny ? 2 : (compact ? 2 : 6)),
               _Progress(player: widget.player, bright: true),
               const SizedBox(height: 10),
               _Controls(
@@ -3378,63 +3450,78 @@ class _CommentEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 16),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 评论按钮（在左侧）
-            if (supportsComments(song))
-              Tooltip(
-                message: '查看评论',
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                    onTap: () => openCommentPage(context, song),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                      child: Icon(
-                        Icons.comment_outlined,
-                        size: 22,
-                        color: Colors.white70,
+    return ListenableBuilder(
+      listenable: player,
+      builder: (context, _) {
+        final showComments = supportsComments(song);
+        final showGame = player.playerGameEnabled;
+        if (!showComments && !showGame) {
+          return const SizedBox.shrink();
+        }
+        return Align(
+          alignment: Alignment.centerRight,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 评论按钮（与进度条右缘对齐）
+              if (showComments)
+                Tooltip(
+                  message: '查看评论',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      onTap: () => openCommentPage(context, song),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        child: Icon(
+                          Icons.comment_outlined,
+                          size: 22,
+                          color: Colors.white70,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
 
-            if (supportsComments(song)) const SizedBox(width: 4),
+              if (showComments && showGame) const SizedBox(width: 4),
 
-            // 音乐游戏按钮（在评论按钮右侧）
-            if (player.playerGameEnabled) ...[
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => RhythmGamePage(player: player),
+              // 音乐游戏按钮（默认关闭，可在右上角更多菜单或设置中开启）
+              if (showGame)
+                Tooltip(
+                  message: '音乐游戏',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => RhythmGamePage(player: player),
+                          ),
+                        );
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        child: Icon(
+                          Icons.sports_esports_outlined,
+                          size: 22,
+                          color: Colors.white54,
+                        ),
                       ),
-                    );
-                  },
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    child: Icon(
-                      Icons.sports_esports_outlined,
-                      size: 22,
-                      color: Colors.white54,
                     ),
                   ),
                 ),
-              ),
             ],
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }

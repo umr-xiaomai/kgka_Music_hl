@@ -491,7 +491,7 @@ class PlayerController extends ChangeNotifier {
   bool addListeningTimeEnabled = true;
   bool keepScreenOnEnabled = false;
   bool lyricBlurEnabled = true;
-  bool playerGameEnabled = true;
+  bool playerGameEnabled = false;
 
   /// 歌词延迟补偿（毫秒）：正值表示歌词延后显示，负值表示提前显示。
   ///

@@ -19,6 +19,7 @@ import '../widgets/badge_aware_progress_ring.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
 import '../widgets/car_left_player_panel.dart';
+import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
 import 'home_page.dart';
 import 'library_page.dart';
@@ -94,6 +95,10 @@ class _AppShellState extends State<AppShell>
   }
 
   void _openPlayer() {
+    if (widget.player.currentSong == null) {
+      Toast.info('当前暂无正在播放的歌曲');
+      return;
+    }
     setState(() => _playerVisible = true);
     _playerController.forward(from: 0);
   }

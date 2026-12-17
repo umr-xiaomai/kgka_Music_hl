@@ -251,19 +251,23 @@ void main() {
     (w) => w is Hero && w.tag == 'player_cover',
   );
   for (final size in [
+    const Size(360, 784),
     const Size(360, 800),
     const Size(412, 915),
     const Size(448, 997),
   ]) {
-    testWidgets('长屏封面和播控位置 $size', (tester) async {
+    testWidgets('长屏封面、评论对齐和播控位置 $size', (tester) async {
       await openPlayer(tester, size: size);
       final artwork = tester.getSize(cover);
       expect(artwork.height, artwork.width);
       expect(artwork.width / size.width, inInclusiveRange(.72, .76));
       final play = tester.getCenter(find.byTooltip('播放').first);
-      expect(play.dy / size.height, inInclusiveRange(.86, .93));
-      // 底部不过度留白：播控中心距底部不超过屏幕高度的 14%。
-      expect(size.height - play.dy, lessThan(size.height * .14));
+      expect(play.dy / size.height, inInclusiveRange(.81, .90));
+      // 评论按钮紧贴进度条上方且与进度条右缘对齐，无多余中段空档。
+      final commentRect = tester.getRect(find.byTooltip('查看评论'));
+      final sliderRect = tester.getRect(find.byType(Slider).first);
+      expect(sliderRect.top - commentRect.bottom, lessThan(24));
+      expect((commentRect.right - sliderRect.right).abs(), lessThan(8));
     });
   }
 
@@ -475,5 +479,67 @@ void main() {
     } finally {
       semantics.dispose();
     }
+  });
+
+  testWidgets('无正在播放歌曲时打开 PlayerPage 显示深色空态且可关闭，不白屏', (tester) async {
+    tester.view.physicalSize = const Size(360, 784);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = ApiClient();
+    final api = MusicApi(client);
+    final auth = AuthController(api, CacheService());
+    final player = PlayerController(api, _AudioHandler());
+    await player.settingsRestored;
+    var closed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerPage(
+          player: player,
+          auth: auth,
+          onClose: () => closed++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(scaffold.backgroundColor, Colors.black);
+    expect(find.text('暂无正在播放的歌曲'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(closed, 1);
+    player.dispose();
+    auth.dispose();
+    client.close();
+  });
+
+  testWidgets('音乐游戏按钮默认关闭，可在右上角更多菜单中即时开关', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    expect(player.playerGameEnabled, isFalse);
+    expect(find.byTooltip('音乐游戏'), findsNothing);
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('播放页音乐游戏'),
+      160,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('播放页音乐游戏'));
+    await tester.pumpAndSettle();
+    expect(player.playerGameEnabled, isTrue);
+    expect(find.byTooltip('音乐游戏'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('播放页音乐游戏'),
+      160,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('播放页音乐游戏'));
+    await tester.pumpAndSettle();
+    expect(player.playerGameEnabled, isFalse);
+    expect(find.byTooltip('音乐游戏'), findsNothing);
   });
 }
