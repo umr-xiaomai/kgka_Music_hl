@@ -286,7 +286,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
                                 Theme(
                                   data: ThemeData.dark(useMaterial3: true),
                                   child: Material(
-                                    color: Colors.black.withValues(alpha: .18),
+                                    color: Colors.transparent,
                                     child: PlayerQueueView(
                                       key: const PageStorageKey(
                                         'player-queue-page',
