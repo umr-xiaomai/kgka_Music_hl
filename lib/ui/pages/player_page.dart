@@ -41,12 +41,14 @@ class PlayerPage extends StatefulWidget {
     super.key,
     required this.player,
     required this.auth,
-    this.onClose, // 新增：由宿主（AppShell）提供关闭回调
+    this.onClose,
+    this.transition,
   });
 
   final PlayerController player;
   final AuthController auth;
-  final VoidCallback? onClose; // 新增
+  final VoidCallback? onClose;
+  final AnimationController? transition;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -114,12 +116,27 @@ class _PlayerPageState extends State<PlayerPage> {
       return const Scaffold(body: SizedBox.shrink());
     }
 
-    return _PlayerBody(
+    final body = _PlayerBody(
+      transition: widget.transition,
       player: widget.player,
       auth: widget.auth,
       song: song,
       onClose: widget.onClose ?? () => Navigator.of(context).pop(),
       onQueue: () => _showQueue(context),
+    );
+    final transition = widget.transition;
+    if (transition == null) return body;
+    final size = MediaQuery.sizeOf(context);
+    final vertical =
+        !AdaptiveLayout.isWatchSize(size) && size.height >= size.width;
+    return SlideTransition(
+      position: transition.drive(
+        Tween<Offset>(
+          begin: vertical ? const Offset(0, 1) : const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.decelerate)),
+      ),
+      child: RepaintBoundary(child: ClipRect(child: body)),
     );
   }
 
@@ -140,6 +157,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
 class _PlayerBody extends StatefulWidget {
   const _PlayerBody({
+    required this.transition,
     required this.player,
     required this.auth,
     required this.song,
@@ -152,6 +170,7 @@ class _PlayerBody extends StatefulWidget {
   final Song song;
   final VoidCallback onClose;
   final VoidCallback onQueue;
+  final AnimationController? transition;
 
   @override
   State<_PlayerBody> createState() => _PlayerBodyState();
@@ -221,6 +240,59 @@ class _PlayerBodyState extends State<_PlayerBody> {
     // 播放页需要切换成"纵向可滚动 + 压缩尺寸"的布局。
     final isWatch = AdaptiveLayout.isWatchSize(size);
 
+    final content = _buildContent(isCarLayout, isWatch);
+    if (isWatch || landscape) return content;
+    final canDrag = _page == _posterPage && !_pageScrolling;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: canDrag ? _startDrag : null,
+      onVerticalDragUpdate: canDrag ? _updateDrag : null,
+      onVerticalDragEnd: canDrag ? _endDrag : null,
+      onVerticalDragCancel: canDrag ? _cancelDrag : null,
+      child: content,
+    );
+  }
+
+  double? _dragFraction;
+
+  void _startDrag(DragStartDetails details) {
+    if (widget.transition?.isCompleted == false) return;
+    _dragFraction = 0;
+  }
+
+  void _updateDrag(DragUpdateDetails details) {
+    if (_dragFraction == null) return;
+    final fraction =
+        (_dragFraction! + details.delta.dy / MediaQuery.sizeOf(context).height)
+            .clamp(0.0, 1.0);
+    _dragFraction = fraction;
+    // decelerate 的剩余位移为 (1-t)²，反算进度让位移严格跟手。
+    // 未松手前不让路由进入 dismissed 状态。
+    widget.transition?.value = math.max(.001, 1 - math.sqrt(fraction));
+  }
+
+  void _cancelDrag() {
+    if (_dragFraction == null) return;
+    _dragFraction = null;
+    widget.transition?.animateTo(
+      1,
+      duration: const Duration(milliseconds: 190),
+    );
+  }
+
+  void _endDrag(DragEndDetails details) {
+    final fraction = _dragFraction;
+    if (fraction == null) return;
+    final velocity = details.primaryVelocity ?? 0;
+    if (fraction >= .18 || (fraction > .025 && velocity > 750)) {
+      _dragFraction = null;
+      widget.onClose();
+    } else {
+      _cancelDrag();
+    }
+  }
+
+  Widget _buildContent(bool isCarLayout, bool isWatch) {
     return StatusBarOverlay(
       brightness: Brightness.dark,
       child: Scaffold(
@@ -1526,110 +1598,72 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
         final compact = constraints.maxHeight < 620;
         // 极矮横屏（某些分辨率）下：唱片区弹性缩放，控制按钮永不被挤出屏幕
         final tiny = constraints.maxHeight < 460;
-        final reservedHeight = tiny ? 125.0 : (compact ? 235.0 : 285.0);
-        final artworkMaxWidth = math
-            .min(
-              constraints.maxWidth - (compact ? 36 : 56),
-              constraints.maxHeight - reservedHeight,
-            )
-            .clamp(150.0, 400.0)
-            .toDouble();
+        final portrait = constraints.maxHeight > constraints.maxWidth;
+        // 长屏把部分留白移到底部，优先为进度条和按钮保留空间。
+        final lift = portrait
+            ? ((constraints.maxHeight - 600) * .36).clamp(0.0, 92.0)
+            : 0.0;
+        final artworkMaxWidth = portrait
+            ? math.min(constraints.maxWidth * .74, 400.0)
+            : math.min(constraints.maxWidth - 56, 400.0);
         final artworkRadius = compact ? 14.0 : 18.0;
 
+        final artwork = ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: artworkMaxWidth),
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openMoreMenu(context),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(artworkRadius),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: .38),
+                      blurRadius: 36,
+                      offset: const Offset(0, 18),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(artworkRadius),
+                  child: Hero(
+                    tag: 'player_cover',
+                    child: SongArtwork(
+                      song: widget.song,
+                      size: double.infinity,
+                      borderRadius: artworkRadius,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
         return Padding(
-          padding: const EdgeInsets.fromLTRB(28, 12, 28, 18),
+          padding: EdgeInsets.fromLTRB(28, 12, 28, 18 + lift),
           child: Column(
             children: [
-              if (tiny) ...[
-                // 高度不足时封面自动缩放，优先保证控制按钮完整可见
-                Expanded(
-                  child: Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: SizedBox.square(
-                        dimension: artworkMaxWidth,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _openMoreMenu(context),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(
-                                artworkRadius,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: .38),
-                                  blurRadius: 36,
-                                  offset: const Offset(0, 18),
-                                ),
-                              ],
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(
-                                artworkRadius,
-                              ),
-                              child: Hero(
-                                tag: 'player_cover',
-                                child: SongArtwork(
-                                  song: widget.song,
-                                  size: double.infinity,
-                                  borderRadius: artworkRadius,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(child: artwork),
+                    if (!tiny) ...[
+                      SizedBox(height: compact ? 14 : 26),
+                      _PosterLyricPreview(
+                        player: widget.player,
+                        isPageVisible: widget.isPageVisible,
+                        compact: compact,
                       ),
-                    ),
-                  ),
+                      if (!compact) const SizedBox(height: 4),
+                    ],
+                    _CommentEntry(player: widget.player, song: widget.song),
+                  ],
                 ),
-                // 矮屏没有歌词预览区，评论入口同样要保留，否则会找不到。
-                _CommentEntry(player: widget.player, song: widget.song),
-              ] else ...[
-                // 常规竖屏/横屏：保持原有固定尺寸布局
-                const Spacer(),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: artworkMaxWidth),
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _openMoreMenu(context),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(artworkRadius),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: .38),
-                              blurRadius: 36,
-                              offset: const Offset(0, 18),
-                            ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(artworkRadius),
-                          child: Hero(
-                            tag: 'player_cover',
-                            child: SongArtwork(
-                              song: widget.song,
-                              size: double.infinity,
-                              borderRadius: artworkRadius,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(height: compact ? 14 : 26),
-                _PosterLyricPreview(
-                  player: widget.player,
-                  isPageVisible: widget.isPageVisible,
-                ),
-                if (!compact) const SizedBox(height: 4),
-                _CommentEntry(player: widget.player, song: widget.song),
-                const Spacer(),
-              ],
+              ),
               _Progress(player: widget.player, bright: true),
               const SizedBox(height: 10),
               _Controls(
@@ -2186,17 +2220,24 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _GlassIconButton(
-                  tooltip: '缩小歌词',
-                  size: widget.isWatch ? 28 : 48,
-                  onPressed: () => _setLyricScale(_lyricScale - 0.1),
-                  icon: Icons.text_decrease_rounded,
-                ),
-                _GlassIconButton(
-                  tooltip: '放大歌词',
-                  size: widget.isWatch ? 28 : 48,
-                  onPressed: () => _setLyricScale(_lyricScale + 0.1),
-                  icon: Icons.text_increase_rounded,
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _GlassIconButton(
+                        tooltip: '缩小歌词',
+                        size: widget.isWatch ? 26 : 48,
+                        onPressed: () => _setLyricScale(_lyricScale - 0.1),
+                        icon: Icons.text_decrease_rounded,
+                      ),
+                      _GlassIconButton(
+                        tooltip: '放大歌词',
+                        size: widget.isWatch ? 26 : 48,
+                        onPressed: () => _setLyricScale(_lyricScale + 0.1),
+                        icon: Icons.text_increase_rounded,
+                      ),
+                    ],
+                  ),
                 ),
                 _GlassIconButton(
                   tooltip: _playing ? '暂停播放' : '继续播放',
@@ -2206,27 +2247,36 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
                       ? Icons.pause_rounded
                       : Icons.play_arrow_rounded,
                 ),
-                if (supportsComments(widget.song))
-                  _GlassIconButton(
-                    tooltip: '查看评论',
-                    size: widget.isWatch ? 28 : 48,
-                    onPressed: () => openCommentPage(context, widget.song),
-                    icon: Icons.comment_outlined,
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      if (supportsComments(widget.song))
+                        _GlassIconButton(
+                          tooltip: '查看评论',
+                          size: widget.isWatch ? 26 : 48,
+                          onPressed: () =>
+                              openCommentPage(context, widget.song),
+                          icon: Icons.comment_outlined,
+                        ),
+                      if (canToggleLyricDisplayMode)
+                        _GlassIconButton(
+                          tooltip:
+                              '切换歌词模式（当前：${_lyricDisplayModeLabel(displayMode)}）',
+                          size: widget.isWatch ? 26 : 48,
+                          onPressed: _toggleLyricDisplayMode,
+                          icon: switch (displayMode) {
+                            _LyricDisplayMode.lyricsWithTranslation =>
+                              Icons.translate_rounded,
+                            _LyricDisplayMode.lyricsWithRomanization =>
+                              Icons.record_voice_over_rounded,
+                            _LyricDisplayMode.lyricsOnly =>
+                              Icons.lyrics_rounded,
+                          },
+                        ),
+                    ],
                   ),
-                if (canToggleLyricDisplayMode)
-                  _GlassIconButton(
-                    tooltip:
-                        '切换歌词模式（当前：${_lyricDisplayModeLabel(displayMode)}）',
-                    size: widget.isWatch ? 28 : 48,
-                    onPressed: _toggleLyricDisplayMode,
-                    icon: switch (displayMode) {
-                      _LyricDisplayMode.lyricsWithTranslation =>
-                        Icons.translate_rounded,
-                      _LyricDisplayMode.lyricsWithRomanization =>
-                        Icons.record_voice_over_rounded,
-                      _LyricDisplayMode.lyricsOnly => Icons.lyrics_rounded,
-                    },
-                  ),
+                ),
               ],
             ),
         ],
@@ -2443,7 +2493,7 @@ class _LyricViewportState extends State<_LyricViewport> {
           ),
         ),
         Positioned(
-          bottom: 0,
+          bottom: widget.compact ? 0 : 10,
           left: 0,
           right: 0,
           child: ListenableBuilder(
@@ -2461,8 +2511,10 @@ class _LyricViewportState extends State<_LyricViewport> {
               final line = lyrics[index];
               final time = formatDuration(_seekTarget(line.time));
               return Material(
-                color: Colors.black87,
-                borderRadius: BorderRadius.circular(24),
+                color: const Color(0xff29292e),
+                shape: const StadiumBorder(
+                  side: BorderSide(color: Colors.white24),
+                ),
                 clipBehavior: Clip.antiAlias,
                 child: Row(
                   children: [
@@ -2471,8 +2523,9 @@ class _LyricViewportState extends State<_LyricViewport> {
                         onPressed: () => _jumpToLine(line.time),
                         style: TextButton.styleFrom(
                           foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 48),
                         ),
-                        icon: const Icon(Icons.skip_next_rounded),
+                        icon: const Icon(Icons.play_arrow_rounded),
                         label: Text(
                           '$time  ${line.text}',
                           maxLines: 1,
@@ -3094,8 +3147,6 @@ class _CommentEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 按钮组靠右对齐（用户要求放最右边）；右缘无手势条，不会被遮挡，
-    // 也自然避开了左缘 60px opaque 手势条。
     return Padding(
       padding: const EdgeInsets.only(right: 16),
       child: Align(

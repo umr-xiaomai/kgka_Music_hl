@@ -230,8 +230,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                           scrollY: scrollY,
                           onAnchorIndexChange: (index) {
                             scheduleMicrotask(() {
-                              if (mounted)
+                              if (mounted) {
                                 controller.selectedIndexNotifier.value = index;
+                              }
                             });
                           },
                           switchState: switchState,

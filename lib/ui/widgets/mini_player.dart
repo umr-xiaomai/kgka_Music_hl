@@ -28,24 +28,7 @@ class MiniPlayer extends StatelessWidget {
   final VoidCallback? onOpenPlayer;
 
   void _openPlayerByRoute(BuildContext context) {
-    Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 280),
-        reverseTransitionDuration: const Duration(milliseconds: 240),
-        pageBuilder: (context, animation, secondaryAnimation) =>
-            PlayerPage(player: player, auth: auth),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final tween = Tween<Offset>(
-            begin: const Offset(1, 0),
-            end: Offset.zero,
-          ).chain(CurveTween(curve: Curves.easeOutCubic));
-          return SlideTransition(
-            position: animation.drive(tween),
-            child: ClipRect(child: child),
-          );
-        },
-      ),
-    );
+    Navigator.of(context).push(_PlayerRoute(player, auth));
   }
 
   @override
@@ -258,5 +241,33 @@ class MiniPlayer extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// 与首页覆盖层使用同一套位移和拖动逻辑。路由仍由 Navigator 管理返回栈。
+class _PlayerRoute extends PageRoute<void> {
+  _PlayerRoute(this.player, this.auth);
+
+  final PlayerController player;
+  final AuthController auth;
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 280);
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 240);
+  @override
+  bool get maintainState => true;
+  @override
+  Color? get barrierColor => null;
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return PlayerPage(player: player, auth: auth, transition: controller);
   }
 }

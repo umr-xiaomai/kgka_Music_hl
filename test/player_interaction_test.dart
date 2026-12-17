@@ -11,6 +11,7 @@ import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
+import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioHandler extends MusicAudioHandler {
@@ -58,6 +59,8 @@ void main() {
     WidgetTester tester, {
     Size size = const Size(412, 915),
     VoidCallback? onClose,
+    bool mini = false,
+    AnimationController? transition,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -86,7 +89,16 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: PlayerPage(player: player, auth: auth, onClose: onClose),
+        home: mini
+            ? Scaffold(
+                body: MiniPlayer(player: player, auth: auth),
+              )
+            : PlayerPage(
+                player: player,
+                auth: auth,
+                onClose: onClose,
+                transition: transition,
+              ),
       ),
     );
     await tester.pumpAndSettle();
@@ -189,5 +201,90 @@ void main() {
     player.isPlaying = false;
     await player.seek(const Duration(seconds: 66));
     await tester.pumpAndSettle();
+  });
+  final cover = find.byWidgetPredicate(
+    (w) => w is Hero && w.tag == 'player_cover',
+  );
+  for (final size in [
+    const Size(360, 800),
+    const Size(412, 915),
+    const Size(448, 997),
+  ]) {
+    testWidgets('长屏封面和播控位置 $size', (tester) async {
+      await openPlayer(tester, size: size);
+      final artwork = tester.getSize(cover);
+      expect(artwork.height, artwork.width);
+      expect(artwork.width / size.width, inInclusiveRange(.72, .76));
+      final play = tester.getCenter(find.byTooltip('播放').first);
+      expect(play.dy / size.height, inInclusiveRange(.80, .89));
+    });
+  }
+
+  for (final size in [
+    const Size(320, 568),
+    const Size(844, 390),
+    const Size(240, 240),
+  ]) {
+    testWidgets('小屏与横屏可操作播控并切换歌词 $size', (tester) async {
+      await openPlayer(tester, size: size);
+      await tester.ensureVisible(find.byTooltip('播放').first);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
+      await swipe(tester, -size.width * .8);
+      expect(find.byTooltip('继续播放').hitTestable(), findsOneWidget);
+    });
+  }
+
+  testWidgets('覆盖层跟手下拉，短拖回弹，翻页与歌词滚动不收起', (tester) async {
+    var closed = 0;
+    final transition = AnimationController(
+      vsync: tester,
+      value: 1,
+      duration: const Duration(milliseconds: 300),
+    );
+    addTearDown(transition.dispose);
+    await openPlayer(tester, onClose: () => closed++, transition: transition);
+    final start = tester.getCenter(cover);
+    final gesture = await tester.startGesture(start);
+    await gesture.moveBy(const Offset(0, 30));
+    await gesture.moveBy(const Offset(0, 60));
+    await tester.pump();
+    expect(tester.getCenter(cover).dy - start.dy, closeTo(60, 1));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(cover), start);
+    await swipe(tester, -340);
+    await tester.drag(view, const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(closed, 0);
+    await swipe(tester, 340);
+    await tester.drag(cover, const Offset(0, 250));
+    await tester.pumpAndSettle();
+    expect(closed, 1);
+  });
+
+  testWidgets('迷你播放器纵向展开，下拉或返回后只关闭当前路由', (tester) async {
+    await openPlayer(tester, mini: true);
+    for (final drag in [true, false]) {
+      await tester.tap(find.text('测试\n歌手', findRichText: true));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final during = tester.getCenter(cover);
+      await tester.pumpAndSettle();
+      final open = tester.getCenter(cover);
+      expect(during.dx, open.dx);
+      expect(during.dy, greaterThan(open.dy));
+      if (drag) {
+        await tester.drag(cover, const Offset(0, 250));
+      } else {
+        await tester.tap(find.byTooltip('返回').first);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.getCenter(cover).dy, greaterThan(open.dy));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.byType(MiniPlayer), findsOneWidget);
+    }
   });
 }

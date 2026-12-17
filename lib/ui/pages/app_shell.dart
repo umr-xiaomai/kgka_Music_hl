@@ -118,6 +118,15 @@ class _AppShellState extends State<AppShell>
   }
 
   Widget _buildPlayerOverlay() {
+    final size = MediaQuery.sizeOf(context);
+    if (!AdaptiveLayout.isWatchSize(size) && size.height >= size.width) {
+      return PlayerPage(
+        player: widget.player,
+        auth: widget.auth,
+        onClose: _closePlayer,
+        transition: _playerController,
+      );
+    }
     // 手表等极小屏上左缘手势条按比例收窄，否则 60dp 会吞掉近 1/3 屏宽的
     // 触摸事件，导致播放页中部竖滑失效（内容看着"滑不动"）。
     final isWatch = AdaptiveLayout.isWatch(context);
