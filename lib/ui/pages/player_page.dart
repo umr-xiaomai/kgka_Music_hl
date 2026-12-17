@@ -120,69 +120,69 @@ class _PlayerPageState extends State<PlayerPage> {
           }
         };
     final song = _currentSong;
-    if (song == null) {
-      return StatusBarOverlay(
-        brightness: Brightness.dark,
-        child: Scaffold(
-          backgroundColor: Colors.black,
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              const _FallbackBackground(),
-              SafeArea(
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 5),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: _GlassIconButton(
-                          tooltip: '返回',
-                          size: 40,
-                          onPressed: close,
-                          icon: Icons.keyboard_arrow_down_rounded,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.music_note_rounded,
-                              size: 48,
-                              color: Colors.white.withValues(alpha: .42),
+    final Widget body = song == null
+        ? StatusBarOverlay(
+            brightness: Brightness.dark,
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const _FallbackBackground(),
+                  SafeArea(
+                    child: Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 5),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: _GlassIconButton(
+                              tooltip: '返回',
+                              size: 40,
+                              onPressed: close,
+                              icon: Icons.keyboard_arrow_down_rounded,
                             ),
-                            const SizedBox(height: 12),
-                            Text(
-                              '暂无正在播放的歌曲',
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(
-                                    color: Colors.white.withValues(alpha: .72),
-                                  ),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
+                        Expanded(
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.music_note_rounded,
+                                  size: 48,
+                                  color: Colors.white.withValues(alpha: .42),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  '暂无正在播放的歌曲',
+                                  style: Theme.of(context).textTheme.titleMedium
+                                      ?.copyWith(
+                                        color: Colors.white.withValues(
+                                          alpha: .72,
+                                        ),
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final body = _PlayerBody(
-      transition: widget.transition,
-      player: widget.player,
-      auth: widget.auth,
-      song: song,
-      onClose: close,
-      onQueue: () => _showQueue(context),
-    );
+            ),
+          )
+        : _PlayerBody(
+            transition: widget.transition,
+            player: widget.player,
+            auth: widget.auth,
+            song: song,
+            onClose: close,
+            onQueue: () => _showQueue(context),
+          );
     final transition = widget.transition;
     if (transition == null) return body;
     final size = MediaQuery.sizeOf(context);
@@ -1267,6 +1267,8 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   double _lyricScale = 1.0;
   _LyricDisplayMode _preferredDisplayMode =
       _LyricDisplayMode.lyricsWithTranslation;
+  bool _userChangedScale = false;
+  bool _userChangedDisplayMode = false;
 
   @override
   void initState() {
@@ -1296,13 +1298,16 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
       prefs.getString(_lyricDisplayModeKey),
     );
     setState(() {
-      _lyricScale = scale;
-      _preferredDisplayMode = preferred;
-      _syncLyrics();
+      if (!_userChangedScale) _lyricScale = scale;
+      if (!_userChangedDisplayMode) {
+        _preferredDisplayMode = preferred;
+        _syncLyrics();
+      }
     });
   }
 
   Future<void> _setLyricScale(double scale) async {
+    _userChangedScale = true;
     final clamped = scale.clamp(0.7, 1.6);
     setState(() => _lyricScale = clamped);
     final prefs = await SharedPreferences.getInstance();
@@ -1310,6 +1315,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   }
 
   Future<void> _setPreferredDisplayMode(_LyricDisplayMode mode) async {
+    _userChangedDisplayMode = true;
     setState(() {
       _preferredDisplayMode = mode;
       _syncLyrics();
@@ -2310,6 +2316,8 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     with AutomaticKeepAliveClientMixin {
   _LyricDisplayMode _preferredDisplayMode =
       _LyricDisplayMode.lyricsWithTranslation;
+  bool _userChangedScale = false;
+  bool _userChangedDisplayMode = false;
   List<LyricLine> _lastLyrics = const [];
 
   /// 歌词字体缩放倍率（持久化）。
@@ -2357,14 +2365,19 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
-      _lyricScale = prefs.getDouble(_lyricScaleKey) ?? 1.0;
-      _preferredDisplayMode = _parseLyricDisplayMode(
-        prefs.getString(_lyricDisplayModeKey),
-      );
+      if (!_userChangedScale) {
+        _lyricScale = prefs.getDouble(_lyricScaleKey) ?? 1.0;
+      }
+      if (!_userChangedDisplayMode) {
+        _preferredDisplayMode = _parseLyricDisplayMode(
+          prefs.getString(_lyricDisplayModeKey),
+        );
+      }
     });
   }
 
   Future<void> _setLyricScale(double scale) async {
+    _userChangedScale = true;
     final clamped = scale.clamp(0.7, 1.6);
     setState(() => _lyricScale = clamped);
     final prefs = await SharedPreferences.getInstance();
@@ -2372,6 +2385,7 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
   }
 
   Future<void> _setPreferredDisplayMode(_LyricDisplayMode mode) async {
+    _userChangedDisplayMode = true;
     setState(() => _preferredDisplayMode = mode);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_lyricDisplayModeKey, mode.name);
