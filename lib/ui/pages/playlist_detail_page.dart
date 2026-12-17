@@ -222,10 +222,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     _accentCoverUrl = url;
     _accent = null;
     if (url == null || url.isEmpty) return;
-    CoverPalette.colorFor(url).then((color) {
-      if (!mounted || _accentCoverUrl != url) return;
-      setState(() => _accent = color);
-    }).catchError((_) {});
+    CoverPalette.colorFor(url)
+        .then((color) {
+          if (!mounted || _accentCoverUrl != url) return;
+          setState(() => _accent = color);
+        })
+        .catchError((_) {});
   }
 
   List<Song> get _filteredSongs => _filterAndSortSongs(_songs);
@@ -1301,10 +1303,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: _PlaylistBackdrop(
-              accent: _accent,
-              heroHeight: expandedHeight,
-            ),
+            child: _isSearching
+                ? ColoredBox(color: colorScheme.surface)
+                : _PlaylistBackdrop(
+                    accent: _accent,
+                    heroHeight: expandedHeight,
+                  ),
           ),
           AdaptiveContentPadding(
             child: Stack(
@@ -1336,7 +1340,15 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                     setState(() => _searchQuery = value),
                                 decoration: InputDecoration(
                                   hintText: '搜索歌曲名或歌手名',
+                                  filled: false,
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 9,
+                                  ),
                                   border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
                                   hintStyle: TextStyle(
                                     color: colorScheme.onSurfaceVariant,
                                   ),
@@ -1471,8 +1483,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                           decoration: sheetDecoration,
                           sliver: SliverMainAxisGroup(
                             slivers: [
-                              if (_albumDetail?.intro?.trim()
-                                  case final intro? when intro.isNotEmpty)
+                              if (_albumDetail?.intro?.trim() case final intro?
+                                  when intro.isNotEmpty)
                                 SliverToBoxAdapter(
                                   child: Padding(
                                     padding: const EdgeInsets.only(top: 10),
@@ -1622,12 +1634,13 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                         if (widget.player.currentSong == null) {
                           return const SizedBox.shrink();
                         }
-                        return IconButton.filledTonal(
+                        return FloatingGlassButton(
+                          icon: Icons.my_location_rounded,
+                          iconSize: 22,
                           tooltip: '定位到当前歌曲',
-                          onPressed: _isLocating
+                          onTap: _isLocating
                               ? null
                               : () => _locateCurrentSong(userInitiated: true),
-                          icon: const Icon(Icons.my_location_rounded),
                         );
                       },
                     ),
@@ -2244,13 +2257,6 @@ class _PlayAllPill extends StatelessWidget {
                 colors: [Color(0xFF4FC8FF), Color(0xFF2E7BF6)],
               ),
               borderRadius: radius,
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFF2E7BF6).withValues(alpha: .28),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
             ),
             child: Padding(
               padding: const EdgeInsets.only(left: 6, right: 16),
@@ -2403,10 +2409,7 @@ class _SongRowPrototype extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 3),
-              Text(
-                '歌手',
-                style: textTheme.bodySmall?.copyWith(fontSize: 12.5),
-              ),
+              Text('歌手', style: textTheme.bodySmall?.copyWith(fontSize: 12.5)),
             ],
           ),
         ],
@@ -2787,4 +2790,3 @@ class _SortOptionTile extends StatelessWidget {
     );
   }
 }
-

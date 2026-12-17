@@ -73,168 +73,179 @@ class MiniPlayer extends StatelessWidget {
           alignment: Alignment.bottomCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
-            child: RepaintBoundary(
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  boxShadow: AppShadow.floating,
-                ),
-                child: Material(
-                  color: colorScheme.surface.withValues(alpha: .96),
-                  surfaceTintColor: Colors.transparent,
-                  shape: StadiumBorder(
-                    side: BorderSide(color: colorScheme.outlineVariant),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: RepaintBoundary(
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    boxShadow: AppShadow.floating,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: openPlayer,
-                    onLongPress: () {
-                      HapticFeedback.lightImpact();
-                      unawaited(player.togglePlay());
-                    },
-                    child: SizedBox(
-                      height: 68,
-                      child: Stack(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
-                            child: Row(
-                              children: [
-                                SongArtwork(
-                                  song: song,
-                                  size: 50,
-                                  borderRadius: 12,
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Semantics(
-                                    label: '${song.title}，${song.artist}',
-                                    child: ExcludeSemantics(
-                                      child: RichText(
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        textScaler: MediaQuery.textScalerOf(
-                                          context,
-                                        ).clamp(maxScaleFactor: 1.2),
-                                        text: TextSpan(
-                                          children: [
-                                            TextSpan(
-                                              text: song.title,
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .titleSmall
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                    height: 1.16,
-                                                  ),
-                                            ),
-                                            TextSpan(
-                                              text: '\n${song.artist}',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodySmall
-                                                  ?.copyWith(
-                                                    color: colorScheme
-                                                        .onSurfaceVariant,
-                                                    height: 1.2,
-                                                  ),
-                                            ),
-                                          ],
+                  child: Material(
+                    color: colorScheme.surface.withValues(alpha: .96),
+                    surfaceTintColor: Colors.transparent,
+                    shape: StadiumBorder(
+                      side: BorderSide(color: colorScheme.outlineVariant),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: openPlayer,
+                      onLongPress: () {
+                        HapticFeedback.lightImpact();
+                        unawaited(player.togglePlay());
+                      },
+                      child: SizedBox(
+                        height: 68,
+                        child: Stack(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
+                              child: Row(
+                                children: [
+                                  SongArtwork(
+                                    song: song,
+                                    size: 50,
+                                    borderRadius: 12,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Semantics(
+                                      label: '${song.title}，${song.artist}',
+                                      child: ExcludeSemantics(
+                                        child: RichText(
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          textScaler: MediaQuery.textScalerOf(
+                                            context,
+                                          ).clamp(maxScaleFactor: 1.2),
+                                          text: TextSpan(
+                                            children: [
+                                              TextSpan(
+                                                text: song.title,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .titleSmall
+                                                    ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      height: 1.16,
+                                                    ),
+                                              ),
+                                              TextSpan(
+                                                text: '\n${song.artist}',
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .bodySmall
+                                                    ?.copyWith(
+                                                      color: colorScheme
+                                                          .onSurfaceVariant,
+                                                      height: 1.2,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                // 可在设置中关闭收藏按钮（issue #206：误触率高）。
-                                if (player.showMiniPlayerFavorite)
-                                  FavoriteIconButton(
-                                    song: song,
-                                    auth: auth,
-                                    size: 36,
-                                    iconSize: 19,
-                                  ),
-                                SizedBox.square(
-                                  dimension: 38,
-                                  child: IconButton(
-                                    tooltip: player.isPlaying ? '暂停' : '播放',
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints.tightFor(
-                                      width: 38,
-                                      height: 38,
+                                  // 可在设置中关闭收藏按钮（issue #206：误触率高）。
+                                  if (player.showMiniPlayerFavorite)
+                                    FavoriteIconButton(
+                                      song: song,
+                                      auth: auth,
+                                      size: 36,
+                                      iconSize: 19,
                                     ),
-                                    style: IconButton.styleFrom(
-                                      backgroundColor: inverseFill,
-                                      foregroundColor: inverseInk,
-                                    ),
-                                    onPressed: player.isPreparing
-                                        ? null
-                                        : () => unawaited(player.togglePlay()),
-                                    icon: player.isBuffering
-                                        ? SizedBox.square(
-                                            dimension: 16,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: inverseInk,
-                                            ),
-                                          )
-                                        : Icon(
-                                            player.isPlaying
-                                                ? Icons.pause_rounded
-                                                : Icons.play_arrow_rounded,
-                                            size: 22,
+                                  SizedBox.square(
+                                    dimension: 38,
+                                    child: IconButton(
+                                      tooltip: player.isPlaying ? '暂停' : '播放',
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 38,
+                                            height: 38,
                                           ),
-                                  ),
-                                ),
-                                SizedBox.square(
-                                  dimension: 38,
-                                  child: IconButton(
-                                    tooltip: '下一首',
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints.tightFor(
-                                      width: 38,
-                                      height: 38,
+                                      style: IconButton.styleFrom(
+                                        backgroundColor: inverseFill,
+                                        foregroundColor: inverseInk,
+                                      ),
+                                      onPressed: player.isPreparing
+                                          ? null
+                                          : () =>
+                                                unawaited(player.togglePlay()),
+                                      icon: player.isBuffering
+                                          ? SizedBox.square(
+                                              dimension: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: inverseInk,
+                                              ),
+                                            )
+                                          : Icon(
+                                              player.isPlaying
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded,
+                                              size: 22,
+                                            ),
                                     ),
-                                    onPressed: player.isPreparing
-                                        ? null
-                                        : () => unawaited(player.next()),
-                                    icon: const Icon(
-                                      Icons.skip_next_rounded,
-                                      size: 23,
+                                  ),
+                                  SizedBox.square(
+                                    dimension: 38,
+                                    child: IconButton(
+                                      tooltip: '下一首',
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 38,
+                                            height: 38,
+                                          ),
+                                      onPressed: player.isPreparing
+                                          ? null
+                                          : () => unawaited(player.next()),
+                                      icon: const Icon(
+                                        Icons.skip_next_rounded,
+                                        size: 23,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                          Positioned(
-                            left: 26,
-                            right: 26,
-                            bottom: 3,
-                            child: ListenableBuilder(
-                              listenable: player.positionNotifier,
-                              builder: (context, _) {
-                                final durationMs =
-                                    player.duration.inMilliseconds;
-                                final positionMs = player
-                                    .positionNotifier
-                                    .value
-                                    .inMilliseconds;
-                                final progress = durationMs <= 0
-                                    ? 0.0
-                                    : (positionMs / durationMs).clamp(0.0, 1.0);
-                                return ClipRRect(
-                                  borderRadius: BorderRadius.circular(99),
-                                  child: LinearProgressIndicator(
-                                    minHeight: 2,
-                                    value: progress,
-                                    color: colorScheme.onSurface,
-                                    backgroundColor: colorScheme.outlineVariant,
-                                  ),
-                                );
-                              },
+                            Positioned(
+                              left: 26,
+                              right: 26,
+                              bottom: 3,
+                              child: ListenableBuilder(
+                                listenable: player.positionNotifier,
+                                builder: (context, _) {
+                                  final durationMs =
+                                      player.duration.inMilliseconds;
+                                  final positionMs = player
+                                      .positionNotifier
+                                      .value
+                                      .inMilliseconds;
+                                  final progress = durationMs <= 0
+                                      ? 0.0
+                                      : (positionMs / durationMs).clamp(
+                                          0.0,
+                                          1.0,
+                                        );
+                                  return ClipRRect(
+                                    borderRadius: BorderRadius.circular(99),
+                                    child: LinearProgressIndicator(
+                                      minHeight: 2,
+                                      value: progress,
+                                      color: colorScheme.onSurface,
+                                      backgroundColor:
+                                          colorScheme.outlineVariant,
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),

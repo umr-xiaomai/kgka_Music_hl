@@ -3,6 +3,105 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+/// 悬浮液态玻璃圆形按钮。
+///
+/// 歌单页「定位当前歌曲」等悬浮操作与「返回顶部」共用同一套样式：
+/// 44 圆钮、半透明玻璃底、细白描边、柔和投影，图标使用主题主色。
+class FloatingGlassButton extends StatefulWidget {
+  const FloatingGlassButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.size = 44.0,
+    this.iconSize = 24.0,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final double size;
+  final double iconSize;
+
+  @override
+  State<FloatingGlassButton> createState() => _FloatingGlassButtonState();
+}
+
+class _FloatingGlassButtonState extends State<FloatingGlassButton> {
+  bool _isPressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final enabled = widget.onTap != null;
+
+    final bgColor = isDark
+        ? colorScheme.surfaceContainerHighest.withValues(alpha: .55)
+        : Colors.white.withValues(alpha: .85);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: .18)
+        : Colors.white.withValues(alpha: .92);
+
+    return AnimatedScale(
+      scale: _isPressed ? 0.92 : 1.0,
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      child: Tooltip(
+        message: widget.tooltip,
+        child: GestureDetector(
+          onTapDown: enabled ? (_) => setState(() => _isPressed = true) : null,
+          onTapUp: enabled ? (_) => setState(() => _isPressed = false) : null,
+          onTapCancel: enabled
+              ? () => setState(() => _isPressed = false)
+              : null,
+          onTap: widget.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Opacity(
+            opacity: enabled ? 1 : .55,
+            child: Container(
+              width: widget.size,
+              height: widget.size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: isDark
+                        ? Colors.black.withValues(alpha: .38)
+                        : const Color(0x18000000),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: ClipOval(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: bgColor,
+                      border: Border.all(color: borderColor, width: 1.0),
+                    ),
+                    child: Center(
+                      child: Icon(
+                        widget.icon,
+                        size: widget.iconSize,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 全局通用的液态玻璃快速返回顶部按钮。
 ///
 /// 监听绑定的 [ScrollController]，当滚动距离超过 [threshold] 时平滑浮现，
@@ -46,7 +145,6 @@ class ScrollToTopButton extends StatefulWidget {
 
 class _ScrollToTopButtonState extends State<ScrollToTopButton> {
   bool _visible = false;
-  bool _isPressed = false;
 
   @override
   void initState() {
@@ -99,20 +197,8 @@ class _ScrollToTopButtonState extends State<ScrollToTopButton> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    final effectiveBgColor = isDark
-        ? colorScheme.surfaceContainerHighest.withValues(alpha: .55)
-        : Colors.white.withValues(alpha: .85);
-
-    final effectiveBorderColor = isDark
-        ? Colors.white.withValues(alpha: .18)
-        : Colors.white.withValues(alpha: .92);
-
     return AnimatedScale(
-      scale: _visible ? (_isPressed ? 0.92 : 1.0) : 0.6,
+      scale: _visible ? 1.0 : 0.6,
       duration: widget.animationDuration,
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
@@ -121,53 +207,12 @@ class _ScrollToTopButtonState extends State<ScrollToTopButton> {
         curve: Curves.easeOutCubic,
         child: IgnorePointer(
           ignoring: !_visible,
-          child: Tooltip(
-            message: '返回顶部',
-            child: GestureDetector(
-              onTapDown: (_) => setState(() => _isPressed = true),
-              onTapUp: (_) => setState(() => _isPressed = false),
-              onTapCancel: () => setState(() => _isPressed = false),
-              onTap: _scrollToTop,
-              behavior: HitTestBehavior.opaque,
-              child: Container(
-                width: widget.size,
-                height: widget.size,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: isDark
-                          ? Colors.black.withValues(alpha: .38)
-                          : const Color(0x18000000),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ClipOval(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: effectiveBgColor,
-                        border: Border.all(
-                          color: effectiveBorderColor,
-                          width: 1.0,
-                        ),
-                      ),
-                      child: Center(
-                        child: Icon(
-                          Icons.keyboard_arrow_up_rounded,
-                          size: 26,
-                          color: colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          child: FloatingGlassButton(
+            icon: Icons.keyboard_arrow_up_rounded,
+            iconSize: 26,
+            size: widget.size,
+            tooltip: '返回顶部',
+            onTap: _scrollToTop,
           ),
         ),
       ),
