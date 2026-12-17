@@ -56,3 +56,6 @@ key.properties
 .session/
 .cache/
 logs/
+
+# WorkBuddy AI 工作区数据
+.workbuddy-ai/
