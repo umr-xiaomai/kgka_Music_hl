@@ -1302,7 +1302,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: _PlaylistBackdrop(accent: _accent, coverUrl: info.coverUrl),
+            child: _PlaylistBackdrop(
+              accent: _accent,
+              coverUrl: info.coverUrl,
+              heroHeight: expandedHeight,
+            ),
           ),
           AdaptiveContentPadding(
             child: Stack(
@@ -1775,11 +1779,19 @@ class _ActionOptionTile extends StatelessWidget {
 }
 
 /// 歌单详情页顶部渐变背景：由封面主色晕染，叠加模糊封面淡出。
+///
+/// 渐变高度严格对齐头图区域（[heroHeight]），底部由不透明的白色面板盖住，
+/// 不再按屏幕高度百分比收尾，避免在不同窗口尺寸下出现横向色带/断层。
 class _PlaylistBackdrop extends StatelessWidget {
-  const _PlaylistBackdrop({required this.accent, required this.coverUrl});
+  const _PlaylistBackdrop({
+    required this.accent,
+    required this.coverUrl,
+    required this.heroHeight,
+  });
 
   final Color? accent;
   final String? coverUrl;
+  final double heroHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -1788,19 +1800,28 @@ class _PlaylistBackdrop extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final base = accent ?? colorScheme.primary;
     final top = Color.lerp(colorScheme.surface, base, isDark ? .40 : .34)!;
-    final mid = Color.lerp(colorScheme.surface, base, isDark ? .22 : .17)!;
+    final mid = Color.lerp(colorScheme.surface, base, isDark ? .26 : .21)!;
+    final bottom = Color.lerp(colorScheme.surface, base, isDark ? .12 : .09)!;
     final url = coverUrl;
+    final tintHeight = heroHeight + 30;
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              stops: const [0.0, 0.32, 0.56, 1.0],
-              colors: [top, mid, colorScheme.surface, colorScheme.surface],
+        ColoredBox(color: colorScheme.surface),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          height: tintHeight,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.52, 1.0],
+                colors: [top, mid, bottom],
+              ),
             ),
           ),
         ),
@@ -1809,24 +1830,27 @@ class _PlaylistBackdrop extends StatelessWidget {
             left: 0,
             right: 0,
             top: 0,
-            height: 360,
+            height: tintHeight,
             child: IgnorePointer(
               child: ShaderMask(
                 shaderCallback: (rect) => const LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [Colors.white, Colors.transparent],
-                  stops: [0.18, 1.0],
+                  stops: [0.08, 0.94],
                 ).createShader(rect),
                 blendMode: BlendMode.dstIn,
                 child: Opacity(
                   opacity: isDark ? .26 : .32,
                   child: ImageFiltered(
                     imageFilter: ImageFilter.blur(sigmaX: 34, sigmaY: 34),
-                    child: Image.network(
-                      url,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    child: Transform.scale(
+                      scale: 1.2,
+                      child: Image.network(
+                        url,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
                     ),
                   ),
                 ),
