@@ -490,7 +490,7 @@ class PlayerController extends ChangeNotifier {
   bool _isChangingSource = false;
   bool addListeningTimeEnabled = true;
   bool keepScreenOnEnabled = false;
-  bool lyricBlurEnabled = false;
+  bool lyricBlurEnabled = true;
   bool playerGameEnabled = true;
 
   /// 歌词延迟补偿（毫秒）：正值表示歌词延后显示，负值表示提前显示。
@@ -510,8 +510,8 @@ class PlayerController extends ChangeNotifier {
 
   bool get isLoadingPersonalFm => _isLoadingPersonalFm;
 
-  /// 是否开启音质智能切换（播放失败时自动降级重试）。
-  bool smartQualityEnabled = false;
+  /// 是否开启音质智能切换（播放失败时自动降级重试，已强制开启）。
+  bool smartQualityEnabled = true;
   bool autoPlayOnStartupEnabled = false;
   bool resumeLastPlaylistOnStartupEnabled = false;
   double playbackSpeed = 1.0;
@@ -2957,19 +2957,18 @@ class PlayerController extends ChangeNotifier {
         prefs.getBool(_listenTimeSettingKey) ?? addListeningTimeEnabled;
     keepScreenOnEnabled =
         prefs.getBool(_keepScreenOnSettingKey) ?? keepScreenOnEnabled;
-    lyricBlurEnabled = prefs.getBool(_lyricBlurSettingKey) ?? lyricBlurEnabled;
+    lyricBlurEnabled = prefs.getBool(_lyricBlurSettingKey) ?? true;
     playerGameEnabled =
         prefs.getBool(_playerGameEnabledSettingKey) ?? playerGameEnabled;
     lyricOffsetMs = (prefs.getInt(_lyricOffsetSettingKey) ?? lyricOffsetMs)
         .clamp(-maxLyricOffsetMs, maxLyricOffsetMs);
-    showMiniPlayerFavorite =
-        prefs.getBool(_miniPlayerFavoriteSettingKey) ??
-        showMiniPlayerFavorite;
+    // 底部播放器收藏按钮固定展示（不再提供关闭开关）。
+    showMiniPlayerFavorite = true;
     audioQuality = AudioQuality.fromApiValue(
       prefs.getString(_audioQualitySettingKey),
     );
-    smartQualityEnabled =
-        prefs.getBool(_smartQualitySettingKey) ?? smartQualityEnabled;
+    // 音质自动降级是兜底逻辑，固定开启。
+    smartQualityEnabled = true;
     autoPlayOnStartupEnabled =
         prefs.getBool(_autoPlayOnStartupSettingKey) ?? autoPlayOnStartupEnabled;
     resumeLastPlaylistOnStartupEnabled =

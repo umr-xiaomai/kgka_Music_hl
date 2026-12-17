@@ -15,6 +15,7 @@ import '../widgets/import_playlist_sheet.dart';
 import 'cloud_drive_page.dart';
 import 'downloaded_songs_page.dart';
 import 'playback_history_page.dart';
+import 'playback_stats_page.dart';
 import 'playlist_detail_page.dart';
 import 'settings_page.dart';
 import 'vip_info_page.dart';
@@ -352,6 +353,16 @@ class _LibraryPageState extends State<LibraryPage> {
                                 auth: widget.auth,
                               ),
                               icon: const Icon(Icons.playlist_add_rounded),
+                            ),
+                            IconButton(
+                              tooltip: '播放统计',
+                              onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      PlaybackStatsPage(player: widget.player),
+                                ),
+                              ),
+                              icon: const Icon(Icons.bar_chart_rounded),
                             ),
                             if (!(_isLandscape(context) &&
                                 widget.theme.carModeEnabled))
@@ -717,6 +728,17 @@ class _UserProfileHeader extends StatelessWidget {
               ],
             ),
           ),
+          if (auth.isLoggedIn)
+            IconButton(
+              tooltip: '同步个人信息',
+              onPressed: auth.isLoading ? null : () => auth.refreshProfile(),
+              icon: auth.isLoading
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded),
+            ),
         ],
       ),
     );
