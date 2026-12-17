@@ -1096,6 +1096,9 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   }
 
   void _syncTicker() {
+    if (_loadedLyrics.isNotEmpty && !widget.player.isScrubbing) {
+      _lyricController.setProgress(widget.player.lyricPosition);
+    }
     final shouldTick =
         widget.player.isPlaying &&
         _loadedLyrics.isNotEmpty &&
@@ -1781,6 +1784,9 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
       if (mounted) {
         setState(() {});
       }
+    } else if (widget.isPageVisible && !widget.player.isScrubbing) {
+      // 暂停时没有逐帧回调，seek 和切页也要刷新预览行号。
+      _updatePreview();
     }
     final shouldTick =
         widget.isPageVisible &&
@@ -1798,6 +1804,10 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     if (!mounted || widget.player.isScrubbing) {
       return;
     }
+    _updatePreview();
+  }
+
+  void _updatePreview() {
     final lyrics = widget.player.lyrics;
     if (lyrics.isEmpty) return;
     final newPos = widget.player.lyricPosition;
@@ -2336,12 +2346,12 @@ class _LyricViewportState extends State<_LyricViewport> {
   }
 
   void _syncTicker() {
-    final shouldTick =
-        widget.isPageVisible &&
-        widget.player.isPlaying &&
+    final visible = widget.isPageVisible &&
         widget.lyrics.isNotEmpty &&
-        !widget.player.isScrubbing &&
-        !_isUserSelecting;
+        !widget.player.isScrubbing;
+    // 同步离散的进度变化（切页、暂停、seek、歌词加载），无需启动帧循环。
+    if (visible) _lyricController.setProgress(widget.player.lyricPosition);
+    final shouldTick = visible && widget.player.isPlaying && !_isUserSelecting;
     if (shouldTick && !_ticker.isActive) {
       _ticker.start();
     } else if (!shouldTick && _ticker.isActive) {
