@@ -987,9 +987,11 @@ class _KaBottomDock extends StatelessWidget {
                           isSelected: false,
                           onTap: onSearch,
                         ),
-                        _CenterPlayerDisc(
-                          player: player,
-                          onOpenPlayer: onOpenPlayer,
+                        Expanded(
+                          child: _CenterPlayerDisc(
+                            player: player,
+                            onOpenPlayer: onOpenPlayer,
+                          ),
                         ),
                         _KaDockDestination(
                           icon: Icons.radio_rounded,
@@ -1106,125 +1108,98 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                 widget.player.togglePlay();
               }
             },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: SizedBox(
-                height: 60, // 与导航栏同高：ClipRRect 会裁掉一切凸出，CD 必须在栏内居中
-                child: SizedBox(
-                  width: 96,
+            child: SizedBox(
+              height: 60, // 与导航栏同高：ClipRRect 会裁掉一切凸出，CD 必须在栏内居中
+              child: Center(
+                child: SizedBox.square(
+                  dimension: 46,
                   child: Stack(
                     clipBehavior: Clip.none,
+                    alignment: Alignment.center,
                     children: [
-                    Positioned(
-                      left: 25,
-                      top: 7,
-                      child: SizedBox.square(
-                        dimension: 46,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          alignment: Alignment.center,
-                          children: [
-                    // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
-                    // 高频 position 独立订阅，避免整条底栏随进度重建；
-                    // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                    ListenableBuilder(
-                      listenable: Listenable.merge([
-                        widget.player,
-                        widget.player.positionNotifier,
-                      ]),
-                      builder: (context, _) {
-                        final position = widget.player.positionNotifier.value;
-                        final durationMs =
-                            widget.player.duration.inMilliseconds;
-                        final positionMs = position.inMilliseconds;
-                        final progress =
-                            (durationMs > 0 ? (positionMs / durationMs) : 0.0)
-                                .clamp(0.0, 1.0);
-                        return BadgeAwareProgressRing(
-                          progress: hasSong ? progress : 0.0,
-                          color: colorScheme.primary,
-                          size: 46,
-                        );
-                      },
-                    ),
-                    // 2. 内部黑胶唱片/专辑封面
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: .20),
-                            blurRadius: 6,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
+                      // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
+                      // 高频 position 独立订阅，避免整条底栏随进度重建；
+                      // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
+                      ListenableBuilder(
+                        listenable: Listenable.merge([
+                          widget.player,
+                          widget.player.positionNotifier,
+                        ]),
+                        builder: (context, _) {
+                          final position =
+                              widget.player.positionNotifier.value;
+                          final durationMs =
+                              widget.player.duration.inMilliseconds;
+                          final positionMs = position.inMilliseconds;
+                          final progress =
+                              (durationMs > 0
+                                      ? (positionMs / durationMs)
+                                      : 0.0)
+                                  .clamp(0.0, 1.0);
+                          return BadgeAwareProgressRing(
+                            progress: hasSong ? progress : 0.0,
+                            color: colorScheme.primary,
+                            size: 46,
+                          );
+                        },
                       ),
-                      child: ClipOval(
-                        child: hasSong
-                            ? RepaintBoundary(
-                                child: RotationTransition(
-                                  turns: _rotationController,
-                                  child: Stack(
-                                    alignment: Alignment.center,
-                                    children: [
-                                      Artwork(
-                                        url: song.coverUrl,
-                                        size: 38,
-                                        borderRadius: 38,
-                                      ),
-                                      // 唱片同心圆边缘纹理
-                                      DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: Colors.white.withValues(
-                                              alpha: .25,
-                                            ),
-                                            width: 0.8,
-                                          ),
+                      // 2. 内部黑胶唱片/专辑封面
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: .20),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: ClipOval(
+                          child: hasSong
+                              ? RepaintBoundary(
+                                  child: RotationTransition(
+                                    turns: _rotationController,
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        Artwork(
+                                          url: song.coverUrl,
+                                          size: 38,
+                                          borderRadius: 38,
                                         ),
-                                        child: const SizedBox.expand(),
-                                      ),
-                                      // 中心轴孔微光
-                                      Center(
-                                        child: Container(
-                                          width: 6,
-                                          height: 6,
+                                        // 唱片同心圆边缘纹理
+                                        DecoratedBox(
                                           decoration: BoxDecoration(
-                                            color: const Color(0xFF0F131A),
                                             shape: BoxShape.circle,
                                             border: Border.all(
-                                              color: Colors.black.withValues(
-                                                alpha: .35,
+                                              color: Colors.white.withValues(
+                                                alpha: .25,
                                               ),
                                               width: 0.8,
                                             ),
                                           ),
+                                          child: const SizedBox.expand(),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : Container(
+                                  color: colorScheme.primaryContainer,
+                                  child: Icon(
+                                    Icons.music_note_rounded,
+                                    size: 20,
+                                    color: colorScheme.primary,
                                   ),
                                 ),
-                              )
-                            : Container(
-                                color: colorScheme.primaryContainer,
-                                child: Icon(
-                                  Icons.music_note_rounded,
-                                  size: 20,
-                                  color: colorScheme.primary,
-                                ),
-                              ),
-                      ),
-                    ),
-                          ],
                         ),
                       ),
-                    ),
-                      ],
-                    ),
+                    ],
                   ),
+                ),
               ),
             ),
           ),
