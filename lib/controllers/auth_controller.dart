@@ -660,7 +660,9 @@ class AuthController extends ChangeNotifier {
     final generation = _likeSessionGeneration;
     final prefs = await SharedPreferences.getInstance();
     if (generation != _likeSessionGeneration) return const [];
-    final fetched = await _api.userPlaylists(pageSize: 100);
+    // 歌单可能超过单页上限（默认页大小 100）：必须翻页拉全，否则自建/收藏
+    // 较多的账号只会同步到第一页（issue #209）。
+    final fetched = await _api.userPlaylistsAll();
     if (generation != _likeSessionGeneration) return const [];
 
     if (fetched.isNotEmpty) {

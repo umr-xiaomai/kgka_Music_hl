@@ -138,9 +138,54 @@ class MusicApi {
     return UserProfile.fromJson(json);
   }
 
+  /// 当前用户歌单（单页）。
+  ///
+  /// 只取一页；需要完整列表（自建 + 收藏可能超过 100 条）请用
+  /// [userPlaylistsAll]。
   Future<List<PlaylistSummary>> userPlaylists({
     int page = 1,
     int pageSize = 30,
+  }) async {
+    final playlists = await _fetchUserPlaylistsPage(
+      page: page,
+      pageSize: pageSize,
+    );
+    return _orderUserPlaylistsForDisplay(playlists);
+  }
+
+  /// 拉取当前用户的全部歌单（自动翻页）。
+  ///
+  /// 酷狗 `/user/playlist` 单页最多 100 条；歌单较多的账号超过一页时，只取
+  /// 第一页会表现为「自建歌单同步不全」（issue #209）。这里按页拉取直到某页
+  /// 不足 [pageSize] 或没有新条目（服务端忽略 page 参数时避免死循环），
+  /// 合并去重后再统一排序——排序必须放在合并之后，否则每页各自反转会乱序。
+  Future<List<PlaylistSummary>> userPlaylistsAll({
+    int pageSize = 100,
+    int maxPages = 10,
+  }) async {
+    final all = <PlaylistSummary>[];
+    final seenIds = <String>{};
+    for (var page = 1; page <= maxPages; page++) {
+      final items = await _fetchUserPlaylistsPage(
+        page: page,
+        pageSize: pageSize,
+      );
+      if (items.isEmpty) break;
+      var added = 0;
+      for (final item in items) {
+        if (seenIds.add(item.id)) {
+          all.add(item);
+          added++;
+        }
+      }
+      if (items.length < pageSize || added == 0) break;
+    }
+    return _orderUserPlaylistsForDisplay(all);
+  }
+
+  Future<List<PlaylistSummary>> _fetchUserPlaylistsPage({
+    required int page,
+    required int pageSize,
   }) async {
     final json = asMap(
       await _client.get('/user/playlist', {'page': page, 'pagesize': pageSize}),
@@ -176,10 +221,9 @@ class MusicApi {
         )
         .where((item) => item.id.isNotEmpty)
         .toList();
-    final orderedPlaylists = _orderUserPlaylistsForDisplay(playlists);
     _debugPlaylistLogObject(
       'parsed item fields',
-      orderedPlaylists
+      playlists
           .map(
             (item) => {
               'title': item.title,
@@ -200,7 +244,7 @@ class MusicApi {
           )
           .toList(),
     );
-    return orderedPlaylists;
+    return playlists;
   }
 
   Future<List<PlaylistSummary>> recommendedPlaylists({
