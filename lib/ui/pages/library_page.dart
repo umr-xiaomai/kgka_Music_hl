@@ -335,7 +335,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       padding: const EdgeInsets.fromLTRB(18, 14, 12, 0),
                       child: AppPageTitle(
                         title: '我的',
-                        subtitle: '收藏、歌单与本地音乐',
+                        subtitle: '收藏与歌单',
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
