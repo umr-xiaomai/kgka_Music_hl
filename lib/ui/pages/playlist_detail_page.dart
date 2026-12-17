@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -1304,7 +1303,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           Positioned.fill(
             child: _PlaylistBackdrop(
               accent: _accent,
-              coverUrl: info.coverUrl,
               heroHeight: expandedHeight,
             ),
           ),
@@ -1778,19 +1776,15 @@ class _ActionOptionTile extends StatelessWidget {
   }
 }
 
-/// 歌单详情页顶部渐变背景：由封面主色晕染，叠加模糊封面淡出。
+/// 歌单详情页顶部背景：只用封面主色做平滑渐变。
 ///
-/// 渐变高度严格对齐头图区域（[heroHeight]），底部由不透明的白色面板盖住，
-/// 不再按屏幕高度百分比收尾，避免在不同窗口尺寸下出现横向色带/断层。
+/// 不叠封面图：封面自身的画面色块（如海面/天空）模糊后会在中部透出形成
+/// 色带，改为纯主色晕染后整体过渡均匀。渐变高度对齐头图区域（[heroHeight]），
+/// 底部由不透明圆角面板盖住，避免按屏幕比例收尾造成断层。
 class _PlaylistBackdrop extends StatelessWidget {
-  const _PlaylistBackdrop({
-    required this.accent,
-    required this.coverUrl,
-    required this.heroHeight,
-  });
+  const _PlaylistBackdrop({required this.accent, required this.heroHeight});
 
   final Color? accent;
-  final String? coverUrl;
   final double heroHeight;
 
   @override
@@ -1801,8 +1795,7 @@ class _PlaylistBackdrop extends StatelessWidget {
     final base = accent ?? colorScheme.primary;
     final top = Color.lerp(colorScheme.surface, base, isDark ? .40 : .34)!;
     final mid = Color.lerp(colorScheme.surface, base, isDark ? .26 : .21)!;
-    final bottom = Color.lerp(colorScheme.surface, base, isDark ? .12 : .09)!;
-    final url = coverUrl;
+    final bottom = Color.lerp(colorScheme.surface, base, isDark ? .10 : .08)!;
     final tintHeight = heroHeight + 30;
 
     return Stack(
@@ -1819,44 +1812,12 @@ class _PlaylistBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0.0, 0.52, 1.0],
+                stops: const [0.0, 0.55, 1.0],
                 colors: [top, mid, bottom],
               ),
             ),
           ),
         ),
-        if (url != null && url.isNotEmpty)
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            height: tintHeight,
-            child: IgnorePointer(
-              child: ShaderMask(
-                shaderCallback: (rect) => const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.white, Colors.transparent],
-                  stops: [0.08, 0.94],
-                ).createShader(rect),
-                blendMode: BlendMode.dstIn,
-                child: Opacity(
-                  opacity: isDark ? .26 : .32,
-                  child: ImageFiltered(
-                    imageFilter: ImageFilter.blur(sigmaX: 34, sigmaY: 34),
-                    child: Transform.scale(
-                      scale: 1.2,
-                      child: Image.network(
-                        url,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
       ],
     );
   }
