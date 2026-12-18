@@ -45,13 +45,15 @@
 
 ## 网络与存储边界
 
+全量接口路径、重试与外部服务契约见[接口契约](../api/contracts.md)；全量 `SharedPreferences` 键、文件目录与清理范围见[存储与平台矩阵](storage-and-platforms.md)。
+
 - [ApiClient](../../lib/core/api_client.dart) 的站内请求按登录状态附加会话信息，外部 `getRaw` 和 `getRawEnvelope` 不自动附加站内会话，也不更新它。普通请求会提取非空的 `data`，需要外层状态或分页字段时使用保留外层结构的方法。默认请求遇到 5xx 或 `ClientException` 最多重试两次。歌单创建、收藏、删除和增删曲目统一走 `MusicApi._writePlaylist`，通过 `postEnvelope(retry: false)` 保留外层与内层状态，禁止自动重发。确认删除后从当前账号的列表和缓存移除，避免最后一项被空列表保护逻辑恢复。
 - [CacheService](../../lib/services/cache_service.dart) 优先使用 [FileCacheStore](../../lib/services/file_cache_store.dart)，兼容旧首选项中的数据。清除用户缓存与清除全部数据缓存范围不同。队列快照和进度单独使用 `playback_state` 命名空间，仍可读取旧首选项。变更持久化格式时检查[历史格式及进度归属](../../test/playback_state_test.dart)。
 - [歌曲模型](../../lib/models/music_models.dart) 同时涉及接口数据、缓存和本地文件。线上音源的歌曲标识、歌单内的曲目标识和本地路径各有用途。修改其中一个字段时，检查导入、队列恢复、移除歌曲和离线查找的读取方。
 
 ## 平台接入与依赖例外
 
-仓库按页面、控制器、服务、基础库组织。实际调用还包括以下路径，评估影响时不能只沿目录层次查找。
+仓库按页面、控制器、服务、基础库组织。实际调用还包括以下路径，评估影响时不能只沿目录层次查找。全部 MethodChannel 契约与六平台支持状态见[存储与平台矩阵](storage-and-platforms.md)。
 
 - [DeepLinkService](../../lib/services/deep_link_service.dart) 直接使用控制器和提示组件。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
 - Android [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) 注册本地音乐、深链、小部件、音效和歌词等通道。媒体库查询由控制器发起，本地封面组件也使用 `local_music` 通道。更改通道名或参数要核对原生接收端和所有 Dart 调用方。[小部件通道测试](../../test/widget_sync_service_test.dart)检查通道名，设备上的实际刷新另需验证。

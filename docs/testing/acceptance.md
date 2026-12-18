@@ -45,6 +45,12 @@ flutter test --no-pub test/playlist_download_lifecycle_test.dart test/toast_life
 3. 用蓝牙媒体通道听歌，通话中断开耳机，通话结束时应保持暂停。重新接入可用媒体设备，再核对恢复行为和实际声音去向。
 4. 分开记录应用明确收到的暂停指令和系统通用按键。检查实际进入的是 `MusicAudioHandler.pause` 还是 `play`。通话中收到明确暂停指令后应取消恢复，通用按键可能按当前播放状态转换为另一种请求。
 
+### 会话、网络与外部入口
+
+用[网络回归](../../test/network_contract_test.dart)和[会话回归](../../test/session_cleanup_test.dart)验证连接停滞、旧响应晚到和账号不一致。用[点歌回归](../../test/source_change_queue_test.dart)模拟无损无地址、高品质报错，标准音质应能播放且用户偏好不变。下载列表按[组件测试](../../test/download_page_test.dart)检查部分扫描、重新扫描与点歌失败提示。
+
+在隔离账号下冷启动 `kgka://search?keyword=雨`，登录完成后应打开一次结果页，不自动播放。已登录时从播放页重复，核对返回栈和当前曲目。无关键词时只打开输入框。另按[长键测试](../../test/rhythm_hold_test.dart)分别检查提前松手、系统取消、第二根手指和按到尾端。跨平台条件见[平台验收](../architecture/storage-and-platforms.md)。
+
 ### 歌单写入
 
 用[本地服务和响应样例](../../test/playlist_mutation_test.dart)验证创建已写入后断开连接或返回 503，只收到一次 POST。响应外层与内层分别返回失败，确认[详情页](../../test/playlist_download_lifecycle_test.dart)保留重试入口，重试成功只返回一层。另用测试账号核对删除最后一项、批量删除首项失败末项成功、刷新后列表和提示一致。

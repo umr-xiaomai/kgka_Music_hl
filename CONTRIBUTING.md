@@ -4,8 +4,9 @@
 
 | 需要回答的问题 | 维护位置 |
 | --- | --- |
-| 用户要完成什么操作，什么结果算成功 | [产品与交互场景](docs/product/music-flows.md) |
-| 谁有权改变状态，哪些数据要兼容 | [架构与调用路径](docs/architecture/overview.md) · [下载文件归属决策](docs/architecture/decisions/0001-download-ownership.md) |
+| 用户要完成什么操作，什么结果算成功 | [播放、下载与本地音乐场景](docs/product/music-flows.md) · [其他业务域规则](docs/product/domain-rules.md) |
+| 客户端调了哪些接口、怎么鉴权、重试和判失败 | [全站接口与外部依赖契约](docs/api/contracts.md) · [酷狗后端 OpenAPI](api.json) |
+| 谁有权改变状态，哪些数据、通道和平台要兼容 | [架构与调用路径](docs/architecture/overview.md) · [存储与平台能力矩阵](docs/architecture/storage-and-platforms.md) · [下载文件归属决策](docs/architecture/decisions/0001-download-ownership.md) |
 | 怎样复现，哪些条件必须上设备 | [测试与验收](docs/testing/acceptance.md) |
 | 哪些构建可以交付，怎样停止和恢复 | [发布与回退](docs/release/checklist.md) · [Android 更新记录](update.md) |
 | 有哪些遗留风险，下一步先验证什么 | [工程审计与改进顺序](docs/roadmap/audit.md) |
