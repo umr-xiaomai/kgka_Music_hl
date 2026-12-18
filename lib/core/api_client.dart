@@ -90,6 +90,7 @@ class ApiClient {
     String path, {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
+    bool retry = true,
   }) {
     return _sendWithRetry(
       () => _client.post(
@@ -98,6 +99,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       unwrap: false,
+      maxRetries: retry ? 2 : 0,
     );
   }
 

@@ -16,8 +16,8 @@
 
 | 场景 | 证据和影响 | 下一步 |
 | --- | --- | --- |
-| 歌单重复写入 | 本地 HTTP 服务对创建请求连续返回 503，一次创建产生三次 POST。[ApiClient](../../lib/core/api_client.dart) 对写请求也自动重试。尚未确认线上是否幂等 | 核对接口约定。用首次落库但响应丢失的隔离接口验证，再按操作决定能否重试或应先核对服务端结果 |
-| 删除反馈 | 本地接口返回 HTTP 200 与 `{"success":false,"error_code":123}`，[MusicApi.deletePlaylist](../../lib/services/music_api.dart) 正常返回。另从[歌单页](../../lib/ui/pages/playlist_detail_page.dart)可见删除操作未检查 `_runMutation` 的布尔结果就退出页面 | 取得真实接口的脱敏成功、失败响应，分别覆盖顶层与内层状态。验证失败不误报成功，保留详情和重试入口 |
+| 歌单重复写入 | 本地 HTTP 服务对创建请求连续返回 503，一次创建产生三次 POST。[ApiClient](../../lib/core/api_client.dart) 对写请求也自动重试。尚未确认线上是否幂等 | [隔离接口测试](../../test/playlist_mutation_test.dart)已验证 503 和写入后断开连接都只收到一次 POST。读取仍可重试 |
+| 删除反馈 | 本地接口返回 HTTP 200 与 `{"success":false,"error_code":123}`，[MusicApi.deletePlaylist](../../lib/services/music_api.dart) 正常返回。另从[歌单页](../../lib/ui/pages/playlist_detail_page.dart)可见删除操作未检查 `_runMutation` 的布尔结果就退出页面 | 已检查两层状态并覆盖失败留页、重试成功、最后一项不从旧缓存恢复。仍需用测试账号核对线上响应及批量部分成功 |
 | DL-01 批量结果 | 静态检查发现两个提交入口均以成功样式提示全失败。解析中取消后若接口抛错，`enqueueBatch` 可能漏计 | 用可控响应分别验证整单与多选、取消后成功及取消后失败。保证逐首有结果，且界面能区分失败、跳过和取消 |
 | 设备验收 | 组件测试覆盖两个下载入口及返回前台。尚缺实际账号与系统后台切换、正式签名覆盖升级、目标手机单手操作和真实音频跳转证据 | 按 PLAY-01、LYRIC-01、LYRIC-02、DL-01、LOCAL-01 分项记录。缺少的结论不外推到其他平台 |
 

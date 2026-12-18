@@ -1157,25 +1157,24 @@ class MusicApi {
   }
 
   Future<void> createPlaylist(String name, {bool private = false}) async {
-    final result = await _client.post(
+    await _writePlaylist(
       '/playlist/create',
       query: {'name': name, 'type': private ? 1 : 0},
     );
-    _checkPlaylistMutation(result);
   }
 
   Future<void> collectPlaylist({
     required String name,
     required String globalCollectionId,
   }) async {
-    await _client.post(
+    await _writePlaylist(
       '/playlist/add',
       query: {'name': name, 'list_create_gid': globalCollectionId},
     );
   }
 
   Future<void> deletePlaylist(String listId) async {
-    await _client.post('/playlist/del', query: {'listid': listId});
+    await _writePlaylist('/playlist/del', query: {'listid': listId});
   }
 
   Future<void> addToPlaylist(String listId, Song song) async {
@@ -1184,21 +1183,60 @@ class MusicApi {
 
   Future<void> addSongsToPlaylist(String listId, List<Song> songs) async {
     if (songs.isEmpty) return;
-    final result = await _client.post(
+    await _writePlaylist(
       '/playlist/tracks/add',
       body: {'listId': listId, 'songs': songs.map(_songAddPayload).toList()},
     );
-    _checkPlaylistMutation(result);
   }
 
-  void _checkPlaylistMutation(dynamic result) {
-    final json = asMap(result);
-    if (asInt(json['status']) == 0 ||
-        json['success'] == false ||
-        (asInt(json['error_code']) ?? 0) != 0 ||
-        (json['code'] != null && ![0, 200].contains(asInt(json['code'])))) {
-      throw ApiException('歌单操作失败${_failureSuffix(json)}');
+  // 写入可能已落库，网络中断或 5xx 时不能自动重放。
+  Future<void> _writePlaylist(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) async {
+    const unknown = '未能确认歌单操作结果，请先刷新歌单再决定是否重试';
+    final dynamic result;
+    try {
+      result = await _client.postEnvelope(
+        path,
+        query: query,
+        body: body,
+        retry: false,
+      );
+    } on http.ClientException {
+      throw ApiException(unknown);
+    } on ApiException catch (error) {
+      if ((error.statusCode ?? 0) < 500) rethrow;
+      throw ApiException(unknown, statusCode: error.statusCode);
     }
+
+    // 代理与音源可能各自返回状态。外层成功不代表内层也接受了写入。
+    var confirmed = false;
+    for (final value in [result, asMap(result)['data']]) {
+      if (value == false) throw ApiException('歌单操作失败');
+      if (value == true) confirmed = true;
+      if (value is! Map) continue;
+      final json = asMap(value);
+      final status = asInt(json['status']);
+      final code = asInt(json['code']);
+      final errorCode = asInt(json['error_code'] ?? json['errorCode']);
+      if ((json['status'] != null && status != 1) ||
+          json['success'] == false ||
+          (errorCode != null && errorCode != 0) ||
+          (json['code'] != null && code != 0 && code != 200)) {
+        throw ApiException('歌单操作失败${_failureSuffix(json)}');
+      }
+      if (status == 1 ||
+          json['success'] == true ||
+          errorCode == 0 ||
+          code == 0 ||
+          code == 200 ||
+          asString(json['listid']) != null) {
+        confirmed = true;
+      }
+    }
+    if (!confirmed) throw ApiException(unknown);
   }
 
   Future<void> removeFromPlaylist(String listId, Song song) async {
@@ -1206,16 +1244,15 @@ class MusicApi {
   }
 
   Future<void> removeSongsFromPlaylist(String listId, List<Song> songs) async {
-    final fileIds = songs
-        .map((song) => song.id)
-        .where((id) => id.isNotEmpty)
-        .join(',');
-    if (fileIds.isEmpty) return;
-    final result = await _client.post(
+    if (songs.isEmpty) return;
+    if (songs.any((song) => song.id.trim().isEmpty)) {
+      throw ApiException('缺少歌单曲目标识，请刷新歌单');
+    }
+    final fileIds = songs.map((song) => song.id).join(',');
+    await _writePlaylist(
       '/playlist/tracks/del',
       query: {'listid': listId, 'fileids': fileIds},
     );
-    _checkPlaylistMutation(result);
   }
 
   Map<String, Object?> _songAddPayload(Song song) {

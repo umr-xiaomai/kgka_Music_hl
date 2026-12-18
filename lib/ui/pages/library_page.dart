@@ -60,6 +60,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   // 多选管理状态
   bool _multiSelectMode = false;
+  bool _deletingPlaylists = false;
   final Set<int> _selectedIndices = {};
   String _selectedSection = 'created'; // 'created' | 'collected' | 'albums'
 
@@ -269,6 +270,7 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _deleteSelected(List<PlaylistSummary> currentList) async {
+    if (_deletingPlaylists) return;
     final targets = _selectedIndices
         .where((i) => i >= 0 && i < currentList.length)
         .map((i) => currentList[i])
@@ -294,16 +296,26 @@ class _LibraryPageState extends State<LibraryPage> {
     );
     if (confirmed != true) return;
 
-    for (final playlist in targets) {
-      try {
-        await widget.auth.deleteOrUncollectPlaylist(playlist);
-      } catch (_) {}
+    if (!mounted || _deletingPlaylists) return;
+    _deletingPlaylists = true;
+    var removed = 0;
+    try {
+      for (final playlist in targets) {
+        try {
+          await widget.auth.deleteOrUncollectPlaylist(playlist);
+          if (widget.auth.errorMessage == null) removed++;
+        } catch (_) {
+          // 此项未确认，继续处理其他已选歌单。
+        }
+      }
+    } finally {
+      _deletingPlaylists = false;
     }
     if (!mounted) return;
-    if (widget.auth.errorMessage != null) {
-      Toast.error('删除失败：${widget.auth.errorMessage}');
+    if (removed < targets.length) {
+      Toast.error('已删除 $removed 个歌单，另有 ${targets.length - removed} 个未确认删除，请刷新核对');
     } else {
-      Toast.success('已删除 ${targets.length} 个歌单');
+      Toast.success('已删除 $removed 个歌单');
     }
     _exitMultiSelect();
   }

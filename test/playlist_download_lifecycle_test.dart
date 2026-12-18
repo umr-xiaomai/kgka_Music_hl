@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,13 +11,25 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/ui/pages/playlist_detail_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _NoDisk extends Fake implements FileCacheStore {
+  @override
+  Future<bool> ensureReady() async => false;
+}
+
 class _Api extends Fake implements MusicApi {
   final resolve = Completer<void>();
+  bool deleteFails = true;
+  @override
+  Future<void> deletePlaylist(String listId) async {
+    if (deleteFails) throw Exception('服务端拒绝');
+  }
+
   @override
   Future<PlayUrl> songUrl(
     Song song, {
@@ -64,6 +77,78 @@ void main() {
     Song(id: 'a', hash: 'a', title: '第一首', artist: '歌手'),
     Song(id: 'b', hash: 'b', title: '第二首', artist: '歌手'),
   ];
+  testWidgets('删除失败留在详情，重试成功只返回一层', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final theme = ThemeController();
+    final api = _Api();
+    const playlist = PlaylistSummary(
+      id: 'G',
+      listId: '12',
+      title: '测试歌单',
+      sourceGlobalId: 'G',
+      type: 0,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'ka_music_cached_playlists_default',
+      jsonEncode([playlist.toCache()]),
+    );
+    final auth = AuthController(api, CacheService(store: _NoDisk()))
+      ..playlists = [playlist];
+    final transfers = _Transfers();
+    final downloads = DownloadController(transfers, api);
+    final player = _Player(downloads);
+    addTearDown(() {
+      player.dispose();
+      downloads.dispose();
+      transfers.dispose();
+      auth.dispose();
+      theme.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: const Scaffold(body: Text('歌单列表')),
+      ),
+    );
+    unawaited(
+      Toast.navigatorKey.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaylistDetailPage(
+            api: api,
+            auth: auth,
+            player: player,
+            playlist: playlist,
+            initialSongs: songs,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> remove() async {
+      await tester.tap(find.byTooltip('更多').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除歌单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+    }
+
+    await remove();
+    expect(find.byType(PlaylistDetailPage), findsOneWidget);
+    expect(find.textContaining('服务端拒绝'), findsOneWidget);
+    api.deleteFails = false;
+    await remove();
+    expect(find.text('歌单列表'), findsOneWidget);
+    expect(auth.playlists, isEmpty);
+    expect(
+      jsonDecode(prefs.getString('ka_music_cached_playlists_default')!),
+      isEmpty,
+    );
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
+
   for (final select in [false, true]) {
     final scenario = select ? '多选下载在后台完成入队' : '整单入队提示显示后切后台';
     testWidgets('DL-01 $scenario，恢复后无旧提示且重复点击不重传', (tester) async {

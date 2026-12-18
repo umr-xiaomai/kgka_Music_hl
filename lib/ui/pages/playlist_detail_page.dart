@@ -915,8 +915,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     final confirmed = await _confirm(title: title, message: message);
     if (confirmed != true) return;
 
-    await _runMutation(() => widget.auth.deleteOrUncollectPlaylist(target));
-    if (mounted) {
+    final removed = await _runMutation(
+      () => widget.auth.deleteOrUncollectPlaylist(target),
+    );
+    if (removed && mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }

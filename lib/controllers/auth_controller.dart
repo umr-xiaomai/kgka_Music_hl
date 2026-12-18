@@ -263,17 +263,26 @@ class AuthController extends ChangeNotifier {
   Future<void> deleteOrUncollectPlaylist(PlaylistSummary playlist) async {
     final target = findUserPlaylist(playlist) ?? playlist;
     final listId = _playlistListId(target);
-    if (listId == null) return;
+    if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
+    final generation = _likeSessionGeneration;
     await _run(() async {
       await _api.deletePlaylist(listId);
-      playlists = await _loadUserPlaylistsWithCache();
-      await _syncLikedSongs();
+      if (generation != _likeSessionGeneration) return;
+      // 已确认删除，即使删掉最后一项也不能用空列表保护逻辑恢复旧缓存。
+      playlists = playlists.where((p) => _playlistListId(p) != listId).toList();
+      try {
+        await _saveCachedPlaylists(playlists);
+        if (generation != _likeSessionGeneration) return;
+        await _invalidatePlaylistDetailCache(target);
+      } catch (error) {
+        debugPrint('歌单已删除，本地缓存更新失败：$error');
+      }
     });
   }
 
   Future<void> addSongToPlaylist(PlaylistSummary playlist, Song song) async {
     final listId = _playlistListId(playlist);
-    if (listId == null) return;
+    if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
     await _run(() async {
       if (playlist.isLikedPlaylist) {
@@ -292,7 +301,7 @@ class AuthController extends ChangeNotifier {
   ) async {
     final target = findUserPlaylist(playlist) ?? playlist;
     final listId = _playlistListId(target);
-    if (listId == null) return;
+    if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
     await _run(() async {
       if (target.isLikedPlaylist) {
