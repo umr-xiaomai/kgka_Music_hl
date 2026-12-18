@@ -85,6 +85,54 @@ class DownloadScheduler {
     onChanged();
   }
 
+  /// 下载降级链：无损 → 320K → 128K。
+  /// 请求高质却无资源时逐级回退，记录实际成功档位。
+  AudioQuality? _nextLowerQuality(AudioQuality quality) {
+    switch (quality) {
+      case AudioQuality.lossless:
+        return AudioQuality.high;
+      case AudioQuality.high:
+        return AudioQuality.standard;
+      case AudioQuality.standard:
+        return null;
+    }
+  }
+
+  /// 解析下载地址并自动降级（lossless → high → standard）。
+  /// 无地址或请求异常都尝试下一档；全部档位失败时抛异常。
+  Future<({AudioQuality quality, String url})>
+  _resolveDownloadUrlWithFallback(Song song, AudioQuality quality) async {
+    var effectiveQuality = quality;
+    while (true) {
+      try {
+        final playUrl = song.source == SongSource.netease
+            ? await _resolveNeteaseDownloadUrl(song, effectiveQuality)
+            : await _api.songUrl(song, quality: effectiveQuality);
+        if (playUrl.url.isNotEmpty) {
+          return (quality: effectiveQuality, url: playUrl.url);
+        }
+      } catch (error) {
+        final fallback = _nextLowerQuality(effectiveQuality);
+        if (fallback == null) rethrow;
+        debugPrint(
+          '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 解析失败，'
+          '降级为 ${fallback.badge}',
+        );
+        effectiveQuality = fallback;
+        continue;
+      }
+      final fallback = _nextLowerQuality(effectiveQuality);
+      if (fallback == null) {
+        throw Exception('这首歌暂时没有可播放地址');
+      }
+      debugPrint(
+        '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
+        '降级为 ${fallback.badge}',
+      );
+      effectiveQuality = fallback;
+    }
+  }
+
   Future<_Admission> _submit(
     Song song,
     AudioQuality quality, {
@@ -93,19 +141,19 @@ class DownloadScheduler {
     final key = DownloadIndex.keyFor(song);
     final attempt = await _beginDownload(song, quality);
     if (attempt == null) return _Admission.skipped;
+    var effectiveQuality = quality;
     try {
-      final playUrl = song.source == SongSource.netease
-          ? await _resolveNeteaseDownloadUrl(song, quality)
-          : await _api.songUrl(song, quality: quality);
+      final resolved = await _resolveDownloadUrlWithFallback(song, quality);
+      effectiveQuality = resolved.quality;
       if (_downloadAttempts[key] != attempt) return _Admission.cancelled;
-      if (playUrl.url.isEmpty) {
-        const message = '这首歌暂时没有可播放地址';
-        // 单曲保留既有异常文本，批量失败列表使用简短提示。
-        if (waitForTransfer) throw Exception(message);
-        _fail(key, song, quality, message);
-        return _Admission.failed;
-      }
-      final transfer = _transfer(song, quality, playUrl.url, attempt);
+      // 用实际成功的档位更新下载条目，避免索引/文件名标记为不可用的档位。
+      _index.downloads[key] = DownloadEntry(
+        song: song,
+        quality: resolved.quality,
+        status: DownloadStatus.downloading,
+      );
+      onChanged();
+      final transfer = _transfer(song, resolved.quality, resolved.url, attempt);
       if (waitForTransfer) {
         await transfer;
       } else {
@@ -114,7 +162,7 @@ class DownloadScheduler {
       return _Admission.enqueued;
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return _Admission.cancelled;
-      _fail(key, song, quality, error.toString());
+      _fail(key, song, effectiveQuality, error.toString());
       return _Admission.failed;
     }
   }

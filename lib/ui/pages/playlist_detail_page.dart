@@ -494,7 +494,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     try {
       final result = await downloads.enqueueBatch(
         songs,
-        widget.player.audioQuality,
+        widget.player.downloadQuality,
       );
       final message = [
         if (result.enqueued > 0) '已加入下载队列 ${result.enqueued} 首',
@@ -2642,7 +2642,7 @@ class _SongRow extends StatelessWidget {
                                     ? '已下载'
                                     : '下载',
                                 onTap: () => player.downloadController!
-                                    .download(song, player.audioQuality),
+                                    .download(song, player.downloadQuality),
                               ),
                           ],
                         );

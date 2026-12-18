@@ -42,30 +42,54 @@ class AudioRouteSnapshot {
   const AudioRouteSnapshot({
     required this.known,
     this.hasExternalOutput = false,
+    this.hasBluetoothOutput = false,
     this.hasCallOnlyBluetooth = false,
     this.externalDeviceIds = const {},
   }) : _scoIds = const {};
 
   /// 无路由信息（平台不支持/查询失败）。闸门不做路由拦截。
-  const AudioRouteSnapshot.unknown() : this(known: false);
+  const AudioRouteSnapshot.unknown()
+    : known = false,
+      hasExternalOutput = false,
+      hasBluetoothOutput = false,
+      hasCallOnlyBluetooth = false,
+      externalDeviceIds = const {},
+      _scoIds = const {};
 
   /// 从 audio_session 报告的设备集合派生快照。
-  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) =>
-      AudioRouteSnapshot._devices(
-        devices.where(isMediaOutput).map((d) => d.id).toSet(),
-        devices.where(_isSco).map((d) => d.id).toSet(),
-      );
+  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) {
+    final external = devices.where(isMediaOutput).toSet();
+    final hasBluetooth = external.any(
+      (d) =>
+          d.type == AudioDeviceType.bluetoothA2dp ||
+          d.type == AudioDeviceType.bluetoothLe,
+    );
+    return AudioRouteSnapshot._devices(
+      external.map((d) => d.id).toSet(),
+      devices.where(_isSco).map((d) => d.id).toSet(),
+      hasBluetoothOutput: hasBluetooth,
+    );
+  }
 
   // SCO 表示通话设备存在，不能据此推断通话开始或结束。媒体输出和
   // 通话端点可能分别移除，即使两者共存也要保留各自的标识。
-  AudioRouteSnapshot._devices(this.externalDeviceIds, this._scoIds)
-    : known = true,
-      hasExternalOutput = externalDeviceIds.isNotEmpty,
-      hasCallOnlyBluetooth = externalDeviceIds.isEmpty && _scoIds.isNotEmpty;
+  AudioRouteSnapshot._devices(
+    this.externalDeviceIds,
+    this._scoIds, {
+    this.hasBluetoothOutput = false,
+  }) : known = true,
+       hasExternalOutput = externalDeviceIds.isNotEmpty,
+       hasCallOnlyBluetooth = externalDeviceIds.isEmpty && _scoIds.isNotEmpty;
 
   final Set<String> _scoIds;
   final bool known;
   final bool hasExternalOutput;
+
+  /// 当前媒体输出是否为蓝牙（A2DP / LE Audio）。
+  ///
+  /// 音质策略用它判断「无损经蓝牙传输没有实际收益」，据此封顶 320K。
+  final bool hasBluetoothOutput;
+
   final bool hasCallOnlyBluetooth;
   final Set<String> externalDeviceIds;
 
@@ -257,7 +281,11 @@ class AudioRouteMonitor {
       final ids = _current._scoIds.toSet()
         ..removeAll(event.devicesRemoved.where(_isSco).map((d) => d.id))
         ..addAll(event.devicesAdded.where(_isSco).map((d) => d.id));
-      _current = AudioRouteSnapshot._devices(_current.externalDeviceIds, ids);
+      _current = AudioRouteSnapshot._devices(
+        _current.externalDeviceIds,
+        ids,
+        hasBluetoothOutput: _current.hasBluetoothOutput,
+      );
       _changesController.add(
         AudioRouteChange(
           snapshot: _current,
@@ -305,7 +333,11 @@ class AudioRouteMonitor {
       '[KA Music][route] applyRemoval removed=${removedIds.join(',')} '
       'remaining=${remaining.length}',
     );
-    final snapshot = AudioRouteSnapshot._devices(remaining, _current._scoIds);
+    final snapshot = AudioRouteSnapshot._devices(
+      remaining,
+      _current._scoIds,
+      hasBluetoothOutput: remaining.isNotEmpty && _current.hasBluetoothOutput,
+    );
     _current = snapshot;
     _changesController.add(AudioRouteChange(
       snapshot: snapshot,
@@ -347,7 +379,12 @@ class AudioRouteMonitor {
             });
       final snapshot = additions == null && identical(before, _current)
           ? reported
-          : AudioRouteSnapshot._devices(mediaIds, _current._scoIds);
+          : AudioRouteSnapshot._devices(
+              mediaIds,
+              _current._scoIds,
+              hasBluetoothOutput:
+                  mediaIds.isNotEmpty && reported.hasBluetoothOutput,
+            );
       _current = snapshot;
       final ready =
           additions != null &&

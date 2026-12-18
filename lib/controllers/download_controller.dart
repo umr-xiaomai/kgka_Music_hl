@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_config.dart';
 import '../models/download_models.dart';
 import '../models/music_models.dart';
 import '../services/download_file_verifier.dart';
@@ -36,6 +37,8 @@ class DownloadController extends ChangeNotifier {
   );
 
   static const _playCacheLimitKey = 'settings.play_cache_limit';
+  static const _playLosslessCacheLimitKey =
+      'settings.play_lossless_cache_limit';
   static const _downloadTitleFirstKey = 'settings.download_name_title_first';
   static const _cacheIoConcurrency = 8;
 
@@ -51,8 +54,11 @@ class DownloadController extends ChangeNotifier {
   Future<void>? _initializationFuture;
   final Completer<void> _downloadIndexReady = Completer<void>();
 
-  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB
+  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB（有损池）
   int get playCacheLimit => _playCacheLimit;
+
+  int _playLosslessCacheLimit = AppConfig.playLosslessCacheMaxBytes;
+  int get playLosslessCacheLimit => _playLosslessCacheLimit;
 
   bool _saveLyricsFile = false;
   bool get saveLyricsFile => _saveLyricsFile;
@@ -88,6 +94,15 @@ class DownloadController extends ChangeNotifier {
     await _prunePlayCache(excludePaths: const {});
   }
 
+  /// 设置无损缓存独立预算（P2）。
+  Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
+    _playLosslessCacheLimit = limitInBytes;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_playLosslessCacheLimitKey, limitInBytes);
+    notifyListeners();
+    await _prunePlayCache(excludePaths: const {});
+  }
+
   /// 启动时加载索引并校验文件存在性。
   Future<void> initialize() {
     return _initializationFuture ??= _initialize();
@@ -97,6 +112,9 @@ class DownloadController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
+      _playLosslessCacheLimit =
+          prefs.getInt(_playLosslessCacheLimitKey) ??
+          AppConfig.playLosslessCacheMaxBytes;
       _saveLyricsFile =
           prefs.getBool(DownloadScheduler.saveLyricsFileKey) ?? false;
       _downloadTitleFirst = prefs.getBool(_downloadTitleFirstKey) ?? false;
@@ -467,18 +485,34 @@ class DownloadController extends ChangeNotifier {
     }
   }
 
+  /// 播放缓存按音质分池：无损走独立预算，有损共用默认预算。
+  /// -1 表示无限制，> 0 表示有上限，<= 0（除 -1 外）表示禁用。
+  int _playCacheLimitFor(AudioQuality quality) =>
+      quality == AudioQuality.lossless
+      ? _playLosslessCacheLimit
+      : _playCacheLimit;
+
+  bool _isPlayCacheDisabled(AudioQuality quality) {
+    final limit = _playCacheLimitFor(quality);
+    return limit != -1 && limit <= 0;
+  }
+
   /// 后台缓存当前播放歌曲（稳定播放后调用）。url 来自 songUrl 结果。
   Future<void> cacheForPlayback(
     Song song,
     AudioQuality quality,
     String url,
   ) async {
-    if (_playCacheLimit == 0 || song.source == SongSource.local) return;
+    if (_isPlayCacheDisabled(quality) || song.source == SongSource.local) {
+      return;
+    }
     if (!_downloadIndexReady.isCompleted) {
       final waitRevision = ++_cacheRevision;
       unawaited(initialize());
       await _downloadIndexReady.future;
-      if (waitRevision != _cacheRevision || _playCacheLimit == 0) return;
+      if (waitRevision != _cacheRevision || _isPlayCacheDisabled(quality)) {
+        return;
+      }
     }
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存或已下载/正在下载则跳过
@@ -502,18 +536,18 @@ class DownloadController extends ChangeNotifier {
         url: url,
       );
       _inflightCachePaths[revision] = path;
-      if (revision != _cacheRevision || _playCacheLimit == 0) {
+      if (revision != _cacheRevision || _isPlayCacheDisabled(quality)) {
         await _releaseStalePlayCacheFile(path, revision: revision);
         return;
       }
       final size = await _service.fileSize(path);
-      if (revision != _cacheRevision || _playCacheLimit == 0) {
+      if (revision != _cacheRevision || _isPlayCacheDisabled(quality)) {
         await _releaseStalePlayCacheFile(path, revision: revision);
         return;
       }
       if (size <= 0) return;
       if (await _isProtectedDownloadPath(path)) return;
-      if (revision != _cacheRevision || _playCacheLimit == 0) {
+      if (revision != _cacheRevision || _isPlayCacheDisabled(quality)) {
         await _releaseStalePlayCacheFile(path, revision: revision);
         return;
       }
@@ -605,24 +639,36 @@ class DownloadController extends ChangeNotifier {
       pending: _pendingDownloadPaths(),
       dirCache: dirCache,
     );
-    final entries =
-        _index.playCache.values
-            .map(
-              (e) => (
-                cacheKey: e.cacheKey,
-                filePath: e.filePath,
-                cachedAt: e.cachedAt,
-              ),
-            )
-            .toList()
-          ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
+    // 无损与有损分池淘汰（P2）：避免无损把有损缓存挤空，反之亦然。
+    List<({String cacheKey, String filePath, DateTime cachedAt})> entriesOf(
+      bool lossless,
+    ) => _index.playCache.values
+        .where((e) => (e.quality == AudioQuality.lossless) == lossless)
+        .map(
+          (e) => (
+            cacheKey: e.cacheKey,
+            filePath: e.filePath,
+            cachedAt: e.cachedAt,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
+    final lossless = entriesOf(true);
+    final lossy = entriesOf(false);
     await _service.prunePlayCache(
-      entries,
+      lossless,
+      maxBytes: _playLosslessCacheLimit,
+      excludePaths: excludePaths,
+      isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
+    );
+    await _service.prunePlayCache(
+      lossy,
       maxBytes: _playCacheLimit,
       excludePaths: excludePaths,
       isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
     );
+    final entries = [...lossless, ...lossy];
 
     // 清理后校验索引，移除已删除或与下载冲突的条目
     await _forEachCacheIo(entries, (entry) async {
