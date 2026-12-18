@@ -133,4 +133,17 @@ void main() {
     expect(controller.downloadEntries, hasLength(1));
     expect(controller.partialScan, isFalse);
   });
+  test('未挂载的自定义目录不能提示扫描成功，目录恢复后清除警告', () async {
+    final away = await dir.rename('${root.path}/away');
+    await controller.initialize();
+    expect(controller.partialScan, isTrue);
+    await away.rename(dir.path);
+    final file = await seed('back.mp3');
+    await controller.rescanDownloads();
+    expect(controller.partialScan, isFalse);
+    expect(controller.downloadedSongs.single.id, file.path);
+    await file.rename('${dir.path}/moved.mp3');
+    await controller.rescanDownloads();
+    expect(controller.downloadedSongs.single.id, '${dir.path}/moved.mp3');
+  });
 }

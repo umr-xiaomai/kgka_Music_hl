@@ -195,7 +195,9 @@ class _DownloadedList extends StatelessWidget {
           return _emptyState(
             context,
             '还没有已下载歌曲',
-            downloads.partialScan
+            Platform.isAndroid && player.localMusic?.hasPermission == false
+                ? '点右上角授权访问音乐，找回旧下载'
+                : downloads.partialScan
                 ? '部分文件无法读取，请检查目录和权限后重新扫描'
                 : '已有旧歌曲？点右上角重新扫描下载目录',
           );
@@ -618,10 +620,16 @@ class _PlayCacheList extends StatelessWidget {
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: () => downloads.deletePlayCache(
-                    entries[index].song,
-                    entries[index].quality,
-                  ),
+                  onPressed: () async {
+                    try {
+                      await downloads.deletePlayCache(
+                        entries[index].song,
+                        entries[index].quality,
+                      );
+                    } catch (_) {
+                      Toast.error('未能删除播放缓存');
+                    }
+                  },
                 ),
               ),
               if (index != entries.length - 1)
@@ -652,9 +660,13 @@ class _PlayCacheList extends StatelessWidget {
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              downloads.clearPlayCache();
+              try {
+                await downloads.clearPlayCache();
+              } catch (_) {
+                Toast.error('未能清空播放缓存');
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('清空'),

@@ -97,7 +97,13 @@ class DownloadService {
       debugPrint('[Download] 无法读取应用目录: $error');
     }
     if (roots.isEmpty) return (songs: <Song>[], partial: true);
-    return scanDownloadFiles(roots, known);
+    final result = await scanDownloadFiles(roots, known);
+    if (custom != null &&
+        custom.isNotEmpty &&
+        !await Directory(custom).exists()) {
+      return (songs: result.songs, partial: true);
+    }
+    return result;
   }
 
   /// 设置页只显示当前可用的路径，只有实际下载才申请写权限。
