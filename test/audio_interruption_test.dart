@@ -43,12 +43,14 @@ class _Session extends Fake implements AudioSession {
 
   /// 模拟权威路由查询耗时，用于验证「查询期间开始新播放」的竞态。
   Duration getDevicesDelay = Duration.zero;
+  bool failEnumeration = false;
 
   @override
   Future<Set<AudioDevice>> getDevices({
     bool includeInputs = true,
     bool includeOutputs = true,
   }) async {
+    if (failEnumeration) throw StateError('无法枚举设备');
     if (getDevicesDelay > Duration.zero) {
       await Future<void>.delayed(getDevicesDelay);
     }
@@ -185,6 +187,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   void Function()? _onPause;
   void Function()? _onPlay;
   int automaticPlays = 0;
+  int pauseCalls = 0;
   Completer<void>? sourceLoad;
   Completer<void>? pendingSeek;
   Completer<void>? pendingPlay;
@@ -245,6 +248,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   }) {}
   @override
   Future<void> pause({bool userInitiated = true}) async {
+    pauseCalls++;
     if (userInitiated) _onPause?.call();
     audioPlayer.setPlaying(false);
   }
@@ -461,6 +465,19 @@ void main() {
     session.interrupt(false);
     await Future<void>.delayed(const Duration(seconds: 1));
     expect(handler.automaticPlays, 1);
+  });
+
+  test('来电结束后在等待期关闭自动恢复，不能再自动起播', () async {
+    await Future<void>.delayed(Duration.zero);
+    handler.audioPlayer.setPlaying(true);
+    session.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    session.interrupt(false);
+    await Future<void>.delayed(Duration.zero);
+    await player.setAutoResumeAfterInterruption(false);
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    expect(handler.automaticPlays, 0);
+    expect(handler.audioPlayer.playing, isFalse);
   });
 
   test('auto-resume disabled keeps interrupted playback paused', () async {
@@ -1092,6 +1109,25 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       routePlayer.dispose();
       await routeSession.close();
+    });
+
+    test('一条系统断连信号只暂停一次', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.pauseCalls, 1);
+    });
+
+    test('设备枚举不可用时，仍处理系统断连信号', () async {
+      routeSession.failEnumeration = true;
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.pauseCalls, 1);
     });
 
     test('设备移除且无 becomingNoisy 时兜底暂停（B2）', () async {

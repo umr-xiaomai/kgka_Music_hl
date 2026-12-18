@@ -260,7 +260,6 @@ class PlayerController extends ChangeNotifier {
   late final StreamSubscription<ProcessingState> _processingStateSub;
   late final StreamSubscription<int?> _androidAudioSessionSub;
   StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
-  StreamSubscription<void>? _becomingNoisySub;
   StreamSubscription<AudioRouteChange>? _routeChangeSub;
   final Stopwatch _positionClock = Stopwatch();
   // 平滑位置的上一次取值：用于过滤位置流的小幅倒退（音频缓冲/时钟抖动），
@@ -1959,6 +1958,8 @@ class PlayerController extends ChangeNotifier {
       final session = await _audioSessionProvider();
       await session.configure(_audioSessionConfiguration);
       // 路由快照源：桌面等不支持的平台保持 unknown（闸门不做路由拦截）。
+      _routeChangeSub = _routeMonitor.changes.listen(_handleRouteChange);
+      _routeMonitor.listenForDisconnect(session);
       unawaited(_routeMonitor.start());
       _interruptionSub = session.interruptionEventStream.listen((event) {
         if (event.begin) {
@@ -2001,7 +2002,10 @@ class PlayerController extends ChangeNotifier {
           } else if (wasPlaying) {
             // 阻止打断模式：不暂停、不标记焦点阶段；闸门在焦点 none 下
             // 放行，这里只负责把可能被系统层掐断的播放拉回来。
-            _scheduleAutomaticResume(const Duration(milliseconds: 300));
+            _scheduleAutomaticResume(
+              const Duration(milliseconds: 300),
+              enabled: () => !audioInterruptionEnabled,
+            );
           }
         } else {
           final wasPlayingAtBegin = _guard.resumeAfterInterruption;
@@ -2021,17 +2025,13 @@ class PlayerController extends ChangeNotifier {
               wasPlayingAtBegin &&
               (autoResumeAfterInterruption || (!audioInterruptionEnabled)) &&
               currentSong != null) {
-            _scheduleAutomaticResume(const Duration(milliseconds: 500));
+            _scheduleAutomaticResume(
+              const Duration(milliseconds: 500),
+              enabled: () => autoResumeAfterInterruption || !audioInterruptionEnabled,
+            );
           }
         }
       });
-      _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
-        _handleRouteAbandoned('becomingNoisy');
-      });
-      // 设备层由 AudioRouteMonitor 接管：becomingNoisy 快通道之外
-      // 新增设备移除兜底（B2），新增输出设备防抖确认为 ready（B5）。
-      // 原有 devicesStream 全量差集 + 不查 isOutput/含 SCO 的旧实现废弃。
-      _routeChangeSub = _routeMonitor.changes.listen(_handleRouteChange);
     } catch (error) {
       // AudioSession 不可用（桌面平台等）：记录日志并保持 guard 的
       // unknown 路由策略，不再静默丢弃（B8）。
@@ -2085,7 +2085,10 @@ class PlayerController extends ChangeNotifier {
       // 这是用户显式关闭「断开停止播放」后选择的行为）。
       _guard.recordPause(PauseCause.interruption, route);
       if (autoResumeAfterInterruption && currentSong != null) {
-        _scheduleAutomaticResume(const Duration(milliseconds: 500));
+        _scheduleAutomaticResume(
+          const Duration(milliseconds: 500),
+          enabled: () => autoResumeAfterInterruption,
+        );
       }
     }
   }
@@ -2103,20 +2106,15 @@ class PlayerController extends ChangeNotifier {
     final disconnectResolved = _guard.recordRouteReady(change.snapshot);
     debugPrint('[KA Music][gate] routeReady resolved=$disconnectResolved');
 
-    // 断连暂停后的自动续播（含 B4 的 deferred 唤醒）。
-    if (disconnectResolved &&
-        autoResumeAfterInterruption &&
-        currentSong != null &&
-        !audioPlayer.playing) {
-      _scheduleAutomaticResume(const Duration(milliseconds: 300));
-    }
-
-    // 连接新设备自动播放（用户显式开启才生效）。
-    if (autoPlayOnDeviceConnected &&
-        currentSong != null &&
-        !audioPlayer.playing &&
-        _guard.focus == InterruptionPhase.none) {
-      _scheduleAutomaticResume(const Duration(milliseconds: 300));
+    // 断连恢复与新设备自动播放是两个独立开关，等待结束后仍要满足其一。
+    bool enabled() =>
+        (disconnectResolved && autoResumeAfterInterruption) ||
+        (autoPlayOnDeviceConnected && _guard.focus == InterruptionPhase.none);
+    if (enabled() && currentSong != null && !audioPlayer.playing) {
+      _scheduleAutomaticResume(
+        const Duration(milliseconds: 300),
+        enabled: enabled,
+      );
     }
 
     // 车机刚建立连接时接收端可能尚未注册完成：先主动刷新一次，
@@ -2275,7 +2273,7 @@ class PlayerController extends ChangeNotifier {
 
   void _scheduleAutomaticResume(
     Duration delay, {
-    PlayOrigin origin = PlayOrigin.automatic,
+    required bool Function() enabled,
   }) {
     _autoResumeTimer?.cancel();
     final serial = ++_autoResumeSerial;
@@ -2283,6 +2281,7 @@ class PlayerController extends ChangeNotifier {
     _autoResumeTimer = Timer(delay, () async {
       await _audioSessionReady;
       if (serial != _autoResumeSerial ||
+          !enabled() ||
           audioPlayer.playing ||
           isPreparing ||
           _isChangingSource ||
@@ -2291,7 +2290,7 @@ class PlayerController extends ChangeNotifier {
       }
       await _startPlayback(
         expectedIntent: intentSerial,
-        origin: origin,
+        origin: PlayOrigin.automatic,
       );
     });
   }
@@ -3353,7 +3352,6 @@ class PlayerController extends ChangeNotifier {
     _processingStateSub.cancel();
     _androidAudioSessionSub.cancel();
     _interruptionSub?.cancel();
-    _becomingNoisySub?.cancel();
     _routeChangeSub?.cancel();
     _routeMonitor.dispose();
     _completionFallbackTimer?.cancel();

@@ -169,6 +169,15 @@ class AudioRouteMonitor {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  /// 播放会话已配置时先接入系统断连信号，不等待或依赖设备枚举。
+  /// 独立启动的路由监听器仍只在枚举成功后订阅。
+  void listenForDisconnect(AudioSession session) {
+    if (_disposed) return;
+    _noisySub ??= session.becomingNoisyEventStream.listen((_) {
+      _handleBecomingNoisy();
+    });
+  }
+
   /// 启动监听并获取初始快照。
   Future<void> start() async {
     if (_disposed || !_isSupportedPlatform) return;
@@ -176,10 +185,8 @@ class AudioRouteMonitor {
       final session = await _sessionProvider();
       if (_disposed) return;
 
-      // 设备枚举是本监听唯一的硬前提：Android API 23 以下 audio_session 的
-      // getDevices() 直接抛 `Requires API level 23`。枚举失败时**整体放弃**，
-      // 不订阅任何 stream —— 订阅后会走设备事件回调并在内部再次枚举，
-      // 在低版本上变成无法从应用层捕获的未处理异常，反复刷屏。
+      // 枚举失败时不新增订阅，避免设备事件反复触发失败查询。
+      final before = _current;
       final AudioRouteSnapshot initial;
       try {
         initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
@@ -193,16 +200,15 @@ class AudioRouteMonitor {
       if (_disposed) return;
       // 枚举成功后才认定 session 可用：此后的 refresh() 才允许查询设备。
       _session = session;
-      _current = initial;
+      // 枚举期间收到断连通知时，迟到的初始快照不能恢复旧输出。
+      if (identical(_current, before)) _current = initial;
       _changesController.add(AudioRouteChange(
         snapshot: _current,
         reason: AudioRouteChangeReason.snapshot,
         context: 'initial',
       ));
 
-      _noisySub = session.becomingNoisyEventStream.listen((_) {
-        _handleBecomingNoisy();
-      });
+      listenForDisconnect(session);
 
       _devicesChangedSub =
           session.devicesChangedEventStream.listen((event) {
