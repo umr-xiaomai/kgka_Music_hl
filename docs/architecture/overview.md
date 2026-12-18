@@ -21,6 +21,15 @@
 | 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、只读发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
 | 偏好、历史与统计 | [ThemeController](../../lib/controllers/theme_controller.dart) 管理主题和方向，搜索偏好由 `SearchUiSettings` 管理 | 播放器分别调用 `PlaybackHistoryService`、`PlaybackStatsService` 保存历史与统计。清理数据缓存时需单独核对这些记录 |
 
+## 下载与播放状态的职责
+
+页面继续使用两个控制器。原导入路径仍导出[下载条目与批次结果](../../lib/models/download_models.dart)和[播放模式、队列来源及进度规则](../../lib/models/playback_state.dart)。
+
+- [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。恢复时先读下载，再剔除冲突缓存。只有已完成的下载记录及暂不可用的原件写回下载索引。
+- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描可以跳过未变化的可用项，点播和恢复原件时仍须核对已有指纹。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
+- [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
+- [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。队列文件可用后清理对应旧字段，进度仅在自身写入成功或明确清除时移除旧值。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
+
 ## 两条跨模块路径
 
 **点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次查找匹配当前音质的缓存。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。

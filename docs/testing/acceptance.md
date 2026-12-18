@@ -8,6 +8,7 @@
 
 | 影响面 | 自动化证据 | 需要另外验证的边界 |
 | --- | --- | --- |
+| 启动与队列恢复 | [队列与进度兼容](../../test/playback_state_test.dart)、[真实文件及播放请求时序](../../test/source_change_queue_test.dart) | 覆盖升级后连续两次启动。分别检查损坏快照回退、旧进度保留、恢复期间点新歌，核对实际引擎位置和当前队列 |
 | 播放页与歌词 | [手势、布局与歌词状态](../../test/player_interaction_test.dart) | 测试替换了音频引擎的跳转方法。在设备确认实际声音、时间轴和系统返回 |
 | 歌单与提示 | [歌单下载入口](../../test/playlist_download_lifecycle_test.dart)、[提示生命周期](../../test/toast_lifecycle_test.dart) | 组件用例使用预置歌单，模拟地址解析、传输和生命周期。用测试账号和实际传输重跑系统切后台流程 |
 | 文件与队列 | [本地 HTTP 传输](../../test/download_transfer_test.dart)、[下载与缓存](../../test/download_controller_test.dart)、[标签与歌词](../../test/download_metadata_test.dart) | 服务端断点行为可用本地 HTTP 重现。涉及公共目录写入时，另外检查设备上的成品文件和临时文件 |

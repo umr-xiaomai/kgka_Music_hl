@@ -16,7 +16,7 @@
 
 ## 恢复与失败行为
 
-1. [DownloadController](../../../lib/controllers/download_controller.dart) 先读取两份索引，逐项跳过损坏记录。播放查询不等待整个目录扫描结束。已有手动下载路径缺失或长度为零时，保留暂不可用的索引供后续重扫恢复。文件检查超时不会据此删除原记录。
+1. [DownloadController](../../../lib/controllers/download_controller.dart) 通过 [DownloadIndex](../../../lib/services/download_index.dart) 先读取两份索引，逐项跳过损坏记录。播放查询不等待整个目录扫描结束。已有手动下载路径缺失或长度为零时，保留暂不可用的索引供后续重扫恢复。文件检查超时不会据此删除原记录。
 2. 启动时扫描已配置的自定义目录、应用文档目录下的 `KA Music`，以及 Android 的 `/storage/emulated/0/Download/KA Music`。仅检查直属文件，跳过已知路径、隐藏文件和不符合音频检查的文件。自动扫描不申请写入权限。
 3. 新下载先写临时文件。传输和音频头校验通过后，避开已有音频和同名 LRC，再处理标签并更新下载索引。文件落盘和索引持久化是两个步骤。中途退出后，遗留的有效音频可能只以目录发现的形式重新出现。
 
