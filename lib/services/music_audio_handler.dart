@@ -376,6 +376,16 @@ class MusicAudioHandler extends BaseAudioHandler
     if (currentSong != null) _currentSong = currentSong;
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
     queue.add(queueSongs.map(_mediaItemFor).toList(growable: false));
+    // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
+    final state = playbackState.value;
+    if (state.queueIndex != _queueIndex) {
+      playbackState.add(
+        state.copyWith(
+          queueIndex: _queueIndex,
+          updatePosition: audioPlayer.position,
+        ),
+      );
+    }
     if (currentSong != null) {
       final previous = mediaItem.value;
       final sameSong =
