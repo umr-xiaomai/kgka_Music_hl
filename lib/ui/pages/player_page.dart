@@ -201,17 +201,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _showQueue(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: PlayerQueueView(
-          player: widget.player,
-          auth: widget.auth,
-          onSongSelected: () => Navigator.of(context).pop(),
-        ),
-      ),
-    );
+    showPlayerQueue(context, player: widget.player, auth: widget.auth);
   }
 }
 
@@ -1703,16 +1693,6 @@ class _TopBar extends StatelessWidget {
               ),
             ),
         ],
-        SongSheetAction(
-          icon: Icons.queue_music_rounded,
-          title: '下一首',
-          isGrid: true,
-          onTap: () => addSongToQueueWithFeedback(
-            context: context,
-            player: player,
-            song: song,
-          ),
-        ),
         // List actions
         SongSheetAction(
           icon: Icons.info_outline_rounded,
@@ -3221,14 +3201,14 @@ class _Controls extends StatefulWidget {
 
 class _ControlsState extends State<_Controls> {
   late bool _isPlaying;
-  late PlaybackMode _playbackMode;
+  late String _playbackModeLabel;
   late bool _isBuffering;
 
   @override
   void initState() {
     super.initState();
     _isPlaying = widget.player.isPlaying;
-    _playbackMode = widget.player.playbackMode;
+    _playbackModeLabel = widget.player.playbackModeLabel;
     _isBuffering = widget.player.isBuffering;
     widget.player.addListener(_onPlayerChanged);
   }
@@ -3239,7 +3219,7 @@ class _ControlsState extends State<_Controls> {
     if (oldWidget.player != widget.player) {
       oldWidget.player.removeListener(_onPlayerChanged);
       _isPlaying = widget.player.isPlaying;
-      _playbackMode = widget.player.playbackMode;
+      _playbackModeLabel = widget.player.playbackModeLabel;
       _isBuffering = widget.player.isBuffering;
       widget.player.addListener(_onPlayerChanged);
     }
@@ -3253,15 +3233,15 @@ class _ControlsState extends State<_Controls> {
 
   void _onPlayerChanged() {
     final newIsPlaying = widget.player.isPlaying;
-    final newPlaybackMode = widget.player.playbackMode;
+    final newPlaybackMode = widget.player.playbackModeLabel;
     final newIsBuffering = widget.player.isBuffering;
 
     if (newIsPlaying != _isPlaying ||
-        newPlaybackMode != _playbackMode ||
+        newPlaybackMode != _playbackModeLabel ||
         newIsBuffering != _isBuffering) {
       setState(() {
         _isPlaying = newIsPlaying;
-        _playbackMode = newPlaybackMode;
+        _playbackModeLabel = newPlaybackMode;
         _isBuffering = newIsBuffering;
       });
     }
@@ -3312,19 +3292,10 @@ class _ControlsState extends State<_Controls> {
           children: [
             SizedBox.square(
               dimension: edgeButtonSize,
-              child: IconButton(
-                tooltip: widget.player.playbackModeLabel,
+              child: PlaybackModeButton(
+                player: widget.player,
                 color: color,
                 iconSize: edgeIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  widget.player.cyclePlaybackMode();
-                  Toast.show(
-                    '已切换到${widget.player.playbackModeLabel}',
-                    duration: const Duration(milliseconds: 1100),
-                  );
-                },
-                icon: Icon(_playbackModeIcon(_playbackMode)),
               ),
             ),
             SizedBox(width: gap),
@@ -3395,14 +3366,6 @@ class _ControlsState extends State<_Controls> {
         );
       },
     );
-  }
-
-  IconData _playbackModeIcon(PlaybackMode mode) {
-    return switch (mode) {
-      PlaybackMode.playlistLoop => Icons.repeat_rounded,
-      PlaybackMode.shuffle => Icons.shuffle_rounded,
-      PlaybackMode.singleLoop => Icons.repeat_one_rounded,
-    };
   }
 }
 
