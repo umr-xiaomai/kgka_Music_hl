@@ -1,0 +1,148 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/auth_controller.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/controllers/player_controller.dart';
+import 'package:kgka_music_hl/controllers/theme_controller.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/cache_service.dart';
+import 'package:kgka_music_hl/services/download_recovery.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/ui/pages/playlist_detail_page.dart';
+import 'package:kgka_music_hl/ui/widgets/toast.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Api extends Fake implements MusicApi {
+  final resolve = Completer<void>();
+  @override
+  Future<PlayUrl> songUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+    bool hashOnly = false,
+  }) async {
+    await resolve.future;
+    return PlayUrl(url: 'https://example.invalid/${song.id}', hash: song.hash);
+  }
+}
+
+// 只替换外部传输和磁盘。任务保持传输中，以便再次点下载时验证去重。
+class _Transfers extends DownloadService {
+  final started = <String>[];
+  final pending = Completer<String>();
+
+  @override
+  Future<DownloadScan> discover(Set<String> known) async =>
+      (songs: <Song>[], partial: false);
+
+  @override
+  Future<String> download({
+    required Song song,
+    required AudioQuality quality,
+    required String url,
+    required void Function(int received, int total) onProgress,
+  }) {
+    started.add(song.id);
+    return pending.future;
+  }
+}
+
+class _Player extends Fake with ChangeNotifier implements PlayerController {
+  _Player(this.downloadController);
+  @override
+  final DownloadController downloadController;
+  @override
+  AudioQuality get audioQuality => AudioQuality.standard;
+  @override
+  Song? get currentSong => null;
+}
+
+void main() {
+  const songs = [
+    Song(id: 'a', hash: 'a', title: '第一首', artist: '歌手'),
+    Song(id: 'b', hash: 'b', title: '第二首', artist: '歌手'),
+  ];
+  for (final select in [false, true]) {
+    final scenario = select ? '多选下载在后台完成入队' : '整单入队提示显示后切后台';
+    testWidgets('DL-01 $scenario，恢复后无旧提示且重复点击不重传', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(430, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+      lifecycle(AppLifecycleState.resumed);
+      final theme = ThemeController();
+      final api = _Api();
+      final auth = AuthController(api, CacheService());
+      final transfers = _Transfers();
+      final downloads = DownloadController(transfers, api);
+      final player = _Player(downloads);
+      addTearDown(() {
+        player.dispose();
+        downloads.dispose();
+        transfers.dispose();
+        auth.dispose();
+        theme.dispose();
+      });
+      await downloads.initialize();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: Toast.navigatorKey,
+          home: PlaylistDetailPage(
+            api: api,
+            auth: auth,
+            player: player,
+            playlist: const PlaylistSummary(id: 'list', title: '测试歌单'),
+            initialSongs: songs,
+            readOnly: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final expected = select ? ['b'] : ['a', 'b'];
+      Future<void> submit() async {
+        if (select) {
+          await tester.tap(find.byTooltip('批量选择'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('第二首').hitTestable());
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('下载(1)'));
+        } else {
+          await tester.tap(find.byIcon(Icons.download_rounded).hitTestable());
+        }
+        await tester.pump();
+      }
+
+      await submit();
+      expect(downloads.downloadEntries, hasLength(expected.length));
+      expect(transfers.started, isEmpty);
+      final message = find.textContaining('已加入下载队列');
+      if (!select) {
+        api.resolve.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('已加入下载队列 2 首'), findsOneWidget);
+      }
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      if (select) api.resolve.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(transfers.started, unorderedEquals(expected));
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(message, findsNothing);
+      await submit();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已跳过 ${expected.length} 首'), findsOneWidget);
+      expect(transfers.started, unorderedEquals(expected));
+      transfers.pending.completeError(StateError('结束模拟传输'));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(message, findsNothing);
+    });
+  }
+}
