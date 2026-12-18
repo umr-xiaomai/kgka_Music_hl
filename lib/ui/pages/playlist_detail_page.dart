@@ -443,11 +443,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 把选中的歌曲批量加入下载队列。
   Future<void> _downloadSelected() async {
-    final downloads = widget.player.downloadController;
-    if (downloads == null) {
-      Toast.error('下载功能不可用');
-      return;
-    }
     if (_batchDownloading) return;
     final selected = _songs
         .where((s) => _selectedHashes.contains(s.hash))
@@ -456,44 +451,26 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       Toast.info('请先选择歌曲');
       return;
     }
-
-    setState(() => _batchDownloading = true);
-    try {
-      final result = await downloads.enqueueBatch(
-        selected,
-        widget.player.audioQuality,
-      );
-      final parts = <String>['已加入下载队列 ${result.enqueued} 首'];
-      if (result.skipped > 0) {
-        parts.add('已跳过 ${result.skipped} 首（已下载/下载中）');
-      }
-      if (result.failed > 0) {
-        parts.add('失败 ${result.failed} 首');
-      }
-      Toast.success(parts.join('，'));
-    } catch (_) {
-      Toast.error('加入下载队列失败');
-    } finally {
-      if (mounted) {
-        setState(() => _batchDownloading = false);
-      }
-    }
-    if (mounted) {
-      _exitSelectionMode();
-    }
+    await _enqueueDownloads(selected, exitSelection: true);
   }
 
-  /// 下载当前歌单全部歌曲（顶部「下载」圆形入口）。
   Future<void> _downloadAll() async {
-    final downloads = widget.player.downloadController;
-    if (downloads == null) {
-      Toast.error('下载功能不可用');
-      return;
-    }
     if (_batchDownloading) return;
     final songs = List<Song>.of(_filteredSongs);
     if (songs.isEmpty) {
       Toast.info('歌单暂无可下载歌曲');
+      return;
+    }
+    await _enqueueDownloads(songs);
+  }
+
+  Future<void> _enqueueDownloads(
+    List<Song> songs, {
+    bool exitSelection = false,
+  }) async {
+    final downloads = widget.player.downloadController;
+    if (downloads == null) {
+      Toast.error('下载功能不可用');
       return;
     }
     setState(() => _batchDownloading = true);
@@ -502,19 +479,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         songs,
         widget.player.audioQuality,
       );
-      final parts = <String>['已加入下载队列 ${result.enqueued} 首'];
-      if (result.skipped > 0) {
-        parts.add('已跳过 ${result.skipped} 首（已下载/下载中）');
+      final message = [
+        if (result.enqueued > 0) '已加入下载队列 ${result.enqueued} 首',
+        if (result.skipped > 0) '已跳过 ${result.skipped} 首',
+        if (result.cancelled > 0) '已取消 ${result.cancelled} 首',
+        if (result.failed > 0) '入队失败 ${result.failed} 首',
+      ].join('，');
+      if (result.failed > 0 && result.enqueued == 0) {
+        Toast.error(message);
+      } else if (result.enqueued == result.total) {
+        Toast.success(message);
+      } else {
+        Toast.info(message);
       }
-      if (result.failed > 0) {
-        parts.add('失败 ${result.failed} 首');
-      }
-      Toast.success(parts.join('，'));
     } catch (_) {
       Toast.error('加入下载队列失败');
     } finally {
       if (mounted) {
         setState(() => _batchDownloading = false);
+        if (exitSelection) _exitSelectionMode();
       }
     }
   }

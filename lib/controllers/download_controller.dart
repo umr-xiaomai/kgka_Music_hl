@@ -19,6 +19,7 @@ class BatchDownloadResult {
     required this.enqueued,
     required this.skipped,
     required this.failed,
+    this.cancelled = 0,
   });
 
   /// 成功加入下载队列的歌曲数。
@@ -30,8 +31,10 @@ class BatchDownloadResult {
   /// 加入队列失败（无播放地址/网络错误）的歌曲数。
   final int failed;
 
-  /// 已加入队列（含已下载与失败）的总处理数量。
-  int get total => enqueued + skipped + failed;
+  /// 已开始解析，但在提交传输前被取消的歌曲数。
+  final int cancelled;
+
+  int get total => enqueued + skipped + failed + cancelled;
 }
 
 /// 下载条目。
@@ -575,6 +578,7 @@ class DownloadController extends ChangeNotifier {
     var enqueued = 0;
     var skipped = 0;
     var failed = 0;
+    var cancelled = 0;
     var cursor = 0;
 
     Future<void> worker() async {
@@ -591,7 +595,7 @@ class DownloadController extends ChangeNotifier {
               ? await _resolveNeteaseDownloadUrl(song, quality)
               : await _api.songUrl(song, quality: quality);
           if (_downloadAttempts[key] != attempt) {
-            skipped++;
+            cancelled++;
             continue;
           }
           if (playUrl.url.isEmpty) {
@@ -608,7 +612,10 @@ class DownloadController extends ChangeNotifier {
           enqueued++;
           unawaited(_transfer(song, quality, playUrl.url, attempt));
         } catch (error) {
-          if (_downloadAttempts[key] != attempt) continue;
+          if (_downloadAttempts[key] != attempt) {
+            cancelled++;
+            continue;
+          }
           _downloads[key] = DownloadEntry(
             song: song,
             quality: quality,
@@ -629,6 +636,7 @@ class DownloadController extends ChangeNotifier {
       enqueued: enqueued,
       skipped: skipped,
       failed: failed,
+      cancelled: cancelled,
     );
   }
 

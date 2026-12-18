@@ -24,6 +24,7 @@ class _NoDisk extends Fake implements FileCacheStore {
 
 class _Api extends Fake implements MusicApi {
   final resolve = Completer<void>();
+  final resolving = Completer<void>();
   bool deleteFails = true;
   @override
   Future<void> deletePlaylist(String listId) async {
@@ -36,6 +37,7 @@ class _Api extends Fake implements MusicApi {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
   }) async {
+    if (!resolving.isCompleted) resolving.complete();
     await resolve.future;
     return PlayUrl(url: 'https://example.invalid/${song.id}', hash: song.hash);
   }
@@ -149,9 +151,40 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  for (final fail in [false, true]) {
+    test('DL-01 取消后解析${fail ? "异常" : "成功"}，取消有独立计数且不重传', () async {
+      SharedPreferences.setMockInitialValues({});
+      final api = _Api();
+      final transfers = _Transfers();
+      final downloads = DownloadController(transfers, api);
+      addTearDown(transfers.dispose);
+      addTearDown(downloads.dispose);
+      await downloads.initialize();
+      final result = downloads.enqueueBatch([
+        songs.first,
+        songs.first,
+      ], AudioQuality.standard);
+      await api.resolving.future;
+      await downloads.cancelDownload(songs.first);
+      if (fail) {
+        api.resolve.completeError(StateError('已取消'));
+      } else {
+        api.resolve.complete();
+      }
+      final batch = await result;
+      expect(batch.total, 2);
+      expect(batch.skipped, 1);
+      expect(batch.cancelled, 1);
+      expect(batch.enqueued, 0);
+      expect(batch.failed, 0);
+      expect(transfers.started, isEmpty);
+      expect(downloads.downloadEntries, isEmpty);
+    });
+  }
+
   for (final select in [false, true]) {
     final scenario = select ? '多选下载在后台完成入队' : '整单入队提示显示后切后台';
-    testWidgets('DL-01 $scenario，恢复后无旧提示且重复点击不重传', (tester) async {
+    Future<void> exercise(WidgetTester tester, {required bool fail}) async {
       SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = const Size(430, 900);
       tester.view.devicePixelRatio = 1;
@@ -204,30 +237,48 @@ void main() {
       expect(downloads.downloadEntries, hasLength(expected.length));
       expect(transfers.started, isEmpty);
       final message = find.textContaining('已加入下载队列');
-      if (!select) {
-        api.resolve.complete();
+      if (fail) {
+        api.resolve.completeError(StateError('解析失败'));
         await tester.pumpAndSettle();
-        expect(find.text('已加入下载队列 2 首'), findsOneWidget);
+        expect(find.textContaining('失败 ${expected.length} 首'), findsOneWidget);
+        expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+        expect(message, findsNothing);
+        expect(transfers.started, isEmpty);
+      } else {
+        if (!select) {
+          api.resolve.complete();
+          await tester.pumpAndSettle();
+          expect(find.text('已加入下载队列 2 首'), findsOneWidget);
+        }
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.paused);
+        if (select) api.resolve.complete();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(transfers.started, unorderedEquals(expected));
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+        expect(message, findsNothing);
+        await submit();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已跳过 ${expected.length} 首'), findsOneWidget);
+        expect(transfers.started, unorderedEquals(expected));
+        transfers.pending.completeError(StateError('结束模拟传输'));
       }
-      lifecycle(AppLifecycleState.inactive);
-      lifecycle(AppLifecycleState.hidden);
-      lifecycle(AppLifecycleState.paused);
-      if (select) api.resolve.complete();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(transfers.started, unorderedEquals(expected));
-      lifecycle(AppLifecycleState.hidden);
-      lifecycle(AppLifecycleState.inactive);
-      lifecycle(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(message, findsNothing);
-      await submit();
-      await tester.pumpAndSettle();
-      expect(find.textContaining('已跳过 ${expected.length} 首'), findsOneWidget);
-      expect(transfers.started, unorderedEquals(expected));
-      transfers.pending.completeError(StateError('结束模拟传输'));
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(message, findsNothing);
-    });
+    }
+
+    testWidgets(
+      'DL-01 $scenario，恢复后无旧提示且重复点击不重传',
+      (tester) => exercise(tester, fail: false),
+    );
+    testWidgets(
+      'DL-01 ${select ? "多选" : "整单"}全部解析失败显示错误提示',
+      (tester) => exercise(tester, fail: true),
+    );
   }
 }
