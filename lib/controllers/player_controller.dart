@@ -3458,7 +3458,7 @@ class PlayerController extends ChangeNotifier {
     } else if (song == null && _audioHandler.loadedSong == null) {
       await _stateStore.clearPosition();
     }
-    await _stateStore.finishMigration();
+    await _stateStore.finishQueueMigration();
   }
 
   /// 启动定时保存播放进度（每 5 秒）。
@@ -3563,7 +3563,7 @@ class PlayerController extends ChangeNotifier {
     _queueOrigin = restoredOrigin;
     notifyListeners();
 
-    if (snapshot.fromFile) await _stateStore.finishMigration();
+    if (snapshot.fromFile) await _stateStore.finishQueueMigration();
     if (requestSerial != _playRequestSerial) return false;
     // 队列残缺（只剩一首或为空）时按来源补全，保证能继续切歌。
     // 放在 notifyListeners 之后：界面先用已恢复内容渲染，补全后台完成。

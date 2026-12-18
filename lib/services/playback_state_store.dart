@@ -34,23 +34,22 @@ class PlaybackStateStore {
     _stateKey,
     _queueKey,
     _currentSongKey,
-    _currentPositionKey,
   ];
 
-  /// 迁移完成后删除 SharedPreferences 里的旧播放状态。
+  /// 只清理队列相关字段，进度有自己的写入和回退时机。
   ///
   /// 只在新文件**已成功写入或读取**之后调用：删除失败或删除过早都会丢状态。
   /// 已确认迁移完成的标记放在首选项里，避免每次保存都重复尝试。
   static const String _legacyCleanupDoneKey = 'playback.legacy_cleanup_done';
 
-  Future<void> finishMigration() async {
+  Future<void> finishQueueMigration() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(_legacyCleanupDoneKey) == true) return;
     var allRemoved = true;
     for (final key in _legacyPlaybackPrefKeys) {
       if (!prefs.containsKey(key)) continue;
       try {
-        await prefs.remove(key);
+        if (!await prefs.remove(key)) allRemoved = false;
       } catch (_) {
         allRemoved = false;
       }
@@ -63,75 +62,56 @@ class PlaybackStateStore {
     } catch (_) {}
   }
 
+  // 损坏的文件不能作为清理旧快照的依据。显式保存的空队列仍然有效。
+  static Map<String, dynamic>? _snapshot(Object? raw) {
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final value = jsonDecode(raw);
+      if (value is! Map<String, dynamic>) return null;
+      final queue = value['queue'];
+      final song = value['currentSong'];
+      if (queue is List && queue.isEmpty && song == null) return value;
+      if (song is Map && asString(song['hash']) != null) return value;
+      if (queue is List &&
+          queue.any((e) => e is Map && asString(e['hash']) != null)) {
+        return value;
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  static Object? _legacyJson(SharedPreferences prefs, String key) {
+    final raw = prefs.get(key);
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      return jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<PlaybackSnapshot> readQueue() async {
     final prefs = await SharedPreferences.getInstance();
-
-    String? modeName;
-    List<Song> restoredQueue = const [];
-    Song? restoredSong;
-    QueueOrigin? restoredOrigin;
-
-    // 优先读快照：队列/当前歌曲/模式是同一次写入，不会出现残缺组合。
-    // 新版快照存在独立文件里；旧版在首选项中，读不到时回退，保证升级不丢队列。
-    final fromFile = await _files.readString(_stateKey);
-    String? snapshotJson = fromFile;
-    snapshotJson ??= prefs.getString(_stateKey);
-    if (snapshotJson != null && snapshotJson.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(snapshotJson);
-        if (decoded is Map<String, dynamic>) {
-          modeName = asString(decoded['mode']);
-          restoredQueue = asList(decoded['queue'])
-              .whereType<Map<String, dynamic>>()
-              .map(Song.fromCache)
-              .where((s) => s.hash.isNotEmpty)
-              .toList();
-          restoredOrigin = QueueOrigin.fromJson(decoded['origin']);
-          final songJson = decoded['currentSong'];
-          if (songJson is Map<String, dynamic>) {
-            restoredSong = Song.fromCache(songJson);
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 兼容旧版本的分散字段（升级后首次启动）。
-    modeName ??= prefs.getString(_playbackModeKey);
-    if (restoredQueue.isEmpty) {
-      final queueJson = prefs.getString(_queueKey);
-      if (queueJson != null && queueJson.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(queueJson);
-          if (decoded is List) {
-            restoredQueue = decoded
-                .whereType<Map<String, dynamic>>()
-                .map(Song.fromCache)
-                .where((s) => s.hash.isNotEmpty)
-                .toList();
-          }
-        } catch (_) {}
-      }
-    }
-    if (restoredSong == null) {
-      final songJson = prefs.getString(_currentSongKey);
-      if (songJson != null && songJson.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(songJson);
-          if (decoded is Map<String, dynamic>) {
-            restoredSong = Song.fromCache(decoded);
-          }
-        } catch (_) {}
-      }
-    }
-
+    final file = _snapshot(await _files.readString(_stateKey));
+    final snapshot = file ?? _snapshot(prefs.get(_stateKey));
+    final mode =
+        asString(snapshot?['mode']) ?? prefs.getString(_playbackModeKey);
+    final queue = snapshot?['queue'] ?? _legacyJson(prefs, _queueKey);
+    final song = snapshot != null && snapshot.containsKey('currentSong')
+        ? snapshot['currentSong']
+        : _legacyJson(prefs, _currentSongKey);
     return (
-      mode: PlaybackMode.values
-          .where((mode) => mode.name == modeName)
-          .firstOrNull,
-      queue: restoredQueue,
-      song: restoredSong,
-      origin: restoredOrigin,
-      fromFile: fromFile != null,
+      mode: PlaybackMode.values.where((e) => e.name == mode).firstOrNull,
+      queue: asList(queue)
+          .whereType<Map<String, dynamic>>()
+          .map(Song.fromCache)
+          .where((s) => s.hash.isNotEmpty)
+          .toList(),
+      song: song is Map<String, dynamic> ? Song.fromCache(song) : null,
+      origin: QueueOrigin.fromJson(snapshot?['origin']),
+      fromFile: file != null,
     );
   }
 
@@ -167,12 +147,24 @@ class PlaybackStateStore {
   }
 
   Future<void> writePosition(String record) async {
-    if (await _files.writeString(_currentPositionKey, record)) return;
+    final wrote = await _files.writeString(_currentPositionKey, record);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_currentPositionKey, record);
-    } catch (_) {}
+      if (!wrote) {
+        await prefs.setString(_currentPositionKey, record);
+      } else if (prefs.containsKey(_currentPositionKey)) {
+        await prefs.remove(_currentPositionKey);
+      }
+    } catch (error) {
+      debugPrint('[KA Music][playback] position fallback failed: $error');
+    }
   }
 
-  Future<void> clearPosition() => _files.remove(_currentPositionKey);
+  Future<void> clearPosition() async {
+    await _files.remove(_currentPositionKey);
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.containsKey(_currentPositionKey)) {
+      await prefs.remove(_currentPositionKey);
+    }
+  }
 }

@@ -16,6 +16,7 @@ import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
+import 'package:kgka_music_hl/services/playback_state_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Session extends Fake implements AudioSession {
@@ -246,6 +247,91 @@ void main() {
     await handler.audioPlayer.states.close();
     await handler.audioPlayer.processing.close();
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  Future<FileCacheStore> isolatedPlaybackFiles() async {
+    await player.settingsRestored;
+    final root = await Directory.systemTemp.createTemp(
+      'ka_playback_migration_',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    return FileCacheStore(directory: root, namespace: 'playback_state');
+  }
+
+  test('损坏的文件快照不能掩盖或删除可恢复的旧快照', () async {
+    final files = await isolatedPlaybackFiles();
+    final prefs = await SharedPreferences.getInstance();
+    const key = 'playback.state_snapshot';
+    final saved = jsonEncode({
+      'mode': 'singleLoop',
+      'queue': [_song('one').toCache(), _song('two').toCache()],
+      'currentSong': _song('two').toCache(),
+      'origin': {'kind': 'playlist', 'id': 'saved'},
+    });
+    await prefs.setString(key, saved);
+    await files.writeString(key, '{"queue":[');
+    expect(await player.restoreQueueState(), isTrue);
+    expect(player.currentSong?.hash, 'two');
+    expect(player.queueOrigin?.id, 'saved');
+    expect(player.currentIndex, 1);
+    expect(prefs.getString(key), saved);
+  });
+
+  test('快照已迁移而进度仍在旧偏好时，连续恢复两次均有进度', () async {
+    final files = await isolatedPlaybackFiles();
+    final song = _song('saved');
+    await files.writeString(
+      'playback.state_snapshot',
+      jsonEncode({
+        'queue': [song.toCache()],
+        'currentSong': song.toCache(),
+      }),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'playback.current_position',
+      '{"hash":"saved","ms":45000}',
+    );
+    for (var i = 0; i < 2; i++) {
+      expect(await player.restoreQueueState(), isTrue);
+      expect(player.position, const Duration(seconds: 45));
+    }
+  });
+
+  test('新快照和进度分别落盘后清理对应旧字段，独立文件可以冷读', () async {
+    final files = await isolatedPlaybackFiles();
+    final prefs = await SharedPreferences.getInstance();
+    final store = PlaybackStateStore();
+    const oldQueue = 'playback.queue';
+    const progress = 'playback.current_position';
+    await prefs.setString(oldQueue, jsonEncode([_song('legacy').toCache()]));
+    await prefs.setInt(progress, 12500);
+    final saved = _song('stored');
+    expect(
+      await store.writeQueue(
+        mode: PlaybackMode.shuffle,
+        song: saved,
+        queue: [saved, _song('next')],
+        origin: const QueueOrigin.playlist(id: 'list'),
+      ),
+      isTrue,
+    );
+    await store.finishQueueMigration();
+    expect(prefs.containsKey(oldQueue), isFalse);
+    expect(prefs.getInt(progress), 12500);
+    await store.writePosition('{"hash":"stored","ms":37500}');
+    expect(prefs.containsKey(progress), isFalse);
+    expect(await files.readString(progress), '{"hash":"stored","ms":37500}');
+    expect(await player.restoreQueueState(), isTrue);
+    expect(player.queue.map((s) => s.hash), ['stored', 'next']);
+    expect(player.queueOrigin?.id, 'list');
+    expect(player.playbackMode, PlaybackMode.shuffle);
+    expect(player.position, const Duration(milliseconds: 37500));
   });
 
   test('快照读取期间用户点歌，晚到的旧队列、进度和模式全部失效', () async {
