@@ -302,8 +302,10 @@ class _DownloadedList extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清空全部下载'),
-        content: const Text('将删除本应用已完成的下载和对应歌词。保留只读歌曲和进行中的任务。此操作不可撤销。'),
+        title: const Text('清空下载'),
+        content: const Text(
+          '旧版下载只移除记录，保留文件。新版下载会删除经核对未改动的音频和歌词，删除后无法撤销。只读音乐和进行中的任务不受影响。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -313,7 +315,8 @@ class _DownloadedList extends StatelessWidget {
             onPressed: () async {
               Navigator.pop(ctx);
               try {
-                await downloads.clearAllDownloads();
+                final retained = await downloads.clearAllDownloads();
+                if (retained > 0) Toast.info('已清空下载记录，保留 $retained 首本地音乐');
               } catch (_) {
                 Toast.error('未能清空所有下载，请检查文件权限后重试');
               }
@@ -399,11 +402,18 @@ class _DownloadedSongRow extends StatelessWidget {
             if (!entry.discovered)
               ListTile(
                 leading: const Icon(Icons.delete_outline_rounded),
-                title: const Text('删除下载'),
+                title: Text(entry.ownership == null ? '移除下载记录' : '删除下载'),
+                subtitle: entry.ownership == null
+                    ? const Text('保留音频和歌词，重扫后可在目录中播放')
+                    : null,
                 onTap: () async {
                   Navigator.pop(ctx);
                   try {
-                    await downloads.deleteDownload(song);
+                    final deleted = await downloads.deleteDownload(
+                      song,
+                      expected: entry,
+                    );
+                    if (!deleted) Toast.info('已保留本地文件');
                   } catch (_) {
                     Toast.error('删除失败，请检查文件权限后重试');
                   }

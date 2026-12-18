@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
@@ -16,11 +17,13 @@ class DownloadMetadataResult {
     required this.tagsWritten,
     required this.lyricsEmbedded,
     required this.sidecarWritten,
+    this.lyricsSha256,
   });
 
   final bool tagsWritten;
   final bool lyricsEmbedded;
   final bool sidecarWritten;
+  final String? lyricsSha256;
 }
 
 /// Finalize user downloads before publishing them in the download index.
@@ -118,30 +121,40 @@ class DownloadMetadataWriter {
     }
 
     final hasLyrics = effectiveLyrics?.trim().isNotEmpty == true;
-    var sidecarWritten = false;
+    String? lyricsSha256;
     if (hasLyrics && (saveLyricsFile || !tagsWritten)) {
       final sidecar = File(lyricsFilePath(filePath));
       final temporary = File('${sidecar.path}.tmp');
+      var reserved = false;
+      var created = false;
       try {
-        await temporary.writeAsString(
-          effectiveLyrics!,
-          encoding: utf8,
-          flush: true,
-        );
+        // 标签写入期间用户可能已经保存了自己的歌词。只替换本次占用的空文件。
+        await temporary.create(exclusive: true);
+        created = true;
+        final bytes = utf8.encode(effectiveLyrics!);
+        await temporary.writeAsBytes(bytes, flush: true);
+        await sidecar.create(exclusive: true);
+        reserved = true;
         await temporary.rename(sidecar.path);
-        sidecarWritten = true;
+        reserved = false;
+        created = false;
+        lyricsSha256 = sha256.convert(bytes).toString();
       } catch (error) {
         debugPrint('[Download] Could not save LRC: $error');
       } finally {
         try {
-          if (await temporary.exists()) await temporary.delete();
-        } catch (_) {}
+          if (created) await temporary.delete();
+          if (reserved) await sidecar.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[Download] Could not remove LRC temporary file: $error');
+        }
       }
     }
     return DownloadMetadataResult(
       tagsWritten: tagsWritten,
       lyricsEmbedded: hasLyrics && tagsWritten,
-      sidecarWritten: sidecarWritten,
+      sidecarWritten: lyricsSha256 != null,
+      lyricsSha256: lyricsSha256,
     );
   }
 

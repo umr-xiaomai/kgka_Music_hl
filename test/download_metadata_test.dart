@@ -237,6 +237,23 @@ void main() {
     expect(readMetadata(audio).album, song.albumName);
   });
 
+  test('写入标签期间出现同名外部歌词时保留原文', () async {
+    final audio = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${temporary.path}/late.mp3');
+    final personal = await File(
+      '${temporary.path}/late.lrc',
+    ).writeAsString('自用歌词');
+    final result = await DownloadMetadataWriter.write(
+      filePath: audio.path,
+      song: song,
+      lyricsText: lrc,
+      saveLyricsFile: true,
+    );
+    expect(await personal.readAsString(), '自用歌词');
+    expect(result.sidecarWritten, isFalse);
+  });
+
   test(
     'unsupported codec stays intact and automatically gets a UTF-8 LRC',
     () async {

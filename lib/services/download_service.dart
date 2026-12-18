@@ -533,8 +533,6 @@ class DownloadService {
     if (await file.exists()) {
       await file.delete();
     }
-    final sidecar = File(DownloadMetadataWriter.lyricsFilePath(path));
-    if (await sidecar.exists()) await sidecar.delete();
   }
 
   /// 获取文件大小（字节），不存在返回 0。
@@ -546,32 +544,15 @@ class DownloadService {
     return 0;
   }
 
-  /// 获取播放缓存目录的总大小（字节）。
-  Future<int> getPlayCacheDirSize() async {
-    try {
-      final dir = await playCacheDir();
-      if (!dir.existsSync()) return 0;
-      var total = 0;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          total += entity.lengthSync();
-        }
-      }
-      return total;
-    } catch (_) {
-      return 0;
+  /// 只删除缓存索引指定的直属文件，不遍历同目录的下载和用户文件。
+  Future<void> deleteCacheFile(String path) async {
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return;
     }
-  }
-
-  /// 清空整个播放缓存目录。
-  Future<void> clearPlayCacheDir() async {
     final dir = await playCacheDir();
-    if (dir.existsSync()) {
-      await for (final entity in dir.list()) {
-        if (entity is File) {
-          await entity.delete();
-        }
-      }
+    if (await FileSystemEntity.identical(dir.path, File(path).parent.path)) {
+      await deleteFile(path);
     }
   }
 
@@ -604,7 +585,7 @@ class DownloadService {
       if (totalSize <= limit) break;
       if (excludePaths.contains(entry.filePath)) continue;
       final size = fileSizes[entry.filePath] ?? 0;
-      await deleteFile(entry.filePath);
+      await deleteCacheFile(entry.filePath);
       totalSize -= size;
     }
   }

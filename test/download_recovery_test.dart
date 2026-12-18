@@ -80,6 +80,33 @@ void main() {
     expect(old.existsSync(), isTrue);
     expect(controller.downloadedSongs, hasLength(2));
   });
+  for (final clear in [false, true]) {
+    test('旧索引${clear ? "清空" : "单删"}只移除记录，重扫和重启后保留音频与自有歌词', () async {
+      final audio = await seed('legacy.mp3');
+      final lrc = await File('${dir.path}/legacy.lrc').writeAsString('我的歌词');
+      await prefs.setString(key, jsonEncode([row(track, audio)]));
+      await controller.initialize();
+      expect(controller.isDownloaded(track), isTrue);
+      final replaced = await File('test/fixtures/lyrics.flac').copy(audio.path);
+      final bytes = await replaced.readAsBytes();
+      if (clear) {
+        await controller.clearAllDownloads();
+      } else {
+        await controller.deleteDownload(track);
+      }
+      expect(await audio.readAsBytes(), bytes);
+      expect(await lrc.readAsString(), '我的歌词');
+      expect(jsonDecode(prefs.getString(key)!), isEmpty);
+      expect(controller.isDownloaded(track), isFalse);
+      expect(controller.downloadEntries.single.discovered, isTrue);
+      final restarted = DownloadController(service, _OfflineApi());
+      await restarted.initialize();
+      expect(restarted.downloadEntries.single.discovered, isTrue);
+      expect(restarted.downloadedSongs.single.id, audio.path);
+      await restarted.clearAllDownloads();
+      expect(await audio.readAsBytes(), bytes);
+    });
+  }
   test('索引损坏只跳过异常项，切换路径不漏算旧文件', () async {
     final a = await seed('a.mp3'), b = await seed('b.mp3');
     await prefs.setString(

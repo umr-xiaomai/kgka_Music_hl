@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
@@ -25,6 +27,8 @@ class _Auth extends Fake implements AuthController {}
 
 class _Scanner extends DownloadService {
   bool partial = false;
+  @override
+  Future<int> fileSize(String path) async => 100;
   @override
   Future<DownloadScan> discover(Set<String> known) async => (
     songs: const [
@@ -74,6 +78,53 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('部分文件无法读取'), findsOneWidget);
     expect(find.textContaining('扫描完成'), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
+  testWidgets('旧版记录只能移除，操作后立即显示只读音乐', (tester) async {
+    const track = Song(
+      id: 'online',
+      title: '线上记录',
+      artist: '歌手',
+      hash: 'online',
+    );
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        {
+          'song': track.toCache(),
+          'filePath': '/old.mp3',
+          'quality': AudioQuality.standard.apiValue,
+        },
+      ]),
+    });
+    ThemeController();
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    addTearDown(service.dispose);
+    final downloads = DownloadController(service, api);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: DownloadedSongsPage(
+          api: api,
+          auth: _Auth(),
+          player: _Player(),
+          downloads: downloads,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('线上记录'), findsOneWidget);
+    expect(find.text('目录中的音乐'), findsNothing);
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('删除下载'), findsNothing);
+    await tester.tap(find.text('移除下载记录'));
+    await tester.pumpAndSettle();
+    expect(find.text('目录中的音乐'), findsOneWidget);
+    expect(find.text('旧歌'), findsOneWidget);
+    expect(find.text('清空下载'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });

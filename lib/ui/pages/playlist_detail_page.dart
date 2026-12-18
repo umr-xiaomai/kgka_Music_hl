@@ -923,9 +923,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<void> _removeSong(Song song) async {
     final downloads = widget.player.downloadController;
+    final entry = downloads?.entryFor(song);
     final choice = await _confirmSongRemoval(
-      isDownloaded:
-          song.source != SongSource.local && downloads?.isDownloaded(song) == true,
+      isDownloaded: song.source != SongSource.local &&
+          downloads?.isDownloaded(song) == true,
+      keepFile: entry?.ownership == null,
     );
     if (choice == null) return;
 
@@ -941,8 +943,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
     if (choice == _SongRemovalChoice.playlistAndDownload) {
       try {
-        await downloads!.deleteDownload(song);
-        Toast.success('已从歌单删除，并删除本地文件');
+        final deleted = await downloads!.deleteDownload(song, expected: entry);
+        Toast.success(deleted ? '已从歌单删除，并删除本地文件' : '已从歌单删除，保留本地文件');
       } catch (error) {
         Toast.error('已从歌单删除，但本地文件删除失败：$error');
       }
@@ -953,6 +955,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<_SongRemovalChoice?> _confirmSongRemoval({
     required bool isDownloaded,
+    required bool keepFile,
   }) {
     if (!isDownloaded) {
       return _confirm(title: '删除歌曲', message: '从当前歌单删除这首歌？').then(
@@ -967,7 +970,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
           title: const Text('删除歌曲'),
-          content: const Text('这首歌已下载到本地，是否同时删除本地文件？'),
+          content: Text(keepFile
+              ? '是否同时移除下载记录？音频和歌词会保留。'
+              : '这首歌已下载到本地，是否同时删除本地文件？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
@@ -987,7 +992,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               onPressed: () => Navigator.of(
                 dialogContext,
               ).pop(_SongRemovalChoice.playlistAndDownload),
-              child: const Text('同时删除'),
+              child: Text(keepFile ? '同时移除记录' : '同时删除'),
             ),
           ],
         );

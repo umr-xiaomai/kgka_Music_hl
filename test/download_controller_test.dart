@@ -367,6 +367,101 @@ void main() {
       expect(controller.downloadEntries, isEmpty);
       expect(dir.listSync(), isEmpty);
     });
+    test('清空缓存只删除缓存索引内文件，保留同目录下载、外部歌词和其他文件', () async {
+      final cache = _CacheService(dir);
+      addTearDown(cache.dispose);
+      final managed = await File(
+        'test/fixtures/lyrics.mp3',
+      ).copy('${dir.path}/a.mp3');
+      final cached = await File(
+        'test/fixtures/lyrics.mp3',
+      ).copy('${dir.path}/b.mp3');
+      final ownLyrics = await File('${dir.path}/b.lrc').writeAsString('个人歌词');
+      final extra = await File('${dir.path}/notes.txt').writeAsString('笔记');
+      const quality = AudioQuality.standard;
+      SharedPreferences.setMockInitialValues({
+        'settings.custom_download_dir': dir.path,
+        'ka_music_downloads_index': jsonEncode([
+          {
+            'song': a.toCache(),
+            'filePath': managed.path,
+            'quality': quality.apiValue,
+          },
+        ]),
+        'ka_music_play_cache_index': jsonEncode([
+          // 旧配置曾让两个目录重合，两个索引可能指向同一路径。
+          {
+            'song': a.toCache(),
+            'cacheKey': cache.cacheKeyFor(a, quality),
+            'filePath': managed.path,
+            'quality': quality.apiValue,
+            'size': await managed.length(),
+          },
+          {
+            'song': b.toCache(),
+            'cacheKey': cache.cacheKeyFor(b, quality),
+            'filePath': cached.path,
+            'quality': quality.apiValue,
+            'size': await cached.length(),
+          },
+        ]),
+      });
+      final c = DownloadController(cache, _DownloadApi());
+      await c.initialize();
+      expect(c.playCacheEntries, hasLength(1));
+      expect(await c.getPlayCacheDirSize(), await cached.length());
+      expect(c.downloadedSongs, hasLength(1));
+      await c.clearAllDownloads();
+      final restarted = DownloadController(cache, _DownloadApi());
+      await restarted.initialize();
+      expect(restarted.playCacheEntries, hasLength(1));
+      expect(restarted.downloadEntries.single.discovered, isTrue);
+      await restarted.clearPlayCache();
+      expect(await managed.exists(), isTrue);
+      expect(await cached.exists(), isFalse);
+      expect(await ownLyrics.readAsString(), '个人歌词');
+      expect(await extra.readAsString(), '笔记');
+      expect(restarted.playCacheEntries, isEmpty);
+      expect(await restarted.getPlayCacheDirSize(), 0);
+    });
+    test('新下载重启后仍能移除原文件，只清理由应用写入且未被改动的歌词', () async {
+      await controller.setSaveLyricsFile(true);
+      await controller.download(a, AudioQuality.standard);
+      await controller.download(b, AudioQuality.standard);
+      final first = File('${dir.path}/a.lrc');
+      final second = File('${dir.path}/b.lrc');
+      expect(await first.exists(), isTrue);
+      expect(await second.exists(), isTrue);
+      await second.writeAsString('后来修改');
+      final restored = DownloadController(service, _DownloadApi());
+      await restored.initialize();
+      await restored.clearAllDownloads();
+      expect(await first.exists(), isFalse);
+      expect(await File('${dir.path}/a.mp3').exists(), isFalse);
+      expect(await File('${dir.path}/b.mp3').exists(), isFalse);
+      expect(await second.readAsString(), '后来修改');
+    });
+    test('新下载未写入独立歌词时不删除用户后来添加的歌词', () async {
+      await controller.download(a, AudioQuality.standard);
+      final user = await File('${dir.path}/a.lrc').writeAsString('用户歌词');
+      await controller.deleteDownload(a);
+      expect(await user.readAsString(), '用户歌词');
+      expect(await File('${dir.path}/a.mp3').exists(), isFalse);
+    });
+    test('同长度替换的音频不能靠路径或大小获得删除权', () async {
+      await controller.setCustomDownloadDir(dir.path);
+      await controller.download(a, AudioQuality.standard);
+      final audio = File('${dir.path}/a.mp3');
+      final time = await audio.lastModified();
+      final replacement = await audio.readAsBytes();
+      replacement[replacement.length - 1] ^= 1;
+      await audio.writeAsBytes(replacement);
+      await audio.setLastModified(time);
+      await controller.deleteDownload(a);
+      expect(await audio.readAsBytes(), replacement);
+      expect(controller.isDownloaded(a), isFalse);
+      expect(controller.downloadEntries.single.discovered, isTrue);
+    });
     test('清空已完成歌曲时保留进行中任务及进度', () async {
       await controller.download(a, AudioQuality.standard);
       service.finalizeGate = Completer<void>();

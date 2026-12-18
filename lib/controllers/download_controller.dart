@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
+import '../services/download_ownership.dart';
 import '../services/download_service.dart';
 import '../services/download_metadata_writer.dart';
 import '../services/music_api.dart';
@@ -44,6 +45,7 @@ class DownloadEntry {
     this.error,
     this.downloadedAt,
     this.discovered = false,
+    this.ownership,
   });
 
   final Song song;
@@ -54,6 +56,7 @@ class DownloadEntry {
   final String? error;
   final DateTime? downloadedAt;
   final bool discovered;
+  final DownloadOwnership? ownership;
 
   DownloadEntry copyWith({
     DownloadStatus? status,
@@ -71,6 +74,7 @@ class DownloadEntry {
       error: error,
       downloadedAt: downloadedAt ?? this.downloadedAt,
       discovered: discovered,
+      ownership: ownership,
     );
   }
 }
@@ -179,7 +183,7 @@ class DownloadController extends ChangeNotifier {
       _downloadTitleFirst = prefs.getBool(_downloadTitleFirstKey) ?? false;
       _service.titleFirst = _downloadTitleFirst;
       await _loadDownloads();
-      _loadPlayCache(prefs);
+      if (_loadPlayCache(prefs)) await _persistPlayCache();
     } catch (error) {
       debugPrint('[KA Music] Failed to restore download index: $error');
     } finally {
@@ -222,6 +226,7 @@ class DownloadController extends ChangeNotifier {
           quality: quality,
           status: DownloadStatus.downloaded,
           filePath: filePath,
+          ownership: DownloadOwnership.fromCache(item['ownership']),
           downloadedAt: downloadedAtStr != null
               ? DateTime.tryParse(downloadedAtStr)
               : null,
@@ -263,11 +268,13 @@ class DownloadController extends ChangeNotifier {
       }
       final found = await _service.discover({
         ..._pendingFiles,
+        ..._playCache.values.map((e) => e.filePath),
         ..._downloads.values.map((e) => e.filePath).whereType<String>(),
       });
       if (revision != _scanRevision) return;
       final occupied = {
         ..._pendingFiles,
+        ..._playCache.values.map((e) => e.filePath),
         ..._downloads.values.map((e) => e.filePath),
       };
       _discovered.clear();
@@ -305,7 +312,11 @@ class DownloadController extends ChangeNotifier {
     super.dispose();
   }
 
-  void _loadPlayCache(SharedPreferences prefs) {
+  // 同一路径不能同时归下载和可清理缓存管理。冲突项必须从缓存索引持久移除，
+  // 否则移除旧下载记录并重启后，下一次清缓存仍可能误删保留的文件。
+  bool _loadPlayCache(SharedPreferences prefs) {
+    final managed = _downloads.values.map((e) => e.filePath).toSet();
+    var conflict = false;
     for (final item in _indexRows(prefs, _playCacheIndexKey)) {
       try {
         final cacheKey = item['cacheKey'] as String?;
@@ -314,6 +325,10 @@ class DownloadController extends ChangeNotifier {
             path.isEmpty ||
             cacheKey == null ||
             cacheKey.isEmpty) {
+          continue;
+        }
+        if (managed.contains(path)) {
+          conflict = true;
           continue;
         }
         _playCache[cacheKey] = PlayCacheEntry(
@@ -330,6 +345,7 @@ class DownloadController extends ChangeNotifier {
         debugPrint('[Download] 跳过损坏的播放缓存记录: $error');
       }
     }
+    return conflict;
   }
 
   Iterable<Map<String, dynamic>> _indexRows(
@@ -355,6 +371,7 @@ class DownloadController extends ChangeNotifier {
             'quality': e.quality.apiValue,
             'filePath': e.filePath,
             'downloadedAt': e.downloadedAt?.toIso8601String(),
+            if (e.ownership != null) 'ownership': e.ownership!.toCache(),
           },
         )
         .toList();
@@ -480,8 +497,15 @@ class DownloadController extends ChangeNotifier {
     return total;
   }
 
-  /// 获取播放缓存目录大小（字节）。
-  Future<int> getPlayCacheDirSize() => _service.getPlayCacheDirSize();
+  /// 统计范围与清理范围一致，不把同目录的其他文件算入缓存。
+  Future<int> getPlayCacheDirSize() async {
+    await initialize();
+    var bytes = 0;
+    for (final path in _playCache.values.map((e) => e.filePath).toSet()) {
+      bytes += await _fileSizeForPlayback(path) ?? 0;
+    }
+    return bytes;
+  }
 
   // ===== 下载操作 =====
 
@@ -641,6 +665,8 @@ class DownloadController extends ChangeNotifier {
   ) async {
     final key = _downloadKey(song);
     String? created;
+    String? lyricsSha256;
+    DownloadOwnership? ownership;
     try {
       final path = await _service.download(
         song: song,
@@ -669,12 +695,14 @@ class DownloadController extends ChangeNotifier {
         if (_downloadAttempts[key] != attempt) return;
         final prefs = await SharedPreferences.getInstance();
         if (_downloadAttempts[key] != attempt) return;
-        await _service.writeDownloadMetadata(
+        final result = await _service.writeDownloadMetadata(
           filePath: path,
           song: metadata.song,
           lyricsText: metadata.lyrics,
           saveLyricsFile: prefs.getBool(_saveLyricsFileKey) ?? false,
         );
+        lyricsSha256 = result.lyricsSha256;
+        ownership = await DownloadOwnership.capture(path, lyricsSha256);
       } finally {
         _releaseMetadataSlot();
       }
@@ -688,6 +716,7 @@ class DownloadController extends ChangeNotifier {
         progress: 1,
         filePath: path,
         downloadedAt: DateTime.now(),
+        ownership: ownership,
       );
       notifyListeners();
       await _persistDownloads();
@@ -705,7 +734,12 @@ class DownloadController extends ChangeNotifier {
         try {
           // 服务层只返回本次新建的路径；取消后回收本次文件，保留之前的下载。
           if (_downloadAttempts[key] != attempt) {
-            await _service.deleteFile(created);
+            if (ownership != null) {
+              await ownership.remove(created);
+            } else {
+              await _service.deleteFile(created);
+              await DownloadOwnership.removeLyrics(created, lyricsSha256);
+            }
           }
         } on Exception catch (error) {
           debugPrint('[Download] 无法清理已取消文件: $error');
@@ -819,37 +853,49 @@ class DownloadController extends ChangeNotifier {
     await _service.cancel(transferKey);
   }
 
-  /// 删除单个已下载歌曲。
-  Future<void> deleteDownload(Song song) async {
+  /// 返回是否实际删除音频。旧索引没有归属凭据，仅移除记录。
+  Future<bool> deleteDownload(Song song, {DownloadEntry? expected}) async {
+    if (song.source == SongSource.local) return false;
     final key = _downloadKey(song);
     final entry = _downloads[key];
-    if (entry?.status != DownloadStatus.downloaded ||
-        song.source == SongSource.local) {
-      return;
+    if (entry == null ||
+        entry.status != DownloadStatus.downloaded ||
+        (expected != null && !identical(entry, expected))) {
+      return false;
     }
-    await _service.deleteFile(entry!.filePath!);
-    if (identical(_downloads[key], entry)) _downloads.remove(key);
-    notifyListeners();
-    await _persistDownloads();
+    final retained = await _removeDownloads({key: entry});
+    return retained == 0;
   }
 
-  /// 清空所有已下载歌曲。
-  Future<void> clearAllDownloads() async {
-    final completed = _downloads.entries
-        .where((e) => e.value.status == DownloadStatus.downloaded)
-        .toList();
+  /// 清空当前已完成的下载，返回保留音频的记录数。
+  Future<int> clearAllDownloads() async {
+    if (!_downloadIndexReady.isCompleted) await initialize();
+    return _removeDownloads({
+      for (final item in _downloads.entries)
+        if (item.value.status == DownloadStatus.downloaded)
+          item.key: item.value,
+    });
+  }
+
+  Future<int> _removeDownloads(Map<String, DownloadEntry> entries) async {
+    var retained = 0;
     try {
-      for (final entry in completed) {
-        if (!identical(_downloads[entry.key], entry.value)) continue;
-        await _service.deleteFile(entry.value.filePath!);
-        if (identical(_downloads[entry.key], entry.value)) {
-          _downloads.remove(entry.key);
+      for (final item in entries.entries) {
+        final entry = item.value;
+        if (!identical(_downloads[item.key], entry)) continue;
+        final deleted = await entry.ownership?.remove(entry.filePath!) ?? false;
+        if (!deleted) retained++;
+        if (identical(_downloads[item.key], entry)) _downloads.remove(item.key);
+        if (identical(_unavailable[item.key], entry)) {
+          _unavailable.remove(item.key);
         }
       }
     } finally {
       notifyListeners();
       await _persistDownloads();
+      if (retained > 0) await rescanDownloads();
     }
+    return retained;
   }
 
   // ===== 播放缓存 =====
@@ -925,11 +971,16 @@ class DownloadController extends ChangeNotifier {
 
   /// 清空所有播放缓存。
   Future<void> clearPlayCache() async {
+    if (!_downloadIndexReady.isCompleted) await initialize();
     await cancelActivePlayCache();
-    await _service.clearPlayCacheDir();
-    _playCache.clear();
-    notifyListeners();
-    await _persistPlayCache();
+    try {
+      for (final entry in _playCache.values.toList()) {
+        await _removeCachedFile(entry);
+      }
+    } finally {
+      notifyListeners();
+      await _persistPlayCache();
+    }
   }
 
   /// 删除单首播放缓存。
@@ -937,10 +988,17 @@ class DownloadController extends ChangeNotifier {
     final key = _service.cacheKeyFor(song, quality);
     final entry = _playCache[key];
     if (entry != null) {
-      await _service.deleteFile(entry.filePath);
-      _playCache.remove(key);
+      await _removeCachedFile(entry);
       notifyListeners();
       await _persistPlayCache();
+    }
+  }
+
+  Future<void> _removeCachedFile(PlayCacheEntry entry) async {
+    if (!identical(_playCache[entry.cacheKey], entry)) return;
+    await _service.deleteCacheFile(entry.filePath);
+    if (identical(_playCache[entry.cacheKey], entry)) {
+      _playCache.remove(entry.cacheKey);
     }
   }
 
