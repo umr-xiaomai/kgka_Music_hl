@@ -24,6 +24,8 @@ bool isMediaOutput(AudioDevice device) {
   };
 }
 
+bool _isSco(AudioDevice device) => device.type == AudioDeviceType.bluetoothSco;
+
 /// 音频路由快照：某一时刻「媒体输出走哪里」的安全归类。
 ///
 /// 不直接暴露设备列表，只暴露闸门关心的三个信号：
@@ -42,27 +44,26 @@ class AudioRouteSnapshot {
     this.hasExternalOutput = false,
     this.hasCallOnlyBluetooth = false,
     this.externalDeviceIds = const {},
-  });
+  }) : _scoIds = const {};
 
   /// 无路由信息（平台不支持/查询失败）。闸门不做路由拦截。
-  const AudioRouteSnapshot.unknown()
-    : known = false,
-      hasExternalOutput = false,
-      hasCallOnlyBluetooth = false,
-      externalDeviceIds = const {};
+  const AudioRouteSnapshot.unknown() : this(known: false);
 
   /// 从 audio_session 报告的设备集合派生快照。
-  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) {
-    final external = devices.where(isMediaOutput).toSet();
-    final hasSco = devices.any((d) => d.type == AudioDeviceType.bluetoothSco);
-    return AudioRouteSnapshot(
-      known: true,
-      hasExternalOutput: external.isNotEmpty,
-      hasCallOnlyBluetooth: hasSco && external.isEmpty,
-      externalDeviceIds: external.map((d) => d.id).toSet(),
-    );
-  }
+  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) =>
+      AudioRouteSnapshot._devices(
+        devices.where(isMediaOutput).map((d) => d.id).toSet(),
+        devices.where(_isSco).map((d) => d.id).toSet(),
+      );
 
+  // SCO 表示通话设备存在，不能据此推断通话开始或结束。媒体输出和
+  // 通话端点可能分别移除，即使两者共存也要保留各自的标识。
+  AudioRouteSnapshot._devices(this.externalDeviceIds, this._scoIds)
+    : known = true,
+      hasExternalOutput = externalDeviceIds.isNotEmpty,
+      hasCallOnlyBluetooth = externalDeviceIds.isEmpty && _scoIds.isNotEmpty;
+
+  final Set<String> _scoIds;
   final bool known;
   final bool hasExternalOutput;
   final bool hasCallOnlyBluetooth;
@@ -189,7 +190,7 @@ class AudioRouteMonitor {
       if (_disposed) return;
 
       // 枚举失败时不新增订阅，避免设备事件反复触发失败查询。
-      final before = _current;
+      final initialSerial = _querySerial;
       final AudioRouteSnapshot initial;
       try {
         initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
@@ -204,7 +205,7 @@ class AudioRouteMonitor {
       // 枚举成功后才认定 session 可用：此后的 refresh() 才允许查询设备。
       _session = session;
       // 枚举期间收到断连通知时，迟到的初始快照不能恢复旧输出。
-      if (identical(_current, before)) _current = initial;
+      if (initialSerial == _querySerial) _current = initial;
       _changesController.add(AudioRouteChange(
         snapshot: _current,
         reason: AudioRouteChangeReason.snapshot,
@@ -248,10 +249,25 @@ class AudioRouteMonitor {
       'removed=${event.devicesRemoved.map((d) => d.type.name).join(',')}',
     );
     final removedExternal = event.devicesRemoved.any(isMediaOutput);
-    final addedOutput = event.devicesAdded.any((d) => d.isOutput);
-
+    final addedOutput = event.devicesAdded.any(isMediaOutput);
+    final scoChanged =
+        event.devicesAdded.any(_isSco) || event.devicesRemoved.any(_isSco);
+    if (scoChanged) {
+      // 设备增删事件先于系统枚举更新。仅更新限制，不发出暂停或恢复信号。
+      final ids = _current._scoIds.toSet()
+        ..removeAll(event.devicesRemoved.where(_isSco).map((d) => d.id))
+        ..addAll(event.devicesAdded.where(_isSco).map((d) => d.id));
+      _current = AudioRouteSnapshot._devices(_current.externalDeviceIds, ids);
+      _changesController.add(
+        AudioRouteChange(
+          snapshot: _current,
+          reason: AudioRouteChangeReason.snapshot,
+          context: 'sco-changed',
+        ),
+      );
+    }
+    // 仅通话端点变化不能打断正在进行的媒体断连检查或重连确认。
     if (!removedExternal && !addedOutput) return;
-    // 设备列表可能仍是旧值，先使已经发出的查询失效。
     _querySerial++;
     _additionConfirm?.cancel();
     if (removedExternal) {
@@ -271,7 +287,7 @@ class AudioRouteMonitor {
     _pendingAdditions.addAll(
       event.devicesAdded.where(isMediaOutput).map((d) => d.id),
     );
-    if (addedOutput || _pendingAdditions.isNotEmpty) {
+    if (_pendingAdditions.isNotEmpty) {
       _additionConfirm = Timer(confirmationDelay, () {
         if (_disposed) return;
         unawaited(_refreshSnapshot(additions: _pendingAdditions.toSet()));
@@ -289,13 +305,7 @@ class AudioRouteMonitor {
       '[KA Music][route] applyRemoval removed=${removedIds.join(',')} '
       'remaining=${remaining.length}',
     );
-    final snapshot = AudioRouteSnapshot(
-      known: true,
-      hasExternalOutput: remaining.isNotEmpty,
-      hasCallOnlyBluetooth:
-          remaining.isNotEmpty ? false : _current.hasCallOnlyBluetooth,
-      externalDeviceIds: remaining,
-    );
+    final snapshot = AudioRouteSnapshot._devices(remaining, _current._scoIds);
     _current = snapshot;
     _changesController.add(AudioRouteChange(
       snapshot: snapshot,
@@ -307,12 +317,9 @@ class AudioRouteMonitor {
   }
 
   void _emitAbandoned(String context) {
-    final snapshot = AudioRouteSnapshot(
-      known: _current.known,
-      hasExternalOutput: false,
-      hasCallOnlyBluetooth: _current.hasCallOnlyBluetooth,
-      externalDeviceIds: const {},
-    );
+    final snapshot = _current.known
+        ? AudioRouteSnapshot._devices(const {}, _current._scoIds)
+        : const AudioRouteSnapshot.unknown();
     _current = snapshot;
     _changesController.add(AudioRouteChange(
       snapshot: snapshot,
@@ -325,23 +332,22 @@ class AudioRouteMonitor {
     final session = _session;
     if (session == null || _disposed) return _current;
     final serial = ++_querySerial;
+    final before = _current;
     try {
       final devices = await session.getDevices();
       if (_disposed || serial != _querySerial) return _current;
-      // 确认新增时只接受已知输出或本轮实际新增的媒体设备。仅加入 SCO 时，
-      // 系统可能仍列出已断开的 A2DP，不能据此恢复旧路由或自动播放。
-      final snapshot = AudioRouteSnapshot.fromDevices(
-        additions == null
-            ? devices
-            : devices
-                  .where(
-                    (d) =>
-                        !isMediaOutput(d) ||
-                        additions.contains(d.id) ||
-                        _current.externalDeviceIds.contains(d.id),
-                  )
-                  .toSet(),
-      );
+      // 媒体重连只确认已知或刚加入的设备。查询期间如有 SCO 事件，
+      // 采用事件更新后的通话端点，仍使用查询结果判断媒体输出是否丢失。
+      final reported = AudioRouteSnapshot.fromDevices(devices);
+      final mediaIds = additions == null
+          ? reported.externalDeviceIds
+          : reported.externalDeviceIds.intersection({
+              ..._current.externalDeviceIds,
+              ...additions,
+            });
+      final snapshot = additions == null && identical(before, _current)
+          ? reported
+          : AudioRouteSnapshot._devices(mediaIds, _current._scoIds);
       _current = snapshot;
       final ready =
           additions != null &&

@@ -105,10 +105,20 @@ class _Session extends Fake implements AudioSession {
       type: AudioDeviceType.bluetoothSco,
     );
     currentDevices = {...currentDevices, device};
-    devicesChanged.add(AudioDevicesChangedEvent(
-      devicesAdded: {device},
-      devicesRemoved: const {},
-    ));
+    devicesChanged.add(
+      AudioDevicesChangedEvent(
+        devicesAdded: {device},
+        devicesRemoved: const {},
+      ),
+    );
+  }
+
+  void removeScoOnlyDevice() {
+    final removed = currentDevices.where((d) => d.id == 'bt-sco').toSet();
+    currentDevices = currentDevices.difference(removed);
+    devicesChanged.add(
+      AudioDevicesChangedEvent(devicesAdded: const {}, devicesRemoved: removed),
+    );
   }
 
   static bool _isMediaOutputDevice(AudioDevice d) {
@@ -1251,6 +1261,42 @@ void main() {
       // 耳机回连：被推迟的恢复唤醒。
       routeSession.addBluetoothMediaDevice();
       await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+      expect(routeHandler.automaticPlays, 1);
+    });
+
+    test('无来电时移除通话蓝牙不触发起播，手动播放后能自动切歌', () async {
+      await Future<void>.delayed(Duration.zero);
+      routePlayer.autoPlayOnDeviceConnected = true;
+      routeSession.addScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      routeSession.removeScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(routeHandler.automaticPlays, 0);
+
+      await routePlayer.playSong(localA, queue: [localA, localB]);
+      expect(routeHandler.audioPlayer.playing, isTrue);
+      routeHandler.audioPlayer.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(routeHandler.loadedSong, same(localB));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+    });
+
+    test('扬声器播放被来电打断，通话蓝牙移除后仍等焦点归还才恢复一次', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.interrupt(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      routeSession.addScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      routeSession.removeScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.automaticPlays, 0);
+
+      routeSession.interrupt(false);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(routeHandler.audioPlayer.playing, isTrue);
       expect(routeHandler.automaticPlays, 1);
     });
