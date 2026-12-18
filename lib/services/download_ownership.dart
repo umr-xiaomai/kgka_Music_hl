@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'download_metadata_writer.dart';
+import 'file_sha256.dart';
 
 /// 只在本次下载传输完成及标签校验落盘后生成或推进。扫描和加载旧索引都不能补发删除权。
 class DownloadOwnership {
@@ -47,35 +48,6 @@ class DownloadOwnership {
     'lyricsSha256': ?lyrics,
   };
 
-  // 分块计算，避免把整首无损音频读入内存或阻塞播放界面。
-  static Future<String> _digest(String path, {Duration? idleTimeout}) =>
-      idleTimeout == null
-      ? Isolate.run(() => _digestSync(path))
-      : Isolate.run(() async {
-          final stream = File(path).openRead().timeout(idleTimeout);
-          return (await sha256.bind(stream).first).toString();
-        });
-
-  static String _digestSync(String path) {
-    final file = File(path).openSync();
-    final results = <Digest>[];
-    final sink = sha256.startChunkedConversion(
-      ChunkedConversionSink<Digest>.withCallback(results.addAll),
-    );
-    final buffer = Uint8List(256 * 1024);
-    try {
-      while (true) {
-        final read = file.readIntoSync(buffer);
-        if (read == 0) break;
-        sink.addSlice(buffer, 0, read, false);
-      }
-      sink.close();
-    } finally {
-      file.closeSync();
-    }
-    return results.single.toString();
-  }
-
   static bool sameFileStat(FileStat a, FileStat b) =>
       a.type == FileSystemEntityType.file &&
       b.type == FileSystemEntityType.file &&
@@ -100,7 +72,7 @@ class DownloadOwnership {
     if (before == null) {
       throw FileSystemException('Not a regular file', path);
     }
-    final digest = await _digest(path, idleTimeout: idleTimeout);
+    final digest = await fileSha256(path, idleTimeout: idleTimeout);
     final after = await regularFileStat(path);
     if (after == null || !sameFileStat(before, after)) {
       throw FileSystemException('File changed while hashing', path);
@@ -116,7 +88,7 @@ class DownloadOwnership {
   }) async {
     final before = await regularFileStat(path);
     if (before == null) return null;
-    if (await _digest(path, idleTimeout: idleTimeout) != expectedDigest) {
+    if (await fileSha256(path, idleTimeout: idleTimeout) != expectedDigest) {
       return null;
     }
     final after = await regularFileStat(path);
@@ -235,7 +207,7 @@ class DownloadOwnership {
     final baselinePath = baseline.path;
     final results = await Future.wait<Object?>([
       Isolate.run(() => _compareFilesSync(targetPath, baselinePath).equal),
-      _digest(staged.path),
+      fileSha256(staged.path),
     ]);
     if (results[0] != true) return null;
     if (isAborted?.call() == true) return null;

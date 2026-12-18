@@ -117,6 +117,7 @@ class _HookedDownloadService extends DownloadService {
   @override
   Future<DownloadMetadataResult> writeDownloadMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
@@ -128,6 +129,7 @@ class _HookedDownloadService extends DownloadService {
     if (gate != null) await gate.future;
     return super.writeDownloadMetadata(
       filePath: filePath,
+      sourcePath: sourcePath,
       song: song,
       lyricsText: lyricsText,
       saveLyricsFile: saveLyricsFile,

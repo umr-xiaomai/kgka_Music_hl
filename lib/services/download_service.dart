@@ -544,11 +544,13 @@ class DownloadService {
   /// Playback cache files remain untouched and do not fetch metadata or lyrics.
   Future<DownloadMetadataResult> writeDownloadMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
   }) => DownloadMetadataWriter.write(
     filePath: filePath,
+    sourcePath: sourcePath,
     song: song,
     lyricsText: lyricsText,
     saveLyricsFile: saveLyricsFile,
@@ -590,11 +592,8 @@ class DownloadService {
 
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
-    final file = File(path);
-    if (await file.exists()) {
-      return await file.length();
-    }
-    return 0;
+    final stat = await FileStat.stat(path);
+    return stat.type == FileSystemEntityType.file ? stat.size : 0;
   }
 
   static const _cacheIoConcurrency = 8;

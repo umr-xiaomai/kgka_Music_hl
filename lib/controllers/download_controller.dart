@@ -222,7 +222,8 @@ class DownloadController extends ChangeNotifier {
     // 其次使用与当前音质一致的播放缓存。
     final cache = _index.playCache[key];
     if (cache != null) {
-      if (await _isProtectedDownloadPath(cache.filePath)) {
+      final protected = _isProtectedDownloadPath(cache.filePath);
+      if (protected is Future<bool> ? await protected : protected) {
         if (identical(_index.playCache[key], cache)) {
           _index.playCache.remove(key);
           notifyListeners();
@@ -231,15 +232,14 @@ class DownloadController extends ChangeNotifier {
         return null;
       }
       final size = await _files.size(cache.filePath);
+      if (!identical(_index.playCache[key], cache)) return null;
       if (size != null && size > 0) {
         return cache.filePath;
       }
       if (size == null) return null;
-      if (identical(_index.playCache[key], cache)) {
-        _index.playCache.remove(key);
-        notifyListeners();
-        await _persistPlayCache();
-      }
+      _index.playCache.remove(key);
+      notifyListeners();
+      await _persistPlayCache();
     }
     return null;
   }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -13,21 +14,19 @@ class Id3TagWriter {
   /// 向目标 MP3 文件写入 ID3v2.3 元数据。
   static Future<bool> injectMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     Uint8List? coverBytes,
     String? lyricsText,
     bool fetchCover = true,
   }) async {
-    final file = File(filePath);
+    final file = File(sourcePath ?? filePath);
     final tmpFile = File('$filePath.tag.tmp');
-    if (!await file.exists()) {
-      return false;
-    }
 
     try {
       // Never prepend ID3 to FLAC/AAC bytes, even when named .mp3 by a quality
       // fallback. The container-specific writer must handle those instead.
-      final format = await inspectAudioFile(filePath);
+      final format = await inspectAudioFile(sourcePath ?? filePath);
       if (format.format != AudioFileFormat.mp3) return false;
       Uint8List? imageBytes = coverBytes;
       if (fetchCover &&
@@ -72,31 +71,9 @@ class Id3TagWriter {
       final header = _buildId3Header(frames.length);
       final newTagBytes = Uint8List.fromList([...header, ...frames]);
 
-      // 读取原文件并跳过可能存在的旧 ID3v2 标签
-      final sourceBytes = await file.readAsBytes();
-      final audioOffset = format.offset;
-      // ID3v1 has no Unicode encoding marker; stale GBK/Latin-1 album names in
-      // that trailer can override the new Unicode tags in other music players.
-      var audioEnd = sourceBytes.length;
-      if (audioEnd - audioOffset >= 128 &&
-          ascii.decode(
-                sourceBytes.sublist(audioEnd - 128, audioEnd - 125),
-                allowInvalid: true,
-              ) ==
-              'TAG') {
-        audioEnd -= 128;
-      }
-
-      // 写入临时文件后重命名
-      final sink = tmpFile.openWrite();
-      try {
-        sink.add(newTagBytes);
-        sink.add(sourceBytes.sublist(audioOffset, audioEnd));
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
-
+      await Isolate.run(
+        () => _writeTaggedAudio(file, tmpFile, newTagBytes, format.offset),
+      );
       await tmpFile.rename(filePath);
       return true;
     } catch (e) {
@@ -106,6 +83,48 @@ class Id3TagWriter {
       try {
         if (await tmpFile.exists()) await tmpFile.delete();
       } catch (_) {}
+    }
+  }
+
+  // 在后台分块复制音频帧，避免在界面线程上分配两份整曲数据。
+  static void _writeTaggedAudio(
+    File source,
+    File destination,
+    Uint8List tag,
+    int start,
+  ) {
+    final reader = source.openSync();
+    try {
+      var end = reader.lengthSync();
+      // ID3v1 没有编码标识，旧的非 Unicode 标签可能覆盖新的中文元数据。
+      if (end - start >= 128) {
+        reader.setPositionSync(end - 128);
+        if (ascii.decode(reader.readSync(3), allowInvalid: true) == 'TAG') {
+          end -= 128;
+        }
+      }
+      reader.setPositionSync(start);
+      var remaining = end - start;
+      if (remaining <= 0) throw const FormatException('Missing audio frames');
+      final buffer = Uint8List(remaining.clamp(1, 256 * 1024));
+      final writer = destination.openSync(mode: FileMode.writeOnly);
+      try {
+        writer.writeFromSync(tag);
+        while (remaining > 0) {
+          final read = reader.readIntoSync(
+            buffer,
+            0,
+            remaining.clamp(0, buffer.length),
+          );
+          if (read == 0) throw const FormatException('Truncated MP3');
+          writer.writeFromSync(buffer, 0, read);
+          remaining -= read;
+        }
+      } finally {
+        writer.closeSync();
+      }
+    } finally {
+      reader.closeSync();
     }
   }
 

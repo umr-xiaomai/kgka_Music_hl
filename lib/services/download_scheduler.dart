@@ -226,7 +226,9 @@ class DownloadScheduler {
       late final File baseline;
       try {
         workDir = await File(path).parent.createTemp('.ka_pending_');
-        baseline = File('${workDir.path}${Platform.pathSeparator}.baseline');
+        baseline = File(
+          '${workDir.path}${Platform.pathSeparator}${_baseName(path)}',
+        );
         // 先建立隔离基线副本证明归属，再通知撤销旧缓存；即使捕获失败或已取消也要撤销冲突缓存。
         initialStat = await DownloadOwnership.stageBaseline(path, baseline);
         verifiedBaseline = baseline;
@@ -257,13 +259,11 @@ class DownloadScheduler {
             !DownloadOwnership.sameFileStat(initialStat, preWriteStat)) {
           throw StateError('下载文件已被外部修改');
         }
-        final workAudio = File(
-          '${workDir.path}${Platform.pathSeparator}${_baseName(path)}',
-        );
-        await baseline.copy(workAudio.path);
-        if (_downloadAttempts[key] != attempt) return;
+        // 标签写入器从只读基线构造成品，避免再复制整首音频。
+        final workAudio = File('${baseline.path}.tagged');
         final result = await _service.writeDownloadMetadata(
           filePath: workAudio.path,
+          sourcePath: baseline.path,
           song: metadata.song,
           lyricsText: metadata.lyrics,
           saveLyricsFile: saveLyricsFile,

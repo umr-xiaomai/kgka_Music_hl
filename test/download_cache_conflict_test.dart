@@ -83,6 +83,7 @@ class _SharedDirDownloadService extends DownloadService {
   @override
   Future<DownloadMetadataResult> writeDownloadMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
@@ -93,6 +94,7 @@ class _SharedDirDownloadService extends DownloadService {
     await finalizeGate?.future;
     return super.writeDownloadMetadata(
       filePath: filePath,
+      sourcePath: sourcePath,
       song: song,
       lyricsText: lyricsText,
       saveLyricsFile: saveLyricsFile,
@@ -157,6 +159,40 @@ void main() {
   });
 
   group('R01 下载与播放缓存目录重合保护', () {
+    test('查询文件大小期间缓存已被删除，即使返回旧大小也不再交付路径', () async {
+      final sharedDir = await Directory.systemTemp.createTemp('ka_r01_lookup_');
+      addTearDown(() => sharedDir.delete(recursive: true));
+      SharedPreferences.setMockInitialValues({
+        'settings.custom_download_dir': sharedDir.path,
+      });
+      final service = _SharedDirDownloadService(
+        downloadRoot: sharedDir,
+        cacheRoot: sharedDir,
+      );
+      addTearDown(service.dispose);
+      final controller = DownloadController(service, _TestApi(server.port));
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.cacheForPlayback(
+        songA,
+        quality,
+        'http://127.0.0.1:${server.port}/song_a',
+      );
+
+      final path = controller.playCacheEntries.single.filePath;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      service.fileSizeEntered[path] = entered;
+      service.fileSizeGates[path] = release;
+      service.fileSizeForcedResult[path] = audioBytes.length;
+
+      final lookup = controller.localPathFor(songA, quality);
+      await entered.future;
+      await controller.deletePlayCache(songA, quality);
+      release.complete();
+      expect(await lookup, isNull);
+    });
+
     test('系统移除缓存文件后用户下载复用同路径，运行中与冷启动清空缓存均不误删下载', () async {
       final sharedDir = await Directory.systemTemp.createTemp('ka_r01_main_');
       addTearDown(() => sharedDir.delete(recursive: true));

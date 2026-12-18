@@ -28,19 +28,23 @@ class DownloadMetadataResult {
 
 /// Finalize user downloads before publishing them in the download index.
 class DownloadMetadataWriter {
+  /// [sourcePath] 指定只读输入，省略时保留原地更新行为。
+  /// 独立输出位于任务专属目录，只有成功写入标签才生成音频成品。
   static Future<DownloadMetadataResult> write({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
     Uint8List? coverBytes,
   }) async {
+    final input = sourcePath ?? filePath;
     var tagsWritten = false;
     var effectiveSong = song;
     var effectiveLyrics = lyricsText;
     Uint8List? cover = coverBytes;
     try {
-      final format = await inspectAudioFile(filePath);
+      final format = await inspectAudioFile(input);
       if (format.format != AudioFileFormat.unsupported &&
           cover == null &&
           song.coverUrl?.isNotEmpty == true) {
@@ -61,7 +65,7 @@ class DownloadMetadataWriter {
           effectiveSong.albumName?.isNotEmpty != true) {
         try {
           final original = await Isolate.run(() {
-            final tags = readMetadata(File(filePath), getImage: true);
+            final tags = readMetadata(File(input), getImage: true);
             return (
               album: tags.album,
               lyrics: tags.lyrics,
@@ -100,6 +104,7 @@ class DownloadMetadataWriter {
         case AudioFileFormat.mp3:
           tagsWritten = await Id3TagWriter.injectMetadata(
             filePath: filePath,
+            sourcePath: input,
             song: effectiveSong,
             coverBytes: cover,
             lyricsText: effectiveLyrics,
@@ -108,6 +113,7 @@ class DownloadMetadataWriter {
         case AudioFileFormat.flac:
           tagsWritten = await FlacTagWriter.injectMetadata(
             filePath: filePath,
+            sourcePath: input,
             song: effectiveSong,
             coverBytes: cover,
             lyricsText: effectiveLyrics,
