@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Flutter-3.11+-02569B?logo=flutter&logoColor=white" alt="Flutter" />
+  <img src="https://img.shields.io/badge/Flutter-3.47.2-02569B?logo=flutter&logoColor=white" alt="Flutter" />
   <img src="https://img.shields.io/badge/Dart-3.11+-0175C2?logo=dart&logoColor=white" alt="Dart" />
-  <img src="https://img.shields.io/badge/Version-2.0.5-4CAF50" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-4.0.0-4CAF50" alt="Version" />
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License" />
 </p>
 
@@ -138,7 +138,7 @@ QQ 导入支持短链接和歌单详情链接，直接读取公开歌单并分�
 
 | 类别 | 技术 |
 |---|---|
-| **框架** | Flutter (SDK ^3.11.5) |
+| **框架** | Flutter（CI 使用 3.47.2） |
 | **语言** | Dart |
 | **音频播放** | `just_audio` — 低延迟音频引擎 |
 | **后台播放** | `audio_service` — 通知栏控制 & 后台保活 |
@@ -174,7 +174,7 @@ QQ 导入支持短链接和歌单详情链接，直接读取公开歌单并分�
 └─────────────────────────────────────┘
 ```
 
-- **分层清晰** — UI → Controller → Service → Core，单向依赖
+- **主要依赖方向** — UI → Controller → Service → Core。页面直接调用 API 和平台服务的例外见[架构与变更边界](docs/architecture/overview.md)
 - **手动 DI** — 构造函数注入，无第三方 DI 框架
 - **SWR 缓存** — 先返回缓存数据，后台刷新，失败回退缓存
 - **自动重试** — 网络请求指数退避重试（2 次，500ms/1s）
@@ -186,8 +186,8 @@ QQ 导入支持短链接和歌单详情链接，直接读取公开歌单并分�
 
 ### 环境要求
 
-- Flutter SDK >= 3.11.5
-- Dart SDK >= 3.11.5
+- 推荐 Flutter 3.47.2，与仓库 CI 保持一致。Dart SDK 约束为 `^3.11.5`
+- Git LFS。Android 构建使用 JDK 17、Android SDK 37 和 Build Tools
 - Android Studio / VS Code
 - 目标平台对应的 SDK
 
@@ -195,11 +195,12 @@ QQ 导入支持短链接和歌单详情链接，直接读取公开歌单并分�
 
 ```bash
 # 克隆仓库
-git clone <repo-url>
-cd kgka_music_hl
+git clone https://github.com/umr-xiaomai/kgka_Music_hl.git
+cd kgka_Music_hl
+git lfs pull
 
 # 安装依赖
-flutter pub get
+flutter pub get --enforce-lockfile
 
 # 运行（选择目标平台）
 flutter run          # 自动检测设备
@@ -213,7 +214,9 @@ flutter run -d chrome
 
 ### 参与开发
 
-参阅[协作与验收](CONTRIBUTING.md)。本地和 Android CI 共用 `bash tool/check.sh`，加 `--apk` 可在检查通过后构建安装包。
+从[开发与交付](CONTRIBUTING.md)开始。按[产品场景](docs/product/music-flows.md)确定目标，检查[模块依赖](docs/architecture/overview.md)和[当前风险](docs/roadmap/audit.md)，再按[验收指南](docs/testing/acceptance.md)复核实际效果。
+
+在仓库根目录运行 `bash tool/check.sh`。Android 交付使用 `bash tool/check.sh --apk`，包含前述检查、构建、验签和包名核对。正式交付前另查[发布与恢复](docs/release/checklist.md)。
 
 ### 本地歌词回归测试
 
@@ -251,7 +254,7 @@ flutter run --dart-define=KA_MUSIC_API_BASE_URL=https://your-api.com
 lib/
 ├── main.dart                 # 应用入口
 ├── assets/
-│   └── logo.jpg              # App Logo
+│   └── logo.png              # App Logo
 ├── config/
 │   └── app_config.dart       # 全局配置（API 地址、缓存大小等）
 ├── core/

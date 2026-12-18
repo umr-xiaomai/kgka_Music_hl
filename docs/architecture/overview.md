@@ -1,0 +1,48 @@
+# KA Music 架构与变更边界
+
+修改功能前，从[用户场景](../product/music-flows.md)确定入口，沿下表找到状态的写入点、读取方和失败时需要保留的数据。下文先描述当前实现，最后列出后续改动的建议。
+
+## 应用如何启动
+
+[main.dart](../../lib/main.dart) 创建 `ApiClient`、`MusicApi`、`MusicAudioHandler` 和主题，加载启动偏好。`_KaMusicAppState.initState` 创建缓存和下载服务及各业务控制器，把下载、本地音乐和数据缓存接入播放器。
+
+- 会话恢复与下载索引恢复各自启动。界面在会话恢复结束且未登录时进入登录页，其余情况显示 [AppShell](../../lib/ui/pages/app_shell.dart)。不能假设首页出现就代表全部数据已就绪。
+- 播放恢复先清理 Windows 本地播放别名缓存，再读取队列。若期间用户主动点歌，`restoreQueueState` 用请求序号拒绝过时结果。启用首页推荐自启时，由首页接手播放。
+- 应用返回前台时重新检查音频读取权限，权限变化才触发下载目录重扫。手动授权和主动扫描另有入口。
+
+## 业务状态与调用方
+
+| 业务 | 谁管理状态 | 主要调用路径与核对点 |
+| --- | --- | --- |
+| 登录、资料与收藏 | [AuthController](../../lib/controllers/auth_controller.dart) 管理会话、个人资料、歌单摘要和喜欢列表 | 登录页、歌曲收藏按钮和系统媒体控件共用会话。切换账号时核对旧请求能否回写，见[收藏反馈测试](../../test/favorite_feedback_test.dart) |
+| 发现、搜索与云盘 | 首页、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。首页先读缓存再刷新，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
+| 歌单详情与导入 | [歌单页](../../lib/ui/pages/playlist_detail_page.dart)管理曲目、选择和分页，`AuthController` 刷新用户歌单 | [导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)调用 [PlaylistImportService](../../lib/services/playlist_import_service.dart) 匹配和写入。分别核对匹配结果、远端写入和刷新后的列表 |
+| 播放、队列与歌词 | [PlayerController](../../lib/controllers/player_controller.dart) 管理当前歌曲、队列、播放意图与歌词。歌词组件保留浏览选句 | [MusicAudioHandler](../../lib/services/music_audio_handler.dart) 连接 `audio_service` 和 `just_audio`。页面和系统控制都能触发播放，焦点、耳机状态和主动暂停共同决定能否恢复出声 |
+| 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、只读发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
+| 偏好、历史与统计 | [ThemeController](../../lib/controllers/theme_controller.dart) 管理主题和方向，搜索偏好由 `SearchUiSettings` 管理 | 播放器分别调用 `PlaybackHistoryService`、`PlaybackStatsService` 保存历史与统计。清理数据缓存时需单独核对这些记录 |
+
+## 两条跨模块路径
+
+**点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次查找匹配当前音质的缓存。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。
+
+**音源到歌词**　`PlayerController.loadLyrics` 按歌曲来源选择路径。在线歌曲先读歌词缓存再请求刷新，下载到本地播放仍保留其线上身份。`SongSource.local` 交给 [LocalLyricsService](../../lib/services/local_lyrics_service.dart) 查找同名 LRC、内嵌歌词及在线匹配。切歌后返回的歌词须与当前歌曲对应。修改定位时同时核对[本地歌词](../../test/local_lyrics_test.dart)及[播放页交互](../../test/player_interaction_test.dart)。
+
+## 网络与存储边界
+
+- [ApiClient](../../lib/core/api_client.dart) 的站内请求按登录状态附加会话信息，外部 `getRaw` 和 `getRawEnvelope` 不自动附加站内会话，也不更新它。普通请求会提取非空的 `data`，需要外层状态或分页字段时使用保留外层结构的方法。当前 GET 和 POST 遇到 5xx 或 `ClientException` 都可能重试两次，写操作需核对服务端能否安全接收重复请求。
+- [CacheService](../../lib/services/cache_service.dart) 优先使用 [FileCacheStore](../../lib/services/file_cache_store.dart)，兼容旧首选项中的数据。清除用户缓存与清除全部数据缓存范围不同。队列快照和进度单独使用 `playback_state` 命名空间，仍可读取旧首选项。变更持久化格式时检查[历史格式及进度归属](../../test/playback_state_test.dart)。
+- [歌曲模型](../../lib/models/music_models.dart) 同时涉及接口数据、缓存和本地文件。线上音源的歌曲标识、歌单内的曲目标识和本地路径各有用途。修改其中一个字段时，检查导入、队列恢复、移除歌曲和离线查找的读取方。
+
+## 平台接入与依赖例外
+
+仓库按页面、控制器、服务、基础库组织。实际调用还包括以下路径，评估影响时不能只沿目录层次查找。
+
+- [DeepLinkService](../../lib/services/deep_link_service.dart) 直接使用控制器和提示组件。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
+- Android [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) 注册本地音乐、深链、小部件、音效和歌词等通道。媒体库查询由控制器发起，本地封面组件也使用 `local_music` 通道。更改通道名或参数要核对原生接收端和所有 Dart 调用方。[小部件通道测试](../../test/widget_sync_service_test.dart)检查通道名，设备上的实际刷新另需验证。
+- Windows [LocalPlaybackPath](../../lib/services/local_playback_path.dart) 为非 ASCII 路径尝试[原生短路径](../../windows/runner/short_path.cpp)和临时别名。Android 的文件权限与 Windows 的路径兼容要分开验收。其他平台的能力以对应实现和运行证据为准。
+
+## 后续改动建议
+
+1. 页面保留短期交互状态。跨页面、设备或重启后仍需一致的规则，优先放到现有状态持有者。新增入口复用相同命令和结果，避免各自判断写入是否成功。
+2. 调整异步流程时先说明哪次请求有效、何时取消、过期结果能否写入磁盘，以及用户如何恢复。优先用现有入口编写能观察这些结果的测试。
+3. 拆分模块前先固定现有行为，再按可以独立验证的职责迁移。涉及共享标识、接口或存储契约的长期取舍，按[决策记录示例](decisions/0001-download-ownership.md)保留依据、限制和重评条件。
