@@ -33,7 +33,7 @@
 
 ## 系统音频与歌词同步
 
-[PlaybackAudioSession](../../lib/services/playback_audio_session.dart) 管理音频焦点订阅、路由监听、切歌静音和临时降音。两种临时音量共用原音量，静音优先。[AudioRouteMonitor](../../lib/services/audio_route_monitor.dart) 只订阅一次系统断连信号，设备枚举失败时仍能处理该信号。断连使未完成的设备查询失效，连续移除会合并设备标识。只有新增的媒体输出经枚举确认才通知重连。PlayerController 结合 [PlaybackGuard](../../lib/services/playback_guard.dart) 判断暂停原因和用户意图，延迟起播前复查对应开关。关闭自动恢复同时撤销被打断的加载请求，后续主动点歌不受影响。永久失焦后手动起播成功才解除自动切歌限制。
+[PlaybackAudioSession](../../lib/services/playback_audio_session.dart) 管理音频焦点订阅、路由监听、切歌静音和临时降音。两种临时音量共用原音量，静音优先。[AudioRouteMonitor](../../lib/services/audio_route_monitor.dart) 只订阅一次系统断连信号，设备枚举失败时仍能处理该信号。媒体断连使未完成的设备查询失效，连续移除会合并设备标识。通话设备标识与媒体输出标识分开保存。仅 SCO 增删时更新快照，不触发暂停或恢复，也不取消正在进行的媒体断连检查。只有新增的媒体输出经枚举确认才通知重连。PlayerController 结合 [PlaybackGuard](../../lib/services/playback_guard.dart) 判断暂停原因和用户意图，延迟起播前复查对应开关。关闭自动恢复同时撤销被打断的加载请求，后续主动点歌不受影响。永久失焦后手动起播成功才解除自动切歌限制。锁屏和耳机键可直接调用 `MusicAudioHandler.play`，系统来源先通过相同检查，再在引擎稳定播放、请求仍有效时通知控制器结束旧暂停状态。
 
 [歌词时间定位](../../lib/core/lyric_timeline.dart) 供封面预览与播放器共用。按时间升序寻找不晚于补偿后进度的最后一句，首句前显示首句。播放器用同一进度更新桌面歌词、系统歌词与车载标题。手机与车机点击歌词时由 `PlayerController.lyricSeekTarget` 将歌词时间加上补偿，最早跳到零。逐字行时长优先采用歌词值，缺失时再用下一句起点或曲尾估算。
 
