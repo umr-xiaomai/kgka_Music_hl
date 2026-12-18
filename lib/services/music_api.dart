@@ -1367,35 +1367,47 @@ class MusicApi {
     return result;
   }
 
+  // 两个音源都可能用 HTTP 200 返回失败。先核对响应状态，再读取列表，
+  // 避免将拒绝、错误页或缺失字段当成正常的零命中。
+  List<dynamic> _searchItems(Object? response, String type) {
+    final data = unwrapData(response);
+    final nested = asMap(data)['result'];
+    final result = nested is Map ? nested : data;
+    for (final value in {response, data, result}) {
+      if (value is! Map) continue;
+      final status = asInt(value['status']);
+      final code = asInt(value['code']);
+      final error = asInt(
+        value['error_code'] ?? value['errorCode'] ?? value['errcode'],
+      );
+      if (status == 0 ||
+          (status ?? 0) >= 400 ||
+          (code ?? 0) >= 300 ||
+          (error ?? 0) != 0 ||
+          value['success'] == false) {
+        throw ApiException('搜索服务暂时不可用');
+      }
+    }
+    if (result is List) return result;
+    final json = asMap(result);
+    final items = json['${type}s'] ?? json[type] ?? json['lists'];
+    if (items is List) return items;
+    if (asInt(json['${type}Count'] ?? json['total']) == 0) return const [];
+    throw const FormatException('缺少搜索结果列表');
+  }
+
   Future<List<Song>> searchSongs(
     String keywords, {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final raw = await _client.get('/search', {
+    final raw = await _client.getEnvelope('/search', {
       'keywords': keywords,
       'page': page,
       'pagesize': pageSize,
       'type': 'song',
     });
-    if (kDebugMode) {
-      debugPrint('[KA Music][search] keywords="$keywords"');
-      debugPrint('[KA Music][search] raw type: ${raw.runtimeType}');
-      if (raw is List) {
-        debugPrint('[KA Music][search] list length: ${raw.length}');
-      } else if (raw is Map) {
-        debugPrint('[KA Music][search] map keys: ${raw.keys.toList()}');
-      }
-    }
-    // API returns either a plain array or { songs: [...] }
-    final List songs;
-    if (raw is List) {
-      songs = raw;
-    } else {
-      final json = asMap(raw);
-      songs = asList(json['songs'] ?? json['song'] ?? json['lists']);
-    }
-    return songs
+    return _searchItems(raw, 'song')
         .whereType<Map<String, dynamic>>()
         .map(Song.fromSearch)
         .where((song) => song.hash.isNotEmpty)
@@ -1410,21 +1422,13 @@ class MusicApi {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final raw = await _client.get('/search', {
+    final raw = await _client.getEnvelope('/search', {
       'keywords': keywords,
       'page': page,
       'pagesize': pageSize,
       'type': 'album',
     });
-    // API returns either a plain array or { albums: [...] }
-    final List albums;
-    if (raw is List) {
-      albums = raw;
-    } else {
-      final json = asMap(raw);
-      albums = asList(json['albums'] ?? json['album'] ?? json['lists']);
-    }
-    return albums
+    return _searchItems(raw, 'album')
         .whereType<Map<String, dynamic>>()
         .map(ArtistAlbum.fromJson)
         .where((album) => album.id.isNotEmpty)
@@ -1637,33 +1641,31 @@ class MusicApi {
         'type': '1',
       },
     );
-    final searchResponse = await _client.getRaw(searchUri);
-    final searchJson = asMap(searchResponse);
-    final rawSongs = asList(searchJson['result'] is Map
-        ? asMap(searchJson['result'])['songs']
-        : searchJson['songs']);
-    final ids = rawSongs
+    final searchResponse = await _client.getRawEnvelope(searchUri);
+    final matches = _searchItems(searchResponse, 'song');
+    if (matches.isEmpty) return const [];
+    final ids = matches
         .whereType<Map>()
         .map((item) => asInt(asMap(item)['id']))
         .whereType<int>()
         .where((id) => id > 0)
         .toList();
-    if (ids.isEmpty) return const [];
+    if (ids.isEmpty) throw const FormatException('缺少网易云歌曲 ID');
 
     // 2. 批量获取歌曲详情
     final detailUri = baseUri.replace(
       path: '/song/detail',
       queryParameters: {'ids': ids.join(',')},
     );
-    final detailResponse = await _client.getRaw(detailUri);
-    final detailJson = asMap(detailResponse);
-    final songsList = asList(detailJson['songs']);
-
-    return songsList
+    final detailResponse = await _client.getRawEnvelope(detailUri);
+    final songs = _searchItems(detailResponse, 'song')
         .whereType<Map<String, dynamic>>()
-        .map((item) => NetEaseSong.fromJson(item).toSong())
-        .where((song) => song.hash.isNotEmpty)
+        .map(NetEaseSong.fromJson)
+        .where((song) => song.id > 0)
+        .map((song) => song.toSong())
         .toList();
+    if (songs.isEmpty) throw const FormatException('缺少网易云歌曲详情');
+    return songs;
   }
 
   Future<List<LyricLine>> lyrics(Song song) async {
