@@ -80,6 +80,24 @@ void main() {
     expect(old.existsSync(), isTrue);
     expect(controller.downloadedSongs, hasLength(2));
   });
+  test('旧索引首次观察后同路径换歌，重启不能恢复错误绑定，重新下载不跳过', () async {
+    final file = await seed('legacy.mp3');
+    await prefs.setString(key, jsonEncode([row(track, file)]));
+    await controller.initialize();
+    expect(await controller.localPathFor(track, quality), file.path);
+    await File('test/fixtures/lyrics.flac').copy(file.path);
+    await controller.rescanDownloads();
+    expect(controller.isDownloaded(track), isFalse);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(jsonDecode(prefs.getString(key)!).single['ownership'], isNull);
+    final next = DownloadController(service, _OfflineApi());
+    await next.initialize();
+    expect(await next.localPathFor(track, quality), isNull);
+    expect(next.downloadEntries.single.discovered, isTrue);
+    expect((await next.enqueueBatch([track], quality)).failed, 1);
+    expect(await file.exists(), isTrue);
+  });
+
   for (final clear in [false, true]) {
     test('旧索引${clear ? "清空" : "单删"}只移除记录，重扫和重启后保留音频与自有歌词', () async {
       final audio = await seed('legacy.mp3');

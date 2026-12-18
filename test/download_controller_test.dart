@@ -18,10 +18,17 @@ class _FakeDownloadService extends DownloadService {
   final Map<String, int> fileSizes;
 
   @override
+  Future<String?> downloadStamp(String path) async =>
+      fileSizes[path]?.toString();
+
+  @override
   Future<int> fileSize(String path) async => fileSizes[path] ?? 0;
 }
 
 class _BlockingDownloadService extends DownloadService {
+  @override
+  Future<String?> downloadStamp(String path) => Completer<String?>().future;
+
   @override
   Future<int> fileSize(String path) => Completer<int>().future;
 }
@@ -448,6 +455,37 @@ void main() {
       expect(await user.readAsString(), '用户歌词');
       expect(await File('${dir.path}/a.mp3').exists(), isFalse);
     });
+    test('同长度同修改时间换歌后，播放与重扫均不能重绑，原件恢复后可用', () async {
+      await controller.setCustomDownloadDir(dir.path);
+      await controller.download(a, AudioQuality.standard);
+      final audio = File(controller.entryFor(a)!.filePath!);
+      final time = await audio.lastModified();
+      final original = await audio.readAsBytes();
+      expect(
+        await controller.localPathFor(a, AudioQuality.lossless),
+        audio.path,
+      );
+      final replacement = [...original];
+      replacement[replacement.length - 1] ^= 1;
+      await audio.writeAsBytes(replacement);
+      await audio.setLastModified(time);
+      expect(await controller.localPathFor(a, AudioQuality.standard), isNull);
+      expect(controller.isDownloaded(a), isFalse);
+      await controller.rescanDownloads();
+      expect(controller.downloadEntries.single.discovered, isTrue);
+      expect(await audio.readAsBytes(), replacement);
+      final restarted = DownloadController(service, _DownloadApi());
+      await restarted.initialize();
+      expect(await restarted.localPathFor(a, AudioQuality.standard), isNull);
+      await audio.writeAsBytes(original);
+      await restarted.rescanDownloads();
+      expect(
+        await restarted.localPathFor(a, AudioQuality.standard),
+        audio.path,
+      );
+      expect(restarted.downloadEntries.single.discovered, isFalse);
+    });
+
     test('同长度替换的音频不能靠路径或大小获得删除权', () async {
       await controller.setCustomDownloadDir(dir.path);
       await controller.download(a, AudioQuality.standard);

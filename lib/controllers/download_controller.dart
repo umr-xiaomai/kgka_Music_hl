@@ -125,11 +125,16 @@ class DownloadController extends ChangeNotifier {
   // 暂不可用的索引仍参与持久化，外部发现的歌曲只保留在内存中。
   final _unavailable = <String, DownloadEntry>{};
   final _discovered = <String, DownloadEntry>{};
+  // 首次观察旧记录时只保存变更线索，绝不补写 ownership。
+  final _playbackStamps = <String, String>{};
   int _scanRevision = 0;
   bool _scanning = false;
   bool get scanning => _scanning;
   bool _partialScan = false;
   bool get partialScan => _partialScan || _unavailable.isNotEmpty;
+  bool get hasReplacedDownloads => _unavailable.values.any(
+    (entry) => _discovered.containsKey(entry.filePath),
+  );
   final _pendingFiles = <String>{};
   int _metadataRunning = 0;
   final List<Completer<void>> _metadataWaiters = [];
@@ -224,7 +229,10 @@ class DownloadController extends ChangeNotifier {
           continue;
         }
         final downloadedAtStr = item['downloadedAt'] as String?;
-        _downloads[_downloadKey(song)] = DownloadEntry(
+        final key = _downloadKey(song);
+        final stamp = item['playbackStamp'];
+        if (stamp is String && stamp.isNotEmpty) _playbackStamps[key] = stamp;
+        _downloads[key] = DownloadEntry(
           song: song,
           quality: quality,
           status: DownloadStatus.downloaded,
@@ -250,6 +258,8 @@ class DownloadController extends ChangeNotifier {
     _scanning = true;
     notifyListeners();
     try {
+      var stampsChanged = false;
+      var checkFailed = false;
       final entries = {..._downloads, ..._unavailable};
       for (final item in entries.entries) {
         final entry = item.value;
@@ -257,18 +267,30 @@ class DownloadController extends ChangeNotifier {
             entry.filePath == null) {
           continue;
         }
-        final size = await _fileSizeForPlayback(entry.filePath!);
+        final key = item.key;
+        final check = await _checkDownload(key, entry, scanning: true);
         if (revision != _scanRevision) return;
-        if (size == 0) {
-          _markUnavailable(item.key, entry);
-        } else if (size != null &&
-            identical(_unavailable[item.key], entry) &&
-            _downloads[item.key]?.status != DownloadStatus.downloading) {
-          _downloads[item.key] = entry;
-          _downloadAttempts.remove(item.key);
-          _unavailable.remove(item.key);
+        if (check == null) {
+          checkFailed = true;
+          continue;
+        }
+        if (!check.matches) {
+          _markUnavailable(key, entry);
+          continue;
+        }
+        if (identical(_unavailable[key], entry) &&
+            _downloads[key]?.status != DownloadStatus.downloading) {
+          _downloads[key] = entry;
+          _downloadAttempts.remove(key);
+          _unavailable.remove(key);
+        }
+        if (identical(_downloads[key], entry) &&
+            _playbackStamps[key] != check.stamp) {
+          _playbackStamps[key] = check.stamp!;
+          stampsChanged = true;
         }
       }
+      if (stampsChanged) await _persistDownloads();
       final found = await _service.discover({
         ..._pendingFiles,
         ..._playCache.values.map((e) => e.filePath),
@@ -291,7 +313,7 @@ class DownloadController extends ChangeNotifier {
           discovered: true,
         );
       }
-      _partialScan = found.partial;
+      _partialScan = found.partial || checkFailed;
     } catch (error) {
       if (revision == _scanRevision) _partialScan = true;
       debugPrint('[Download] 扫描失败: $error');
@@ -375,6 +397,7 @@ class DownloadController extends ChangeNotifier {
             'filePath': e.filePath,
             'downloadedAt': e.downloadedAt?.toIso8601String(),
             if (e.ownership != null) 'ownership': e.ownership!.toCache(),
+            'playbackStamp': ?_playbackStamps[_downloadKey(e.song)],
           },
         )
         .toList();
@@ -427,13 +450,14 @@ class DownloadController extends ChangeNotifier {
     final download = _downloads[downloadKey];
     if (download?.status == DownloadStatus.downloaded &&
         download?.filePath != null) {
-      final size = await _fileSizeForPlayback(download!.filePath!);
-      if (size != null && size > 0) {
-        return download.filePath;
+      final check = await _checkDownload(downloadKey, download!);
+      if (identical(_downloads[downloadKey], download)) {
+        if (check?.matches == true) return download.filePath;
+        if (check != null) {
+          _markUnavailable(downloadKey, download);
+          notifyListeners();
+        }
       }
-      if (size == null) return null;
-      _markUnavailable(downloadKey, download);
-      notifyListeners();
     }
     // 其次使用与当前音质一致的播放缓存。
     final cache = _playCache[key];
@@ -448,6 +472,38 @@ class DownloadController extends ChangeNotifier {
       await _persistPlayCache();
     }
     return null;
+  }
+
+  // null 表示读取异常，不能因此丢弃原记录。目录扫描只复核变化的
+  // 文件；实际点播、确认重复下载和恢复原件时必须核对已有摘要。
+  Future<({bool matches, String? stamp})?> _checkDownload(
+    String key,
+    DownloadEntry entry, {
+    bool scanning = false,
+  }) async {
+    final path = entry.filePath!;
+    Future<String?> stamp() =>
+        _service.downloadStamp(path).timeout(_playbackFileCheckTimeout);
+    try {
+      final before = await stamp();
+      if (before == null) return (matches: false, stamp: null);
+      final previous = _playbackStamps[key];
+      final ownership = entry.ownership;
+      if (ownership == null) {
+        return (matches: previous == null || previous == before, stamp: before);
+      }
+      if (scanning && previous == before && identical(_downloads[key], entry)) {
+        return (matches: true, stamp: before);
+      }
+      final matches = await ownership.matchesAudio(
+        path,
+        _playbackFileCheckTimeout,
+      );
+      return (matches: matches && await stamp() == before, stamp: before);
+    } catch (error) {
+      debugPrint('[Download] 无法核对本地音频: $error');
+      return null;
+    }
   }
 
   Future<int?> _fileSizeForPlayback(String path) async {
@@ -522,8 +578,10 @@ class DownloadController extends ChangeNotifier {
     final existing = _downloads[key];
     if (existing?.status == DownloadStatus.downloading) return null;
     if (existing?.status == DownloadStatus.downloaded) {
-      final size = await _fileSizeForPlayback(existing!.filePath!);
-      if (size != 0 || !identical(_downloads[key], existing)) return null;
+      final check = await _checkDownload(key, existing!);
+      if (check?.matches != false || !identical(_downloads[key], existing)) {
+        return null;
+      }
       _markUnavailable(key, existing);
     }
     final attempt = Object();
@@ -714,8 +772,11 @@ class DownloadController extends ChangeNotifier {
       } finally {
         _releaseMetadataSlot();
       }
+      final stamp = await _service.downloadStamp(path);
       if (_downloadAttempts[key] != attempt) return;
+      if (stamp == null) throw StateError('下载文件已不可用');
       _unavailable.remove(key);
+      _playbackStamps[key] = stamp;
       _discovered.remove(path);
       _downloads[key] = DownloadEntry(
         song: metadata.song,
@@ -893,7 +954,10 @@ class DownloadController extends ChangeNotifier {
         if (!identical(_downloads[item.key], entry)) continue;
         final deleted = await entry.ownership?.remove(entry.filePath!) ?? false;
         if (!deleted) retained++;
-        if (identical(_downloads[item.key], entry)) _downloads.remove(item.key);
+        if (identical(_downloads[item.key], entry)) {
+          _downloads.remove(item.key);
+          _playbackStamps.remove(item.key);
+        }
         if (identical(_unavailable[item.key], entry)) {
           _unavailable.remove(item.key);
         }

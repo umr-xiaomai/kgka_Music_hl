@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/download_ownership.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
@@ -86,6 +91,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   /// 每次调用 loadSong 时抛出（用于模拟超时）。
   Object? throwOnLoad;
 
+  String? loadedUrl;
   int loadCalls = 0;
   int resetCalls = 0;
 
@@ -115,6 +121,7 @@ class _Handler extends Fake implements MusicAudioHandler {
       throw shouldThrow;
     }
     await sourceLoad?.future;
+    loadedUrl = url;
     loadedSong = song;
     audioPlayer.setProcessingState(ProcessingState.ready);
   }
@@ -237,6 +244,34 @@ void main() {
     await handler.audioPlayer.states.close();
     await handler.audioPlayer.processing.close();
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('原音频被同路径文件替换后，点歌交给音频引擎的是线上地址', () async {
+    final dir = await Directory.systemTemp.createTemp('ka_source_');
+    addTearDown(() => dir.delete(recursive: true));
+    final audio = await File('test/fixtures/lyrics.mp3').copy('${dir.path}/a.mp3');
+    final song = _song('a');
+    final original = await DownloadOwnership.capture(audio.path, null);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('ka_music_downloads_index', jsonEncode([
+      {
+        'song': song.toCache(),
+        'filePath': audio.path,
+        'ownership': original.toCache(),
+      },
+    ]));
+    final service = DownloadService();
+    addTearDown(service.dispose);
+    final downloads = DownloadController(service, _Api());
+    await downloads.initialize();
+    player.downloadController = downloads;
+    await player.playSong(song);
+    expect(handler.loadedUrl, audio.path);
+    await player.playSong(_song('b'));
+    await File('test/fixtures/lyrics.flac').copy(audio.path);
+    await player.playSong(song);
+    expect(handler.loadedUrl, 'https://example.test/a.mp3');
+    expect(downloads.isDownloaded(song), isFalse);
   });
 
   test('一次音源切换卡死后，后续切歌不会被永久挡住', () async {

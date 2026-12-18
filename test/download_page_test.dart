@@ -27,8 +27,11 @@ class _Auth extends Fake implements AuthController {}
 
 class _Scanner extends DownloadService {
   bool partial = false;
+  String stamp = '100';
   @override
   Future<int> fileSize(String path) async => 100;
+  @override
+  Future<String?> downloadStamp(String path) async => stamp;
   @override
   Future<DownloadScan> discover(Set<String> known) async => (
     songs: const [
@@ -117,6 +120,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('线上记录'), findsOneWidget);
     expect(find.text('目录中的音乐'), findsNothing);
+    service.stamp = '200';
+    await tester.tap(find.byTooltip('重新扫描下载目录'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('部分文件已变更'), findsOneWidget);
+    expect(find.text('目录中的音乐'), findsOneWidget);
+    expect(find.text('线上记录'), findsNothing);
+    service.stamp = '100';
+    await tester.tap(find.byTooltip('重新扫描下载目录'));
+    await tester.pumpAndSettle();
+    expect(find.text('线上记录'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.more_vert_rounded));
     await tester.pumpAndSettle();
     expect(find.text('删除下载'), findsNothing);

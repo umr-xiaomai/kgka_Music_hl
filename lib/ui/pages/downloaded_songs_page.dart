@@ -68,6 +68,8 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
       if (!mounted) return;
       if (denied) {
         Toast.info('未授予音频权限，部分旧歌可能不可见');
+      } else if (downloads.hasReplacedDownloads) {
+        Toast.info('部分文件已变更，可在「目录中的音乐」中只读播放');
       } else if (downloads.partialScan) {
         Toast.info('部分文件无法读取，请检查目录和权限');
       } else {

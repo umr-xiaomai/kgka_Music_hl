@@ -535,6 +535,14 @@ class DownloadService {
     }
   }
 
+  /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
+  Future<String?> downloadStamp(String path) async {
+    final stat = await File(path).stat();
+    if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
+    return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
+        '${stat.changed.microsecondsSinceEpoch}';
+  }
+
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
     final file = File(path);

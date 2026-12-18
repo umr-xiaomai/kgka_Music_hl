@@ -31,10 +31,15 @@ class DownloadOwnership {
   };
 
   // 分块计算，避免把整首无损音频读入内存或阻塞播放界面。
-  static Future<String> _digest(String path) => Isolate.run(() async {
-    final result = await sha256.bind(File(path).openRead()).first;
-    return result.toString();
-  });
+  static Future<String> _digest(String path, {Duration? idleTimeout}) =>
+      Isolate.run(() async {
+        final bytes = File(path).openRead();
+        final stream = idleTimeout == null ? bytes : bytes.timeout(idleTimeout);
+        return (await sha256.bind(stream).first).toString();
+      });
+
+  Future<bool> matchesAudio(String path, Duration idleTimeout) async =>
+      await _digest(path, idleTimeout: idleTimeout) == audio;
 
   static Future<bool> _deleteMatching(String path, String digest) async {
     if (await FileSystemEntity.type(path, followLinks: false) !=
