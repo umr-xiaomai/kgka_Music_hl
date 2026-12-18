@@ -42,3 +42,15 @@ flutter:
   assets:
     - update.md
     - lib/assets/logo.png
+    - lib/assets/fonts/LICENSE_HarmonyOS_Sans.txt
+  fonts:
+    - family: HarmonyOS Sans SC
+      fonts:
+        - asset: lib/assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+          weight: 400
+        - asset: lib/assets/fonts/HarmonyOS_Sans_SC_Medium.ttf
+          weight: 500
+        - asset: lib/assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          weight: 700
+        - asset: lib/assets/fonts/HarmonyOS_Sans_SC_Black.ttf
+          weight: 900

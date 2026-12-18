@@ -14,6 +14,9 @@ class AppTheme {
   static const _lightAccent = Color(0xFF2B6DE5);
   static const _darkAccent = Color(0xFFB7CEFF);
 
+  /// 全局界面字体：随应用打包，避免各平台系统字体回退造成字形与字重不一致。
+  static const fontFamily = 'HarmonyOS Sans SC';
+
   static ThemeData light({
     Color? seedColor,
     bool transparentBackground = false,
@@ -99,6 +102,7 @@ class AppTheme {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
+      fontFamily: fontFamily,
       scaffoldBackgroundColor: transparentBackground
           ? Colors.transparent
           : (isDark ? const Color(0xFF050506) : const Color(0xFFF7F8FA)),
@@ -159,7 +163,11 @@ class AppTheme {
             fontWeight: FontWeight.w800,
           ),
         )
-        .apply(bodyColor: scheme.onSurface, displayColor: scheme.onSurface);
+        .apply(
+          bodyColor: scheme.onSurface,
+          displayColor: scheme.onSurface,
+          fontFamily: fontFamily,
+        );
 
     return base.copyWith(
       textTheme: textTheme,

@@ -308,6 +308,10 @@ lib/
 
 本项目仅供学习交流使用，请勿用于商业用途。
 
+### 字体
+
+界面字体使用 [HarmonyOS Sans SC](https://developer.harmonyos.com/cn/design/resource/)，版权归华为终端有限公司所有（Copyright 2021 Huawei Device Co., Ltd.），依据 HarmonyOS Sans Fonts License Agreement 授权使用；许可文本见 `lib/assets/fonts/LICENSE_HarmonyOS_Sans.txt`，并在应用「关于」页标注。
+
 ---
 
 <p align="center">

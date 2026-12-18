@@ -61,6 +61,29 @@ class _AboutPageState extends State<AboutPage> {
     }
   }
 
+  void _showFontLicense(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('HarmonyOS Sans'),
+        content: const SingleChildScrollView(
+          child: Text(
+            '本应用界面字体使用 HarmonyOS Sans SC。\n\n'
+            'Copyright 2021 Huawei Device Co., Ltd.\n'
+            'HarmonyOS Sans Fonts 依据 HarmonyOS Sans Fonts License Agreement 授权使用，'
+            '完整许可文本随应用资源 lib/assets/fonts/LICENSE_HarmonyOS_Sans.txt 一并分发。',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -161,6 +184,12 @@ class _AboutPageState extends State<AboutPage> {
                             value: AppConfig.hasCustomBaseUrl
                                 ? AppConfig.customBaseUrl!
                                 : AppConfig.apiBaseUrl,
+                          ),
+                          _InfoLinkRow(
+                            label: '界面字体',
+                            value: 'HarmonyOS Sans SC',
+                            icon: Icons.text_fields_rounded,
+                            onTap: () => _showFontLicense(context),
                           ),
                           _InfoLinkRow(
                             label: 'GitHub',
