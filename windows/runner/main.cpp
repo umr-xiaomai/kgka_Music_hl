@@ -19,6 +19,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
+  // Windows 默认的 Impeller OpenGLES 在本应用的动画与分栏合成下明显卡顿，
+  // 固定改用 Skia 渲染；调试/分析时仍可通过引擎环境开关覆盖。
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
