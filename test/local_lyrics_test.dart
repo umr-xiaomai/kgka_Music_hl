@@ -66,8 +66,8 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     temp = await Directory.systemTemp.createTemp('local_lyrics_test_');
-    audio = await File('${temp.path}/Test Song.mp3').writeAsBytes([1, 2, 3]);
-    sidecar = File('${temp.path}/Test Song.lrc');
+    audio = await File('${temp.path}${Platform.pathSeparator}Test Song.mp3').writeAsBytes([1, 2, 3]);
+    sidecar = File('${temp.path}${Platform.pathSeparator}Test Song.lrc');
     local = Song(
       id: audio.path,
       hash: audio.path,

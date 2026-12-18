@@ -75,6 +75,8 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
   AudioQuality get audioQuality => AudioQuality.standard;
   @override
+  AudioQuality get downloadQuality => AudioQuality.standard;
+  @override
   Song? get currentSong => null;
 }
 

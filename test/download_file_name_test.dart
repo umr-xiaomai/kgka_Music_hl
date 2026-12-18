@@ -78,8 +78,8 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final aName = service.fileNameFor(neteaseA, AudioQuality.high);
     final bName = service.fileNameFor(neteaseB, AudioQuality.high);
-    final aFile = File('${dir.path}/$aName');
-    final bFile = File('${dir.path}/$bName');
+    final aFile = File('${dir.path}${Platform.pathSeparator}$aName');
+    final bFile = File('${dir.path}${Platform.pathSeparator}$bName');
     await aFile.writeAsBytes([1, 2, 3]);
     await bFile.writeAsBytes([4, 5, 6]);
 

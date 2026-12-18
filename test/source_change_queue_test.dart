@@ -689,7 +689,7 @@ void main() {
   test('原音频被同路径文件替换后，点歌交给音频引擎的是线上地址', () async {
     final dir = await Directory.systemTemp.createTemp('ka_source_');
     addTearDown(() => dir.delete(recursive: true));
-    final audio = await File('test/fixtures/lyrics.mp3').copy('${dir.path}/a.mp3');
+    final audio = await File('test/fixtures/lyrics.mp3').copy('${dir.path}${Platform.pathSeparator}a.mp3');
     final song = _song('a');
     final original = await DownloadOwnership.capture(audio.path, null);
     final prefs = await SharedPreferences.getInstance();

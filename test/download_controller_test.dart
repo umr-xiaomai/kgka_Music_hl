@@ -119,7 +119,7 @@ class _CompletingDownloadService extends DownloadService {
     transferCount++;
     final file = await File(
       'test/fixtures/lyrics.mp3',
-    ).copy('${directory.path}/${song.hash}.mp3');
+    ).copy('${directory.path}${Platform.pathSeparator}${song.hash}.mp3');
     onProgress(1, 1);
     return file.path;
   }
@@ -169,7 +169,7 @@ class _PendingCache extends _CacheService {
     await finish.future;
     final saved = await File(
       'test/fixtures/lyrics.mp3',
-    ).copy('${directory.path}/$calls.mp3');
+    ).copy('${directory.path}${Platform.pathSeparator}$calls.mp3');
     return saved.path;
   }
 }
@@ -282,7 +282,7 @@ void main() {
       expect(tags.album, '正确的中文专辑');
       expect(tags.lyrics, '[00:01.23]中文歌词\n');
       expect(
-        await File('${directory.path}/single.lrc').readAsString(),
+        await File('${directory.path}${Platform.pathSeparator}single.lrc').readAsString(),
         tags.lyrics,
       );
       final restored = DownloadController(
@@ -458,12 +458,12 @@ void main() {
       addTearDown(cache.dispose);
       final managed = await File(
         'test/fixtures/lyrics.mp3',
-      ).copy('${dir.path}/a.mp3');
+      ).copy('${dir.path}${Platform.pathSeparator}a.mp3');
       final cached = await File(
         'test/fixtures/lyrics.mp3',
-      ).copy('${dir.path}/b.mp3');
-      final ownLyrics = await File('${dir.path}/b.lrc').writeAsString('个人歌词');
-      final extra = await File('${dir.path}/notes.txt').writeAsString('笔记');
+      ).copy('${dir.path}${Platform.pathSeparator}b.mp3');
+      final ownLyrics = await File('${dir.path}${Platform.pathSeparator}b.lrc').writeAsString('个人歌词');
+      final extra = await File('${dir.path}${Platform.pathSeparator}notes.txt').writeAsString('笔记');
       const quality = AudioQuality.standard;
       SharedPreferences.setMockInitialValues({
         'settings.custom_download_dir': dir.path,
@@ -514,8 +514,8 @@ void main() {
       await controller.setSaveLyricsFile(true);
       await controller.download(a, AudioQuality.standard);
       await controller.download(b, AudioQuality.standard);
-      final first = File('${dir.path}/a.lrc');
-      final second = File('${dir.path}/b.lrc');
+      final first = File('${dir.path}${Platform.pathSeparator}a.lrc');
+      final second = File('${dir.path}${Platform.pathSeparator}b.lrc');
       expect(await first.exists(), isTrue);
       expect(await second.exists(), isTrue);
       await second.writeAsString('后来修改');
@@ -523,16 +523,16 @@ void main() {
       await restored.initialize();
       await restored.clearAllDownloads();
       expect(await first.exists(), isFalse);
-      expect(await File('${dir.path}/a.mp3').exists(), isFalse);
-      expect(await File('${dir.path}/b.mp3').exists(), isFalse);
+      expect(await File('${dir.path}${Platform.pathSeparator}a.mp3').exists(), isFalse);
+      expect(await File('${dir.path}${Platform.pathSeparator}b.mp3').exists(), isFalse);
       expect(await second.readAsString(), '后来修改');
     });
     test('新下载未写入独立歌词时不删除用户后来添加的歌词', () async {
       await controller.download(a, AudioQuality.standard);
-      final user = await File('${dir.path}/a.lrc').writeAsString('用户歌词');
+      final user = await File('${dir.path}${Platform.pathSeparator}a.lrc').writeAsString('用户歌词');
       await controller.deleteDownload(a);
       expect(await user.readAsString(), '用户歌词');
-      expect(await File('${dir.path}/a.mp3').exists(), isFalse);
+      expect(await File('${dir.path}${Platform.pathSeparator}a.mp3').exists(), isFalse);
     });
     test('同长度同修改时间换歌后，播放与重扫均不能重绑，原件恢复后可用', () async {
       await controller.setCustomDownloadDir(dir.path);
@@ -568,7 +568,7 @@ void main() {
     test('同长度替换的音频不能靠路径或大小获得删除权', () async {
       await controller.setCustomDownloadDir(dir.path);
       await controller.download(a, AudioQuality.standard);
-      final audio = File('${dir.path}/a.mp3');
+      final audio = File('${dir.path}${Platform.pathSeparator}a.mp3');
       final time = await audio.lastModified();
       final replacement = await audio.readAsBytes();
       replacement[replacement.length - 1] ^= 1;

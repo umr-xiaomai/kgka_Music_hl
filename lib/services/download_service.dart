@@ -107,6 +107,12 @@ class DownloadService {
   static const _publicRoot =
       '/storage/emulated/0/Download/${AppConfig.downloadDirName}';
 
+  /// 统一使用平台分隔符拼接路径，避免 Windows 上同一文件出现两种写法。
+  static String _joinPath(String dir, String name) {
+    final trimmed = dir.replaceFirst(RegExp(r'[/\\]+$'), '');
+    return '$trimmed${Platform.pathSeparator}$name';
+  }
+
   /// 只读扫描不走 downloadDir()，避免在启动时弹出写入授权或创建目录。
   Future<DownloadScan> discover(Set<String> known) async {
     final custom = (await getCustomDownloadDir())?.trim();
@@ -117,7 +123,7 @@ class DownloadService {
     };
     try {
       final docs = await getApplicationDocumentsDirectory();
-      roots.add('${docs.path}/${AppConfig.downloadDirName}');
+      roots.add(_joinPath(docs.path, AppConfig.downloadDirName));
     } on Exception catch (error) {
       debugPrint('[Download] 无法读取应用目录: $error');
     }
@@ -141,7 +147,7 @@ class DownloadService {
       return _publicRoot;
     }
     final docs = await getApplicationDocumentsDirectory();
-    return '${docs.path}/${AppConfig.downloadDirName}';
+    return _joinPath(docs.path, AppConfig.downloadDirName);
   }
 
   /// 持久下载目录。
@@ -179,7 +185,7 @@ class DownloadService {
       }
     }
     final base = await getApplicationDocumentsDirectory();
-    final dir = Directory('${base.path}/${AppConfig.downloadDirName}');
+    final dir = Directory(_joinPath(base.path, AppConfig.downloadDirName));
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
@@ -210,7 +216,7 @@ class DownloadService {
   /// 临时播放缓存目录。
   Future<Directory> playCacheDir() async {
     final base = await getTemporaryDirectory();
-    final dir = Directory('${base.path}/${AppConfig.playCacheDirName}');
+    final dir = Directory(_joinPath(base.path, AppConfig.playCacheDirName));
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
@@ -365,7 +371,10 @@ class DownloadService {
         ? await downloadDir()
         : await playCacheDir();
     if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
-    final target = '${dir.path}/${fileNameFor(task.song, task.quality)}';
+    final target = _joinPath(
+      dir.path,
+      fileNameFor(task.song, task.quality),
+    );
     final part = File('$target.part');
     if (!_writing.add(part.path)) throw StateError('同名文件正在下载');
     final validator = File('${part.path}.etag');

@@ -339,7 +339,7 @@ void main() {
       await controller.initialize();
 
       final targetPath =
-          '${sharedDir.path}/${service.fileNameFor(songA, quality)}';
+          '${sharedDir.path}${Platform.pathSeparator}${service.fileNameFor(songA, quality)}';
       final entered = Completer<void>();
       final releaseFileSize = Completer<void>();
       service.fileSizeEntered[targetPath] = entered;
@@ -382,7 +382,7 @@ void main() {
     test('暂不可用下载受单删、清空、LRU 与迟到缓存释放保护，恢复原件后可继续播放', () async {
       final root = await Directory.systemTemp.createTemp('ka_r01_unavail_');
       addTearDown(() => root.delete(recursive: true));
-      final sharedDir = await Directory('${root.path}/shared').create();
+      final sharedDir = await Directory('${root.path}${Platform.pathSeparator}shared').create();
       SharedPreferences.setMockInitialValues({
         'settings.custom_download_dir': sharedDir.path,
       });
@@ -475,13 +475,13 @@ void main() {
     test('冷启动时符号链接目录重合的下载与缓存索引冲突会被持久剔除', () async {
       final root = await Directory.systemTemp.createTemp('ka_r01_link_');
       addTearDown(() => root.delete(recursive: true));
-      final realDir = await Directory('${root.path}/real').create();
-      final linkDir = await Link('${root.path}/link').create(realDir.path);
+      final realDir = await Directory('${root.path}${Platform.pathSeparator}real').create();
+      final linkDir = await Link('${root.path}${Platform.pathSeparator}link').create(realDir.path);
 
       final file = await File(
         'test/fixtures/lyrics.mp3',
-      ).copy('${realDir.path}/shared.mp3');
-      final viaLinkPath = '${linkDir.path}/shared.mp3';
+      ).copy('${realDir.path}${Platform.pathSeparator}shared.mp3');
+      final viaLinkPath = '${linkDir.path}${Platform.pathSeparator}shared.mp3';
 
       final service = _SharedDirDownloadService(
         downloadRoot: realDir,
@@ -531,9 +531,9 @@ void main() {
     test('DownloadIndex 对暂不可用下载及进行中路径提供保护并剔除冲突缓存', () async {
       final root = await Directory.systemTemp.createTemp('ka_r01_idx_');
       addTearDown(() => root.delete(recursive: true));
-      final realDir = await Directory('${root.path}/real').create();
-      final linkDir = await Link('${root.path}/link').create(realDir.path);
-      final target = File('${realDir.path}/a.mp3');
+      final realDir = await Directory('${root.path}${Platform.pathSeparator}real').create();
+      final linkDir = await Link('${root.path}${Platform.pathSeparator}link').create(realDir.path);
+      final target = File('${realDir.path}${Platform.pathSeparator}a.mp3');
       await target.writeAsBytes(audioBytes);
 
       final index = DownloadIndex();
@@ -550,18 +550,18 @@ void main() {
         cacheKey: '${songA.hash}_${quality.apiValue}',
         song: songA,
         quality: quality,
-        filePath: '${linkDir.path}/a.mp3',
+        filePath: '${linkDir.path}${Platform.pathSeparator}a.mp3',
         size: audioBytes.length,
         cachedAt: DateTime.now(),
       );
 
       expect(
-        await index.isProtectedDownloadPath('${linkDir.path}/a.mp3', const []),
+        await index.isProtectedDownloadPath('${linkDir.path}${Platform.pathSeparator}a.mp3', const []),
         isTrue,
       );
       expect(
-        await index.isProtectedDownloadPath('${realDir.path}/pending.mp3', [
-          '${linkDir.path}/pending.mp3',
+        await index.isProtectedDownloadPath('${realDir.path}${Platform.pathSeparator}pending.mp3', [
+          '${linkDir.path}${Platform.pathSeparator}pending.mp3',
         ]),
         isTrue,
       );
@@ -762,8 +762,8 @@ void main() {
     test('300 下载 + 300 缓存真实文件下初始化、5次点播查询与清空缓存无明显性能退化', () async {
       final root = await Directory.systemTemp.createTemp('ka_r01_perf_');
       addTearDown(() => root.delete(recursive: true));
-      final dlDir = await Directory('${root.path}/dl').create();
-      final cacheDir = await Directory('${root.path}/cache').create();
+      final dlDir = await Directory('${root.path}${Platform.pathSeparator}dl').create();
+      final cacheDir = await Directory('${root.path}${Platform.pathSeparator}cache').create();
 
       final downloadsJson = <Map<String, dynamic>>[];
       final cacheJson = <Map<String, dynamic>>[];
@@ -778,7 +778,7 @@ void main() {
           title: '下载曲$i',
           artist: '歌手',
         );
-        final dlFile = File('${dlDir.path}/dl_$i.mp3');
+        final dlFile = File('${dlDir.path}${Platform.pathSeparator}dl_$i.mp3');
         await dlFile.writeAsBytes(audioBytes);
         downloadFiles.add(dlFile);
         downloadsJson.add({
@@ -795,7 +795,7 @@ void main() {
           artist: '歌手',
         );
         cacheSongs.add(cacheSong);
-        final cacheFile = File('${cacheDir.path}/cache_$i.mp3');
+        final cacheFile = File('${cacheDir.path}${Platform.pathSeparator}cache_$i.mp3');
         await cacheFile.writeAsBytes(audioBytes);
         cacheFiles.add(cacheFile);
         cacheJson.add({
@@ -894,7 +894,7 @@ void main() {
       await controller.initialize();
 
       final firstPath =
-          '${cacheDir.path}/${service.fileNameFor(songA, quality)}';
+          '${cacheDir.path}${Platform.pathSeparator}${service.fileNameFor(songA, quality)}';
       final firstEntered = Completer<void>();
       final firstRelease = Completer<void>();
       service.fileSizeEntered[firstPath] = firstEntered;
@@ -960,7 +960,7 @@ void main() {
       await controller.initialize();
 
       final firstPath =
-          '${cacheDir.path}/${service.fileNameFor(songA, quality)}';
+          '${cacheDir.path}${Platform.pathSeparator}${service.fileNameFor(songA, quality)}';
       final stem = firstPath.substring(0, firstPath.lastIndexOf('.'));
       final secondPath = '$stem (1).mp3';
 
@@ -1028,7 +1028,7 @@ void main() {
       final controller = DownloadController(service, _TestApi(server.port));
       await controller.initialize();
 
-      final sharedPath = '${cacheDir.path}/same.mp3';
+      final sharedPath = '${cacheDir.path}${Platform.pathSeparator}same.mp3';
       service.cacheOverride = (_, _, _) async {
         await File('test/fixtures/lyrics.mp3').copy(sharedPath);
         return sharedPath;

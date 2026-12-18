@@ -11,7 +11,7 @@ void main() {
   late File file;
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ka_digest_');
-    file = File('${root.path}/测试音频.mp3');
+    file = File('${root.path}${Platform.pathSeparator}测试音频.mp3');
   });
   tearDown(() => root.delete(recursive: true));
 
@@ -33,7 +33,7 @@ void main() {
   });
 
   test('并行处理时不混用文件摘要，读失败不能生成删除凭据', () async {
-    final other = File('${root.path}/second.mp3');
+    final other = File('${root.path}${Platform.pathSeparator}second.mp3');
     final a = Uint8List(300001)..last = 1;
     final b = Uint8List(300001)..last = 2;
     await file.writeAsBytes(a);

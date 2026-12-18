@@ -30,7 +30,7 @@ void main() {
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('ka_transfer_');
     service = _Service(dir);
-    target = File('${dir.path}/${service.fileNameFor(song, quality)}');
+    target = File('${dir.path}${Platform.pathSeparator}${service.fileNameFor(song, quality)}');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) => respond(req));
   });

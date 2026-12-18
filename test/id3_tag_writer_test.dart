@@ -9,7 +9,7 @@ import 'package:kgka_music_hl/services/id3_tag_writer.dart';
 void main() {
   test('Id3TagWriter injects valid ID3v2.3 tags readable by audio_metadata_reader', () async {
     final tempDir = await Directory.systemTemp.createTemp('id3_test');
-    final tempFile = File('${tempDir.path}/test_song.mp3');
+    final tempFile = File('${tempDir.path}${Platform.pathSeparator}test_song.mp3');
 
     // 创建模拟的 MP3 音频数据（包含 MP3 同步字 0xFF 0xFB）
     final dummyMp3Audio = Uint8List.fromList([

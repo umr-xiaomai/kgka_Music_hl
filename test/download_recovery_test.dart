@@ -41,7 +41,7 @@ void main() {
   late DownloadService service;
   late DownloadController controller;
   Future<File> seed(String name) =>
-      File('test/fixtures/lyrics.mp3').copy('${dir.path}/$name');
+      File('test/fixtures/lyrics.mp3').copy('${dir.path}${Platform.pathSeparator}$name');
   Map<String, dynamic> row(Song song, File file) => {
     'song': song.toCache(),
     'filePath': file.path,
@@ -49,7 +49,7 @@ void main() {
   };
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ka_library_');
-    dir = await Directory('${root.path}/KA Music').create();
+    dir = await Directory('${root.path}${Platform.pathSeparator}KA Music').create();
     SharedPreferences.setMockInitialValues({
       'settings.custom_download_dir': dir.path,
     });
@@ -65,8 +65,8 @@ void main() {
     final old = await seed('歌手-歌曲.mp3');
     await seed(service.fileNameFor(track, quality));
     await seed('bad.mp3.part');
-    await File('${dir.path}/error.mp3').writeAsString('not music');
-    await File('${dir.path}/old.lrc').writeAsString('lyrics');
+    await File('${dir.path}${Platform.pathSeparator}error.mp3').writeAsString('not music');
+    await File('${dir.path}${Platform.pathSeparator}old.lrc').writeAsString('lyrics');
     await controller.initialize();
     expect(controller.downloadedSongs, hasLength(2));
     await controller.setCustomDownloadDir(dir.path);
@@ -101,7 +101,7 @@ void main() {
   for (final clear in [false, true]) {
     test('旧索引${clear ? "清空" : "单删"}只移除记录，重扫和重启后保留音频与自有歌词', () async {
       final audio = await seed('legacy.mp3');
-      final lrc = await File('${dir.path}/legacy.lrc').writeAsString('我的歌词');
+      final lrc = await File('${dir.path}${Platform.pathSeparator}legacy.lrc').writeAsString('我的歌词');
       await prefs.setString(key, jsonEncode([row(track, audio)]));
       await controller.initialize();
       expect(controller.isDownloaded(track), isTrue);
@@ -138,7 +138,7 @@ void main() {
     await controller.initialize();
     expect(controller.isDownloaded(other), isTrue);
     expect(controller.downloadedSongs, hasLength(2));
-    final next = await Directory('${root.path}/next').create();
+    final next = await Directory('${root.path}${Platform.pathSeparator}next').create();
     await controller.setCustomDownloadDir(next.path);
     expect(
       await controller.getDownloadDirSize(),
@@ -151,14 +151,14 @@ void main() {
   test('目录暂不可用后恢复原始歌曲身份，文件移走后批量下载不误跳过', () async {
     final a = await seed('a.mp3');
     await prefs.setString(key, jsonEncode([row(track, a)]));
-    final away = await dir.rename('${root.path}/away');
+    final away = await dir.rename('${root.path}${Platform.pathSeparator}away');
     await controller.initialize();
     expect(await controller.localPathFor(track, quality), isNull);
     expect(jsonDecode(prefs.getString(key)!), hasLength(1));
     await away.rename(dir.path);
     await controller.setCustomDownloadDir(dir.path);
     expect(await controller.localPathFor(track, quality), a.path);
-    await a.rename('${dir.path}/renamed.mp3');
+    await a.rename('${dir.path}${Platform.pathSeparator}renamed.mp3');
     final result = await controller.enqueueBatch([track], quality);
     expect(result.skipped, 0);
     expect(result.failed, 1);
@@ -168,7 +168,7 @@ void main() {
   test('原路径恢复后覆盖失败的重试，重新以原始身份离线播放', () async {
     final song = await seed('return.mp3');
     await prefs.setString(key, jsonEncode([row(track, song)]));
-    final away = await dir.rename('${root.path}/away');
+    final away = await dir.rename('${root.path}${Platform.pathSeparator}away');
     await controller.initialize();
     await controller.download(track, quality);
     expect(controller.entryFor(track)?.status, DownloadStatus.failed);
@@ -179,7 +179,7 @@ void main() {
     expect(controller.partialScan, isFalse);
   });
   test('未挂载的自定义目录不能提示扫描成功，目录恢复后清除警告', () async {
-    final away = await dir.rename('${root.path}/away');
+    final away = await dir.rename('${root.path}${Platform.pathSeparator}away');
     await controller.initialize();
     expect(controller.partialScan, isTrue);
     await away.rename(dir.path);
@@ -187,8 +187,8 @@ void main() {
     await controller.rescanDownloads();
     expect(controller.partialScan, isFalse);
     expect(controller.downloadedSongs.single.id, file.path);
-    await file.rename('${dir.path}/moved.mp3');
+    await file.rename('${dir.path}${Platform.pathSeparator}moved.mp3');
     await controller.rescanDownloads();
-    expect(controller.downloadedSongs.single.id, '${dir.path}/moved.mp3');
+    expect(controller.downloadedSongs.single.id, '${dir.path}${Platform.pathSeparator}moved.mp3');
   });
 }

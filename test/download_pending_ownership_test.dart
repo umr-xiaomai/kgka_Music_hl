@@ -106,7 +106,7 @@ class _HookedDownloadService extends DownloadService {
     final ext = fixture.split('.').last;
     final file = await File(
       fixture,
-    ).copy('${directory.path}/${song.hash}.$ext');
+    ).copy('${directory.path}${Platform.pathSeparator}${song.hash}.$ext');
     onProgress(1, 1);
     downloadedPaths[song.hash] = file.path;
     final done = downloadDone[song.hash];
@@ -253,7 +253,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ka_pending_ownership_');
-    dir = await Directory('${root.path}/downloads').create();
+    dir = await Directory('${root.path}${Platform.pathSeparator}downloads').create();
     SharedPreferences.setMockInitialValues({
       'settings.custom_download_dir': dir.path,
     });
@@ -412,7 +412,7 @@ void main() {
         await controller.initialize();
 
         final expectedTargetPath =
-            '${dir.path}/${service.fileNameFor(song, AudioQuality.standard)}';
+            '${dir.path}${Platform.pathSeparator}${service.fileNameFor(song, AudioQuality.standard)}';
         var triggered = false;
         List<int>? externalBytes;
 
@@ -656,7 +656,7 @@ void main() {
     test('待发布路径被替换为指向用户文件的符号链接时，不写入、不认领、不删除目标', () async {
       final externalAudio = await File(
         'test/fixtures/lyrics.mp3',
-      ).copy('${root.path}/user_owned.mp3');
+      ).copy('${root.path}${Platform.pathSeparator}user_owned.mp3');
       final originalExternalBytes = await externalAudio.readAsBytes();
 
       final api = _ControlledApi();
@@ -781,9 +781,9 @@ void main() {
     test('传输返回无法证明归属的符号链接路径时，失败与取消均宁可保留而不调用 deleteFile', () async {
       final externalAudio = await File(
         'test/fixtures/lyrics.mp3',
-      ).copy('${root.path}/unprovable_target.mp3');
+      ).copy('${root.path}${Platform.pathSeparator}unprovable_target.mp3');
       final originalBytes = await externalAudio.readAsBytes();
-      final linkPath = '${dir.path}/unprovable.mp3';
+      final linkPath = '${dir.path}${Platform.pathSeparator}unprovable.mp3';
       await Link(linkPath).create(externalAudio.path);
 
       final service = _SymlinkReturningDownloadService(dir, linkPath);
@@ -804,7 +804,7 @@ void main() {
 
     test('不支持内嵌标签的音频完成时仍生成完整 SHA-256 归属，替换时拒绝认领并保留原字节', () async {
       final rawUnsupported = utf8.encode('unsupported audio stream payload');
-      final unsupportedFixture = File('${root.path}/sample.m4a');
+      final unsupportedFixture = File('${root.path}${Platform.pathSeparator}sample.m4a');
       await unsupportedFixture.writeAsBytes(rawUnsupported, flush: true);
 
       final api = _ControlledApi();
@@ -867,7 +867,7 @@ void main() {
         'test/fixtures/lyrics.flac',
       ]) {
         final subDir = await Directory(
-          '${root.path}/normal_${fixture.endsWith(".flac") ? "flac" : "mp3"}',
+          '${root.path}${Platform.pathSeparator}normal_${fixture.endsWith(".flac") ? "flac" : "mp3"}',
         ).create();
         SharedPreferences.setMockInitialValues({
           'settings.custom_download_dir': subDir.path,
