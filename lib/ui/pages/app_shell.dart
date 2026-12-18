@@ -19,6 +19,7 @@ import '../widgets/badge_aware_progress_ring.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
 import '../widgets/car_left_player_panel.dart';
+import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
 import 'home_page.dart';
 import 'library_page.dart';
@@ -94,13 +95,22 @@ class _AppShellState extends State<AppShell>
   }
 
   void _openPlayer() {
+    if (widget.player.currentSong == null) {
+      Toast.info('当前暂无正在播放的歌曲');
+      return;
+    }
     setState(() => _playerVisible = true);
     _playerController.forward(from: 0);
   }
 
   void _closePlayer() {
+    if (!_playerVisible) return;
+    if (_playerController.status == AnimationStatus.reverse ||
+        _playerController.isDismissed) {
+      return;
+    }
     _playerController.reverse().then((_) {
-      if (mounted) {
+      if (mounted && _playerController.isDismissed) {
         setState(() => _playerVisible = false);
       }
     });
@@ -118,6 +128,15 @@ class _AppShellState extends State<AppShell>
   }
 
   Widget _buildPlayerOverlay() {
+    final size = MediaQuery.sizeOf(context);
+    if (!AdaptiveLayout.isWatchSize(size) && size.height >= size.width) {
+      return PlayerPage(
+        player: widget.player,
+        auth: widget.auth,
+        onClose: _closePlayer,
+        transition: _playerController,
+      );
+    }
     // 手表等极小屏上左缘手势条按比例收窄，否则 60dp 会吞掉近 1/3 屏宽的
     // 触摸事件，导致播放页中部竖滑失效（内容看着"滑不动"）。
     final isWatch = AdaptiveLayout.isWatch(context);
