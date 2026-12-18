@@ -282,6 +282,7 @@ class MusicApi {
   }) async {
     final hasPlaybackFeedback =
         hash != null || songId != null || playtime != null;
+    final generation = _client.sessionGeneration;
     final raw = await _client.get('/personal/fm', {
       'mode': 'normal',
       'songPoolId': 0,
@@ -294,6 +295,7 @@ class MusicApi {
         'remainSongCnt': 0,
       },
     });
+    if (generation != _client.sessionGeneration) throw ApiException('会话已切换');
     final json = asMap(raw);
     final songs = <Song>[];
     final identities = <String>{};
@@ -502,12 +504,14 @@ class MusicApi {
 
   /// 获取服务端继续播放信息。
   Future<LatestListenResult> latestListenSongs({int pageSize = 30}) async {
+    final generation = _client.sessionGeneration;
     final json = asMap(
       await _client.post(
         '/lastest/songs/listen',
         query: {'pagesize': pageSize},
       ),
     );
+    if (generation != _client.sessionGeneration) throw ApiException('会话已切换');
     return LatestListenResult.fromJson(asMap(json['data']));
   }
   Future<VipReceiveHistory> vipReceiveHistory() async {

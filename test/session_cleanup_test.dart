@@ -12,6 +12,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('退出后不能用旧账号的最近收听或私人 FM 补充队列', () async {
+    final pending = Completer<http.Response>();
+    final client = ApiClient(client: MockClient((_) => pending.future));
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    final requests = [api.latestListenSongs(), api.personalFm()];
+    final checks = requests
+        .map((f) => expectLater(f, throwsA(isA<ApiException>())))
+        .toList();
+    api.setSession(null);
+    pending.complete(http.Response('{}', 200));
+    await Future.wait(checks);
+  });
+
   test('退出后旧刷新结果不能重新写入内存会话或凭据', () async {
     SharedPreferences.setMockInitialValues({
       'ka_music_session_id': 'old',

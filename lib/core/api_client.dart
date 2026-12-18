@@ -28,6 +28,7 @@ class ApiClient {
   String? t1;
   String? sessionId;
   int _sessionGeneration = 0;
+  int get sessionGeneration => _sessionGeneration;
 
   void clearSession() {
     _sessionGeneration++;
