@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/lyric_timeline.dart';
 import '../core/shuffle_cycle.dart';
 import '../models/music_models.dart';
 import '../models/playback_state.dart';
@@ -500,21 +501,8 @@ class PlayerController extends ChangeNotifier {
     return -1;
   }
 
-  int get activeLyricIndex {
-    if (lyrics.isEmpty) {
-      return -1;
-    }
-    final position = lyricPosition;
-    var index = 0;
-    for (var i = 0; i < lyrics.length; i++) {
-      if (position >= lyrics[i].time) {
-        index = i;
-      } else {
-        break;
-      }
-    }
-    return index;
-  }
+  int get activeLyricIndex =>
+      lyrics.isEmpty ? -1 : lyricIndexAt(lyrics, lyricPosition);
 
   /// 应用歌词延迟补偿后的播放位置，供歌词高亮/滚动/逐字进度统一使用。
   Duration get lyricPosition =>
@@ -2312,9 +2300,10 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  void _syncDesktopLyrics() {
+  void _syncDesktopLyrics([int? currentIndex]) {
     if (!_shouldShowDesktopLyrics) return;
-    final index = activeLyricIndex;
+    final index = currentIndex ?? activeLyricIndex;
+    _lastDesktopLyricIndex = index;
     if (lyrics.isEmpty) {
       _desktopLyrics.updateLyrics(current: '', next: '');
       return;
@@ -2340,23 +2329,19 @@ class PlayerController extends ChangeNotifier {
 
   // 暂停时没有连续的位置事件，补偿变化与跳转完成也要刷新各输出。
   void _syncLyricsFromPosition() {
-    _maybeSyncDesktopLyricFromPosition();
-    _syncSuperLyricFromPosition();
-    _syncBluetoothLyricsFromPosition();
-  }
-
-  void _maybeSyncDesktopLyricFromPosition() {
-    if (!_shouldShowDesktopLyrics || lyrics.isEmpty) return;
-    final index = activeLyricIndex;
-    if (index != _lastDesktopLyricIndex) {
-      _lastDesktopLyricIndex = index;
-      _syncDesktopLyrics();
+    final position = lyrics.isEmpty ? Duration.zero : lyricPosition;
+    final index = lyricIndexAt(lyrics, position);
+    if (_shouldShowDesktopLyrics && index >= 0) {
+      if (index != _lastDesktopLyricIndex) {
+        _syncDesktopLyrics(index);
+      }
+      _syncDesktopKaraokeProgress(position, index);
     }
-    // Karaoke progress for current line
-    _syncDesktopKaraokeProgress();
+    _syncSuperLyricFromPosition(index);
+    _syncBluetoothLyricsFromPosition(index);
   }
 
-  void _syncSuperLyricFromPosition() {
+  void _syncSuperLyricFromPosition(int index) {
     if (currentSong == null) return;
     if (lyrics.isEmpty) {
       // 无歌词时仅处理播放状态变化
@@ -2369,7 +2354,6 @@ class PlayerController extends ChangeNotifier {
       }
       return;
     }
-    final index = activeLyricIndex;
     // 行变化且正在播放 → 发歌词
     final lineChanged = isPlaying && (index != _lastSuperLyricIndex);
     // 从暂停切到播放 → 重新发送当前行
@@ -2377,13 +2361,9 @@ class PlayerController extends ChangeNotifier {
     if (lineChanged || resumed) {
       _lastSuperLyricIndex = index;
       _lastSuperLyricPlaying = true;
-      final clampedIndex = index.clamp(0, lyrics.length - 1);
-      final line = lyrics[clampedIndex];
+      final line = lyrics[index];
       final lineEndTime =
-          line.time +
-          (line.duration ??
-              _estimatedLineDuration(clampedIndex) ??
-              Duration.zero);
+          line.time + (lyricDurationAt(lyrics, index, duration) ?? Duration.zero);
       unawaited(
         _superLyric.sendLyric(
           song: currentSong!,
@@ -2399,10 +2379,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   /// 位置流中的车载蓝牙歌词同步入口。
-  void _syncBluetoothLyricsFromPosition() {
+  void _syncBluetoothLyricsFromPosition([int? currentIndex]) {
     if (!bluetoothLyricsEnabled) return;
     if (currentSong == null) return;
-    final index = lyrics.isEmpty ? -1 : activeLyricIndex;
+    final index = currentIndex ?? activeLyricIndex;
     final lineChanged = index != _lastBluetoothLyricIndex;
     final playingChanged = isPlaying != _lastBluetoothPlaying;
     // 状态或行变化时推送
@@ -2449,7 +2429,7 @@ class PlayerController extends ChangeNotifier {
   }) {
     if (!bluetoothLyricsEnabled || currentSong == null) return;
     final song = currentSong!;
-    final resolvedIndex = index ?? (lyrics.isEmpty ? -1 : activeLyricIndex);
+    final resolvedIndex = index ?? activeLyricIndex;
     // 行变化判定基准快照（下方 if/else 会更新 _lastBluetoothLyricIndex）
     final prevIndex = _lastBluetoothLyricIndex;
 
@@ -2514,69 +2494,23 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  void _syncDesktopKaraokeProgress() {
+  void _syncDesktopKaraokeProgress([
+    Duration? currentPosition,
+    int? currentIndex,
+  ]) {
     if (!_shouldShowDesktopLyrics || lyrics.isEmpty) return;
-    final index = activeLyricIndex;
-    final line = lyrics[index.clamp(0, lyrics.length - 1)];
-    final position = lyricPosition;
-    final lineDuration = line.duration ?? _estimatedLineDuration(index);
-
-    if (line.words.isEmpty) {
-      // No word-level data: estimate progress from line duration
-      final lineStart = line.time.inMilliseconds;
-      final lineDurationMs = lineDuration?.inMilliseconds ?? 0;
-      if (lineDurationMs > 0) {
-        final elapsed = position.inMilliseconds - lineStart;
-        final progress = (elapsed / lineDurationMs).clamp(0.0, 1.0);
-        _desktopLyrics.updateKaraokeProgress(
-          progress: progress,
-          lineDuration: lineDuration,
-          isPlaying: isPlaying,
-        );
-      } else {
-        _desktopLyrics.updateKaraokeProgress(
-          progress: 1.0,
-          lineDuration: null,
-          isPlaying: isPlaying,
-        );
-      }
-    } else {
-      // Word-level: find active word and compute progress
-      final lineStart = line.time.inMilliseconds;
-      final lineDurationMs = lineDuration?.inMilliseconds ?? 0;
-      if (lineDurationMs > 0) {
-        final elapsed = position.inMilliseconds - lineStart;
-        final progress = (elapsed / lineDurationMs).clamp(0.0, 1.0);
-        _desktopLyrics.updateKaraokeProgress(
-          progress: progress,
-          lineDuration: lineDuration,
-          isPlaying: isPlaying,
-        );
-      }
-    }
-  }
-
-  Duration? _estimatedLineDuration(int index) {
-    if (index < 0 || index >= lyrics.length) {
-      return null;
-    }
-    final explicit = lyrics[index].duration;
-    if (explicit != null && explicit > Duration.zero) {
-      return explicit;
-    }
-    if (index + 1 < lyrics.length) {
-      final nextDuration = lyrics[index + 1].time - lyrics[index].time;
-      if (nextDuration > Duration.zero) {
-        return nextDuration;
-      }
-    }
-    if (duration > lyrics[index].time) {
-      final tailDuration = duration - lyrics[index].time;
-      if (tailDuration > Duration.zero) {
-        return tailDuration;
-      }
-    }
-    return null;
+    final position = currentPosition ?? lyricPosition;
+    final index = currentIndex ?? lyricIndexAt(lyrics, position);
+    final line = lyrics[index];
+    final lineDuration = lyricDurationAt(lyrics, index, duration);
+    final durationMs = lineDuration?.inMilliseconds ?? 0;
+    if (durationMs <= 0 && line.words.isNotEmpty) return;
+    final elapsed = position.inMilliseconds - line.time.inMilliseconds;
+    _desktopLyrics.updateKaraokeProgress(
+      progress: durationMs > 0 ? (elapsed / durationMs).clamp(0.0, 1.0) : 1.0,
+      lineDuration: durationMs > 0 ? lineDuration : null,
+      isPlaying: isPlaying,
+    );
   }
 
   Future<void> updateDesktopLyricsSettings(

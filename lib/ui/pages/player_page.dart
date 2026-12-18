@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../core/lyric_timeline.dart';
 import '../../models/music_models.dart';
 import '../../services/cover_service.dart';
 import '../../services/lyric_converter.dart';
@@ -1974,19 +1975,6 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
   }
 }
 
-int _activeLyricIndexFor(List<LyricLine> lyrics, Duration position) {
-  if (lyrics.isEmpty) return -1;
-  var index = 0;
-  for (var i = 0; i < lyrics.length; i++) {
-    if (position >= lyrics[i].time) {
-      index = i;
-    } else {
-      break;
-    }
-  }
-  return index;
-}
-
 class _PosterLyricPreview extends StatefulWidget {
   const _PosterLyricPreview({
     required this.player,
@@ -2017,7 +2005,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     _positionNotifier.value = widget.player.lyricPosition;
     _lastLyrics = widget.player.lyrics;
     _lastIsPreparing = widget.player.isPreparing;
-    _currentIndex = _activeLyricIndexFor(_lastLyrics, _positionNotifier.value);
+    _currentIndex = lyricIndexAt(_lastLyrics, _positionNotifier.value);
     _ticker = Ticker(_onTick);
     widget.player.addListener(_syncTicker);
     _syncTicker();
@@ -2051,7 +2039,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
       _lastLyrics = widget.player.lyrics;
       _lastIsPreparing = widget.player.isPreparing;
       _positionNotifier.value = widget.player.lyricPosition;
-      _currentIndex = _activeLyricIndexFor(
+      _currentIndex = lyricIndexAt(
         _lastLyrics,
         _positionNotifier.value,
       );
@@ -2086,7 +2074,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     if (lyrics.isEmpty) return;
     final newPos = widget.player.lyricPosition;
     _positionNotifier.value = newPos;
-    final newIndex = _activeLyricIndexFor(lyrics, newPos);
+    final newIndex = lyricIndexAt(lyrics, newPos);
     // 只有换行时才调用 setState 重建组件树，避免卡拉OK逐字进度每帧全量 rebuild
     if (newIndex != _currentIndex) {
       setState(() {
@@ -2118,7 +2106,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
 
     final index = _currentIndex >= 0 && _currentIndex < lyrics.length
         ? _currentIndex
-        : _activeLyricIndexFor(lyrics, _positionNotifier.value);
+        : lyricIndexAt(lyrics, _positionNotifier.value);
     final current = lyrics[index];
     final next = index + 1 < lyrics.length ? lyrics[index + 1] : null;
     final currentStyle = Theme.of(context).textTheme.titleLarge!.copyWith(
