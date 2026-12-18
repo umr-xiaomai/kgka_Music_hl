@@ -44,6 +44,7 @@ class MusicAudioHandler extends BaseAudioHandler
   Future<void> Function()? _onPrevious;
   void Function()? _onPause;
   void Function()? _onPlay;
+  void Function()? _onSystemPlayStarted;
   int _queueIndex = 0;
   Song? _currentSong;
   Song? _sourceSong;
@@ -77,11 +78,13 @@ class MusicAudioHandler extends BaseAudioHandler
     required Future<void> Function() onPrevious,
     void Function()? onPause,
     void Function()? onPlay,
+    void Function()? onSystemPlayStarted,
   }) {
     _onNext = onNext;
     _onPrevious = onPrevious;
     _onPause = onPause;
     _onPlay = onPlay;
+    _onSystemPlayStarted = onSystemPlayStarted;
   }
 
   void detachTransportControls() {
@@ -89,6 +92,7 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPrevious = null;
     _onPause = null;
     _onPlay = null;
+    _onSystemPlayStarted = null;
     _gateDecide = null;
     _gateReady = null;
   }
@@ -544,6 +548,11 @@ class MusicAudioHandler extends BaseAudioHandler
         if (sessionId != _playSessionId) return;
 
         if (audioPlayer.playing) {
+          // 系统请求必须先通过路由和焦点检查。只有本次播放稳定且未被
+          // 暂停或新请求取代后，才通知控制器结束上一次的暂停状态。
+          if (!internal && origin == PlayOrigin.systemMedia) {
+            _onSystemPlayStarted?.call();
+          }
           debugPrint(
             '[KA Music][playback] start-attempt=${attempt + 1} stable',
           );

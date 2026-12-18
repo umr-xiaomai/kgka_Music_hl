@@ -151,6 +151,7 @@ class PlayerController extends ChangeNotifier {
       onPrevious: previous,
       onPause: _handleExternalPause,
       onPlay: _handleManualPlay,
+      onSystemPlayStarted: () => _confirmPlaybackStarted(systemMedia: true),
     );
     // 系统媒体会话（耳机键/车机/锁屏）直达 play()，必须过同一套闸门。
     _audioHandler.attachPlaybackGate(
@@ -973,16 +974,25 @@ class PlayerController extends ChangeNotifier {
           _guard.focus == InterruptionPhase.permanent) {
         _guard.clearFocus();
       }
-      _interruptedIntent = null;
-      _guard.markPlaybackStarted();
-      if (_guard.lastPause == PauseCause.disconnect) {
-        _guard.resolveDisconnectHold();
-      }
-      _persistDisconnectPause(false);
+      _confirmPlaybackStarted();
     }
     // 每次（重新）起播都刷新一次当前歌词元数据。车机重新连接、
     // 应用重启恢复播放时，旧的 MediaSession/广播状态可能已失效。
     _announceBluetoothLyrics();
+  }
+
+  void _confirmPlaybackStarted({bool systemMedia = false}) {
+    // 锁屏或耳机键通过系统会话直接起播，不会经过应用内的手动点歌入口。
+    // 起播已确认，旧的用户暂停不能继续阻止下次来电恢复和自然切歌。
+    if (systemMedia && _guard.lastPause == PauseCause.user) {
+      _guard.recordUserPlay();
+    }
+    _interruptedIntent = null;
+    _guard.markPlaybackStarted();
+    if (_guard.lastPause == PauseCause.disconnect) {
+      _guard.resolveDisconnectHold();
+    }
+    _persistDisconnectPause(false);
   }
 
   /// 启动固定为“红心 Radio + 根据口味”的私人 FM 会话。

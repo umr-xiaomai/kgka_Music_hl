@@ -178,6 +178,18 @@ class _Player extends Fake implements AudioPlayer {
   }
 
   @override
+  Stream<PlaybackEvent> get playbackEventStream => const Stream.empty();
+  @override
+  Future<void> play() async => setPlaying(true);
+  @override
+  Future<void> pause() async => setPlaying(false);
+  @override
+  Future<void> dispose() async {
+    await states.close();
+    await processing.close();
+  }
+
+  @override
   Stream<PlayerState> get playerStateStream => states.stream;
   @override
   Stream<Duration> get positionStream => const Stream.empty();
@@ -202,6 +214,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   final _Player audioPlayer = _Player();
   void Function()? _onPause;
   void Function()? _onPlay;
+  void Function()? _onSystemPlayStarted;
   int automaticPlays = 0;
   int pauseCalls = 0;
   Completer<void>? sourceLoad;
@@ -246,9 +259,11 @@ class _Handler extends Fake implements MusicAudioHandler {
     required Future<void> Function() onPrevious,
     void Function()? onPause,
     void Function()? onPlay,
+    void Function()? onSystemPlayStarted,
   }) {
     _onPause = onPause;
     _onPlay = onPlay;
+    _onSystemPlayStarted = onSystemPlayStarted;
   }
 
   @override
@@ -284,6 +299,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     }
     audioPlayer.setPlaying(true);
     await pendingPlay?.future;
+    if (origin == PlayOrigin.systemMedia && audioPlayer.playing) {
+      _onSystemPlayStarted?.call();
+    }
   }
 
   /// controller 内部起播：过闸门、计数，但不触发 transport 回调。
@@ -455,6 +473,59 @@ void main() {
     player.dispose();
     await session.close();
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('被拒绝或起播期间又暂停的系统请求不应确认恢复', () async {
+    final engine = _Player();
+    final transport = MusicAudioHandler(player: engine);
+    addTearDown(transport.close);
+    var confirmations = 0;
+    transport.attachTransportControls(
+      onNext: () async {},
+      onPrevious: () async {},
+      onSystemPlayStarted: () => confirmations++,
+    );
+    transport.attachPlaybackGate((_) => PlayDecision.deny);
+    await transport.play();
+    expect(engine.playing, isFalse);
+    expect(confirmations, 0);
+
+    transport.attachPlaybackGate((_) => PlayDecision.allow);
+    final starting = engine.playerStateStream.firstWhere((s) => s.playing);
+    final pending = transport.play();
+    await starting;
+    // 先让同步测试流分发完起播事件，再模拟下一次用户操作。
+    await Future<void>.delayed(Duration.zero);
+    await transport.pause();
+    await pending;
+    expect(engine.playing, isFalse);
+    expect(confirmations, 0);
+  });
+
+  test('系统媒体键恢复成功后，下一次来电结束可以继续播放', () async {
+    final engine = _Player();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      api,
+      transport,
+      audioSessionProvider: () async => calls,
+    )..currentSong = player.currentSong;
+    addTearDown(calls.close);
+    addTearDown(transport.close);
+    addTearDown(controller.dispose);
+    await controller.settingsRestored;
+    engine.setPlaying(true);
+    await transport.pause();
+    expect(engine.playing, isFalse);
+    await transport.play();
+    expect(engine.playing, isTrue);
+    calls.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(engine.playing, isFalse);
+    calls.interrupt(false);
+    await Future<void>.delayed(const Duration(milliseconds: 1150));
+    expect(engine.playing, isTrue);
   });
 
   test('a call does not start a song that was already paused', () async {
