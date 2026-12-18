@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,8 @@ import 'music_api.dart';
 
 enum _Admission { skipped, cancelled, failed, enqueued }
 
+typedef _MetadataWaiter = ({String key, Object attempt, Completer<bool> ready});
+
 /// 负责手动下载任务的生命周期。同曲重试串行，旧任务不能发布结果。
 class DownloadScheduler {
   DownloadScheduler(
@@ -22,6 +25,7 @@ class DownloadScheduler {
     this._index,
     this._files, {
     required this.onChanged,
+    this.onPathClaimed,
   });
 
   final DownloadService _service;
@@ -29,15 +33,19 @@ class DownloadScheduler {
   final DownloadIndex _index;
   final DownloadFileVerifier _files;
   final VoidCallback onChanged;
+  final Future<void> Function(String path)? onPathClaimed;
   static const saveLyricsFileKey = 'settings.download_save_lyrics_file';
   final Map<String, Object> _downloadAttempts = {};
   final Map<String, Future<void>> _transferTails = {};
   final pendingFiles = <String>{};
   int _metadataRunning = 0;
-  final List<Completer<void>> _metadataWaiters = [];
+  final List<_MetadataWaiter> _metadataWaiters = [];
 
   /// 重扫重新找回原件时，不再接受此前失败任务的回调。
-  void forgetAttempt(String key) => _downloadAttempts.remove(key);
+  void forgetAttempt(String key) {
+    _downloadAttempts.remove(key);
+    _wakeCancelledMetadataWaiters(key);
+  }
 
   Future<Object?> _beginDownload(Song song, AudioQuality quality) async {
     if (song.source == SongSource.local) return null;
@@ -193,8 +201,10 @@ class DownloadScheduler {
   ) async {
     final key = DownloadIndex.keyFor(song);
     String? created;
-    String? lyricsSha256;
+    Directory? workDir;
+    File? verifiedBaseline;
     DownloadOwnership? ownership;
+    var published = false;
     try {
       final path = await _service.download(
         song: song,
@@ -212,87 +222,267 @@ class DownloadScheduler {
       );
       created = path;
       pendingFiles.add(path);
+      late final FileStat initialStat;
+      late final File baseline;
+      try {
+        workDir = await File(path).parent.createTemp('.ka_pending_');
+        baseline = File('${workDir.path}${Platform.pathSeparator}.baseline');
+        // 先建立隔离基线副本证明归属，再通知撤销旧缓存；即使捕获失败或已取消也要撤销冲突缓存。
+        initialStat = await DownloadOwnership.stageBaseline(path, baseline);
+        verifiedBaseline = baseline;
+      } finally {
+        try {
+          await onPathClaimed?.call(path);
+        } catch (error) {
+          debugPrint('[Download] 撤销冲突缓存索引失败: $error');
+        }
+      }
       if (_downloadAttempts[key] != attempt) return;
       // Batch URL resolution queues rapidly. Limit enrichment + cover/tag work
       // independently so it cannot fan out to an entire playlist at once.
-      await _acquireMetadataSlot();
+      if (!await _acquireMetadataSlot(key, attempt)) return;
       late ({Song song, String lyrics}) metadata;
+      late FileStat committedStat;
+      late DownloadOwnership committedOwnership;
       try {
         if (_downloadAttempts[key] != attempt) return;
         metadata = await _prepareDownloadMetadata(song);
         if (_downloadAttempts[key] != attempt) return;
         final prefs = await SharedPreferences.getInstance();
         if (_downloadAttempts[key] != attempt) return;
+        final saveLyricsFile = prefs.getBool(saveLyricsFileKey) ?? false;
+        final preWriteStat = await DownloadOwnership.regularFileStat(path);
+        if (_downloadAttempts[key] != attempt) return;
+        if (preWriteStat == null ||
+            !DownloadOwnership.sameFileStat(initialStat, preWriteStat)) {
+          throw StateError('下载文件已被外部修改');
+        }
+        final workAudio = File(
+          '${workDir.path}${Platform.pathSeparator}${_baseName(path)}',
+        );
+        await baseline.copy(workAudio.path);
+        if (_downloadAttempts[key] != attempt) return;
         final result = await _service.writeDownloadMetadata(
-          filePath: path,
+          filePath: workAudio.path,
           song: metadata.song,
           lyricsText: metadata.lyrics,
-          saveLyricsFile: prefs.getBool(saveLyricsFileKey) ?? false,
+          saveLyricsFile: saveLyricsFile,
         );
-        lyricsSha256 = result.lyricsSha256;
-        ownership = await DownloadOwnership.capture(path, lyricsSha256);
+        if (_downloadAttempts[key] != attempt) return;
+        if (result.tagsWritten) {
+          final taggedDigest = await DownloadOwnership.commitReplacement(
+            path,
+            workAudio,
+            baseline,
+            isAborted: () => _downloadAttempts[key] != attempt,
+          );
+          if (taggedDigest != null) {
+            // rename 成功后先推进可信归属，再判断取消或读取后续 stat。
+            committedOwnership = DownloadOwnership.fromDigests(taggedDigest);
+            ownership = committedOwnership;
+          }
+          if (_downloadAttempts[key] != attempt) return;
+          if (taggedDigest == null) throw StateError('下载文件已被外部修改');
+          final stat = await DownloadOwnership.regularFileStat(path);
+          if (_downloadAttempts[key] != attempt) return;
+          if (stat == null) throw StateError('下载文件已不可用');
+          committedStat = stat;
+        } else {
+          final verified = await DownloadOwnership.verifyAndCaptureBaseline(
+            path,
+            baseline,
+          );
+          if (verified != null) {
+            committedOwnership = DownloadOwnership.fromDigests(verified.audio);
+            ownership = committedOwnership;
+          }
+          if (_downloadAttempts[key] != attempt) return;
+          if (verified == null) throw StateError('下载文件已被外部修改');
+          committedStat = verified.stat;
+        }
+        final sidecarDigest = result.lyricsSha256;
+        if (sidecarDigest != null) {
+          final currentStat = await DownloadOwnership.regularFileStat(path);
+          if (_downloadAttempts[key] != attempt) return;
+          if (currentStat == null ||
+              !DownloadOwnership.sameFileStat(committedStat, currentStat)) {
+            throw StateError('下载文件已被外部修改');
+          }
+          final publishedLyrics = await _publishSidecar(
+            workAudio.path,
+            path,
+            sidecarDigest,
+            isAborted: () => _downloadAttempts[key] != attempt,
+          );
+          if (publishedLyrics != null) {
+            committedOwnership = committedOwnership.withLyrics(publishedLyrics);
+            ownership = committedOwnership;
+          }
+        }
       } finally {
+        if (ownership != null) {
+          await _deleteWorkDir(workDir);
+          workDir = null;
+        }
         _releaseMetadataSlot();
       }
+      if (_downloadAttempts[key] != attempt) return;
       final stamp = await _service.downloadStamp(path);
       if (_downloadAttempts[key] != attempt) return;
       if (stamp == null) throw StateError('下载文件已不可用');
-      _index.complete(
-        key,
-        stamp,
-        DownloadEntry(
-          song: metadata.song,
-          quality: quality,
-          status: DownloadStatus.downloaded,
-          progress: 1,
-          filePath: path,
-          downloadedAt: DateTime.now(),
-          ownership: ownership,
-        ),
+      final afterStampStat = await DownloadOwnership.regularFileStat(path);
+      if (afterStampStat == null) throw StateError('下载文件已不可用');
+      if (!DownloadOwnership.sameFileStat(committedStat, afterStampStat) ||
+          (Platform.isWindows &&
+              await DownloadOwnership.verifyRegularFile(
+                    path,
+                    committedOwnership.audio,
+                  ) ==
+                  null)) {
+        throw StateError('下载文件已被外部修改');
+      }
+      if (_downloadAttempts[key] != attempt) return;
+      final completed = DownloadEntry(
+        song: metadata.song,
+        quality: quality,
+        status: DownloadStatus.downloaded,
+        progress: 1,
+        filePath: path,
+        downloadedAt: DateTime.now(),
+        ownership: committedOwnership,
       );
+      _index.complete(key, stamp, completed);
+      published = true;
       onChanged();
-      await _index.persistDownloads();
+      try {
+        await _index.persistDownloads();
+      } catch (_) {
+        if (identical(_index.downloads[key], completed)) {
+          _index.removeCompleted(key, completed);
+          published = false;
+          rethrow;
+        }
+      }
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return;
       _fail(key, song, quality, error.toString());
     } finally {
       if (created != null) {
         try {
-          // 服务层只返回本次新建的路径；取消后回收本次文件，保留之前的下载。
-          if (_downloadAttempts[key] != attempt) {
-            if (ownership != null) {
-              await ownership.remove(created);
-            } else {
-              await _service.deleteFile(created);
-              await DownloadOwnership.removeLyrics(created, lyricsSha256);
+          // 未发布的受管文件（取消或失败）仅在证明归属时回收；无法证明时保留。
+          final owned = ownership;
+          if (!published) {
+            if (owned != null) {
+              final removedAudio = await owned.remove(created);
+              if (!removedAudio) {
+                await DownloadOwnership.removeLyrics(created, owned.lyrics);
+              }
+            } else if (verifiedBaseline != null) {
+              await DownloadOwnership.removeMatchingFile(
+                created,
+                verifiedBaseline,
+              );
             }
           }
-        } on Exception catch (error) {
-          debugPrint('[Download] 无法清理已取消文件: $error');
+        } catch (error) {
+          debugPrint('[Download] 无法清理未发布文件: $error');
         } finally {
           pendingFiles.remove(created);
         }
+      }
+      if (workDir != null) {
+        await _deleteWorkDir(workDir);
       }
       if (_downloadAttempts[key] == attempt) _downloadAttempts.remove(key);
     }
   }
 
-  Future<void> _acquireMetadataSlot() async {
+  static String _baseName(String filePath) {
+    final slash = filePath.lastIndexOf(RegExp(r'[/\\]'));
+    return slash >= 0 ? filePath.substring(slash + 1) : filePath;
+  }
+
+  static Future<void> _deleteWorkDir(Directory dir) async {
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } on FileSystemException catch (error) {
+      debugPrint('[Download] 无法清理隔离标签目录: $error');
+    }
+  }
+
+  /// 仅在目标路径尚无同名 LRC 且任务未取消时，独占发布隔离目录中生成的 LRC。
+  static Future<String?> _publishSidecar(
+    String workAudioPath,
+    String targetAudioPath,
+    String digest, {
+    required bool Function() isAborted,
+  }) async {
+    final workLrc = File(DownloadMetadataWriter.lyricsFilePath(workAudioPath));
+    if (await FileSystemEntity.type(workLrc.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    final sidecar = File(
+      DownloadMetadataWriter.lyricsFilePath(targetAudioPath),
+    );
+    var reserved = false;
+    try {
+      if (isAborted()) return null;
+      await sidecar.create(exclusive: true);
+      reserved = true;
+      if (isAborted()) return null;
+      await workLrc.rename(sidecar.path);
+      reserved = false;
+      return digest;
+    } on FileSystemException catch (error) {
+      debugPrint('[Download] 保留已有或无法发布的 LRC: $error');
+      return null;
+    } finally {
+      if (reserved) {
+        try {
+          await sidecar.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[Download] 无法清理占位 LRC: $error');
+        }
+      }
+    }
+  }
+
+  Future<bool> _acquireMetadataSlot(String key, Object attempt) async {
+    if (_downloadAttempts[key] != attempt) return false;
     if (_metadataRunning < 3) {
       _metadataRunning++;
-      return;
+      return true;
     }
-    final ready = Completer<void>();
-    _metadataWaiters.add(ready);
-    await ready.future;
+    final ready = Completer<bool>();
+    _metadataWaiters.add((key: key, attempt: attempt, ready: ready));
+    return ready.future;
   }
 
   void _releaseMetadataSlot() {
-    if (_metadataWaiters.isNotEmpty) {
-      _metadataWaiters.removeAt(0).complete();
-    } else {
-      _metadataRunning--;
+    while (_metadataWaiters.isNotEmpty) {
+      final next = _metadataWaiters.removeAt(0);
+      if (next.ready.isCompleted) continue;
+      if (_downloadAttempts[next.key] != next.attempt) {
+        next.ready.complete(false);
+        continue;
+      }
+      next.ready.complete(true);
+      return;
     }
+    _metadataRunning--;
+  }
+
+  void _wakeCancelledMetadataWaiters(String key) {
+    _metadataWaiters.removeWhere((waiter) {
+      if (waiter.key != key) return false;
+      if (!waiter.ready.isCompleted) {
+        waiter.ready.complete(false);
+      }
+      return true;
+    });
   }
 
   Future<({Song song, String lyrics})> _prepareDownloadMetadata(
@@ -374,6 +564,7 @@ class DownloadScheduler {
     if (entry?.status != DownloadStatus.downloading) return;
     final transferKey = _service.cacheKeyFor(song, entry!.quality);
     _downloadAttempts.remove(downloadKey);
+    _wakeCancelledMetadataWaiters(downloadKey);
     _index.downloads.remove(downloadKey);
     onChanged();
     await _service.cancel(transferKey);

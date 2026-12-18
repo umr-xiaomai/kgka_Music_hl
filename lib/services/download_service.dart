@@ -54,9 +54,34 @@ class DownloadService {
   );
   final _active = <_PendingTask>{};
   final _writing = <String>{};
+  final _activeDownloadPaths = <String, int>{};
+  final _activeCachePaths = <String, int>{};
   final int _maxConcurrent = AppConfig.maxConcurrentDownloads;
   int _running = 0;
   final List<_PendingTask> _queue = [];
+
+  /// 当前正在落盘或刚交付的手动下载路径，防止缓存清理误删。
+  Set<String> get activeDownloadPaths => _activeDownloadPaths.isEmpty
+      ? const {}
+      : Set.unmodifiable(_activeDownloadPaths.keys);
+
+  /// 当前正在落盘或刚交付的播放缓存路径，防止迟到旧任务误删新任务文件。
+  Set<String> get activeCachePaths => _activeCachePaths.isEmpty
+      ? const {}
+      : Set.unmodifiable(_activeCachePaths.keys);
+
+  void _retainActivePath(Map<String, int> targets, String path) {
+    targets[path] = (targets[path] ?? 0) + 1;
+  }
+
+  void _releaseActivePath(Map<String, int> targets, String path) {
+    final count = targets[path];
+    if (count == null || count <= 1) {
+      targets.remove(path);
+    } else {
+      targets[path] = count - 1;
+    }
+  }
 
   static const _customDownloadDirKey = 'settings.custom_download_dir';
 
@@ -317,7 +342,15 @@ class DownloadService {
 
     try {
       final path = await _executeTask(task);
-      task.completer.complete(path);
+      final targets = task.kind == DownloadTaskKind.download
+          ? _activeDownloadPaths
+          : _activeCachePaths;
+      try {
+        task.completer.complete(path);
+      } finally {
+        // completer.complete 会先调度调用方续体接管路径，下一个微任务再释放保护。
+        scheduleMicrotask(() => _releaseActivePath(targets, path));
+      }
     } catch (error) {
       task.completer.completeError(error);
     } finally {
@@ -344,22 +377,34 @@ class DownloadService {
         throw const FormatException('下载内容不是可识别的音频');
       }
       final stem = target.substring(0, target.lastIndexOf('.'));
+      final activeTargets = task.kind == DownloadTaskKind.download
+          ? _activeDownloadPaths
+          : _activeCachePaths;
       // 独占创建占位文件，只替换本次创建的路径。旧包下载和同名 LRC 均保留。
       for (var i = 0; ; i++) {
         final name = i == 0 ? stem : '$stem ($i)';
         final file = File('$name.$ext');
         if (await File('$name.lrc').exists()) continue;
+        _retainActivePath(activeTargets, file.path);
         try {
           await file.create(exclusive: true);
         } on PathExistsException {
+          _releaseActivePath(activeTargets, file.path);
           continue;
+        } catch (_) {
+          _releaseActivePath(activeTargets, file.path);
+          rethrow;
         }
         try {
           if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
           await part.rename(file.path);
           return file.path;
         } catch (_) {
-          await file.delete();
+          try {
+            await file.delete();
+          } finally {
+            _releaseActivePath(activeTargets, file.path);
+          }
           rethrow;
         }
       }
@@ -552,16 +597,52 @@ class DownloadService {
     return 0;
   }
 
+  static const _cacheIoConcurrency = 8;
+
+  Future<void> _forEachCacheIo<T>(
+    List<T> items,
+    Future<void> Function(T item) action,
+  ) async {
+    if (items.isEmpty) return;
+    final workers = items.length < _cacheIoConcurrency
+        ? items.length
+        : _cacheIoConcurrency;
+    var cursor = 0;
+    Future<void> run() async {
+      while (cursor < items.length) {
+        await action(items[cursor++]);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < workers; i++) run()]);
+  }
+
   /// 只删除缓存索引指定的直属文件，不遍历同目录的下载和用户文件。
-  Future<void> deleteCacheFile(String path) async {
+  Future<void> deleteCacheFile(
+    String path, {
+    FutureOr<bool> Function(String path)? isProtected,
+    Future<String> Function()? resolveCacheDirPath,
+  }) async {
+    if (_activeDownloadPaths.containsKey(path)) return;
+    final before = isProtected?.call(path);
+    if (before is Future<bool> ? await before : (before ?? false)) return;
     if (await FileSystemEntity.type(path, followLinks: false) !=
         FileSystemEntityType.file) {
       return;
     }
-    final dir = await playCacheDir();
-    if (await FileSystemEntity.identical(dir.path, File(path).parent.path)) {
-      await deleteFile(path);
+    final dirPath = resolveCacheDirPath != null
+        ? await resolveCacheDirPath()
+        : (await playCacheDir()).path;
+    final parent = File(path).parent.path;
+    if (parent != dirPath &&
+        !await FileSystemEntity.identical(dirPath, parent)) {
+      return;
     }
+    if (_activeDownloadPaths.containsKey(path)) return;
+    final after = isProtected?.call(path);
+    if (after is Future<bool> ? await after : (after ?? false)) return;
+    if (_activeDownloadPaths.containsKey(path)) return;
+    await deleteFile(path);
   }
 
   /// LRU 清理播放缓存至 [maxBytes]（默认 [AppConfig.playCacheMaxBytes]）以下。
@@ -572,14 +653,21 @@ class DownloadService {
     List<({String cacheKey, String filePath, DateTime cachedAt})> entries, {
     int? maxBytes,
     Set<String> excludePaths = const {},
+    FutureOr<bool> Function(String path)? isProtected,
   }) async {
     int totalSize = 0;
     final fileSizes = <String, int>{};
-    for (final entry in entries) {
+    await _forEachCacheIo(entries, (entry) async {
+      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      final before = isProtected?.call(entry.filePath);
+      if (before is Future<bool> ? await before : (before ?? false)) return;
       final size = await fileSize(entry.filePath);
+      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      final after = isProtected?.call(entry.filePath);
+      if (after is Future<bool> ? await after : (after ?? false)) return;
       fileSizes[entry.filePath] = size;
       totalSize += size;
-    }
+    });
 
     final limit = maxBytes ?? AppConfig.playCacheMaxBytes;
     if (limit < 0) return; // 小于 0 代表无限制
@@ -589,11 +677,29 @@ class DownloadService {
     final sorted = List.of(entries)
       ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
+    Future<String>? cacheDirFuture;
+    Future<String> resolveCacheDir() =>
+        cacheDirFuture ??= playCacheDir().then((d) => d.path);
+
     for (final entry in sorted) {
       if (totalSize <= limit) break;
       if (excludePaths.contains(entry.filePath)) continue;
-      final size = fileSizes[entry.filePath] ?? 0;
-      await deleteCacheFile(entry.filePath);
+      final size = fileSizes[entry.filePath];
+      if (size == null) continue;
+      if (_activeDownloadPaths.containsKey(entry.filePath)) {
+        totalSize -= size;
+        continue;
+      }
+      final protected = isProtected?.call(entry.filePath);
+      if (protected is Future<bool> ? await protected : (protected ?? false)) {
+        totalSize -= size;
+        continue;
+      }
+      await deleteCacheFile(
+        entry.filePath,
+        isProtected: isProtected,
+        resolveCacheDirPath: resolveCacheDir,
+      );
       totalSize -= size;
     }
   }

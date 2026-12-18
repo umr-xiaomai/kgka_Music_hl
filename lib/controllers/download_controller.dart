@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,10 +32,16 @@ class DownloadController extends ChangeNotifier {
     _index,
     _files,
     onChanged: notifyListeners,
+    onPathClaimed: _onDownloadPathClaimed,
   );
 
   static const _playCacheLimitKey = 'settings.play_cache_limit';
   static const _downloadTitleFirstKey = 'settings.download_name_title_first';
+  static const _cacheIoConcurrency = 8;
+
+  @visibleForTesting
+  ({int indexBuilds, int pathComparisons, int canonicalDirChecks})
+  get debugCacheProtectionStats => _index.protectionStats;
   int _scanRevision = 0;
   bool _scanning = false;
   bool get scanning => _scanning;
@@ -172,6 +179,7 @@ class DownloadController extends ChangeNotifier {
   @override
   void dispose() {
     _scanRevision++;
+    _cacheRevision++;
     super.dispose();
   }
 
@@ -214,14 +222,24 @@ class DownloadController extends ChangeNotifier {
     // 其次使用与当前音质一致的播放缓存。
     final cache = _index.playCache[key];
     if (cache != null) {
+      if (await _isProtectedDownloadPath(cache.filePath)) {
+        if (identical(_index.playCache[key], cache)) {
+          _index.playCache.remove(key);
+          notifyListeners();
+          await _persistPlayCache();
+        }
+        return null;
+      }
       final size = await _files.size(cache.filePath);
       if (size != null && size > 0) {
         return cache.filePath;
       }
       if (size == null) return null;
-      _index.playCache.remove(key);
-      notifyListeners();
-      await _index.persistPlayCache();
+      if (identical(_index.playCache[key], cache)) {
+        _index.playCache.remove(key);
+        notifyListeners();
+        await _persistPlayCache();
+      }
     }
     return null;
   }
@@ -262,8 +280,12 @@ class DownloadController extends ChangeNotifier {
   /// 统计范围与清理范围一致，不把同目录的其他文件算入缓存。
   Future<int> getPlayCacheDirSize() async {
     await initialize();
+    final dirCache = <String, String>{};
     var bytes = 0;
     for (final path in _index.playCache.values.map((e) => e.filePath).toSet()) {
+      if (await _isProtectedDownloadPath(path, dirCache: dirCache)) {
+        continue;
+      }
       bytes += await _files.size(path) ?? 0;
     }
     return bytes;
@@ -343,14 +365,106 @@ class DownloadController extends ChangeNotifier {
 
   String? _activePlayCacheKey;
   int _cacheRevision = 0;
+  final Map<int, String> _inflightCachePaths = {};
+  Future<void> _playCachePersistTail = Future<void>.value();
+
+  Future<void> _persistPlayCache() {
+    final next = _playCachePersistTail.then(
+      (_) => _index.persistPlayCache(),
+      onError: (_) => _index.persistPlayCache(),
+    );
+    _playCachePersistTail = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _onDownloadPathClaimed(String path) async {
+    if (!await _index.evictPlayCacheForPath(path)) return;
+    notifyListeners();
+    await _persistPlayCache();
+  }
+
+  Iterable<String> _pendingDownloadPaths() {
+    final pending = _scheduler.pendingFiles;
+    final active = _service.activeDownloadPaths;
+    if (pending.isEmpty) return active;
+    if (active.isEmpty) return pending;
+    return [...pending, ...active];
+  }
+
+  FutureOr<bool> _isProtectedDownloadPath(
+    String path, {
+    Map<String, String>? dirCache,
+  }) => _index.isProtectedDownloadPath(
+    path,
+    _pendingDownloadPaths(),
+    dirCache: dirCache,
+  );
+
+  FutureOr<bool> _isRetainedPlayCachePath(
+    String path, {
+    required int excludingRevision,
+  }) {
+    final protected = _isProtectedDownloadPath(path);
+    if (protected == true) return true;
+    final active = <String>[
+      for (final entry in _index.playCache.values) entry.filePath,
+      for (final item in _inflightCachePaths.entries)
+        if (item.key != excludingRevision) item.value,
+      ..._service.activeCachePaths,
+    ];
+    if (protected is Future<bool>) {
+      return protected.then((hit) async {
+        if (hit) return true;
+        return await _index.matchesAnyPath(path, active);
+      });
+    }
+    return _index.matchesAnyPath(path, active);
+  }
+
+  Future<void> _forEachCacheIo<T>(
+    List<T> items,
+    Future<void> Function(T item) action,
+  ) async {
+    if (items.isEmpty) return;
+    final workers = items.length < _cacheIoConcurrency
+        ? items.length
+        : _cacheIoConcurrency;
+    var cursor = 0;
+    Future<void> run() async {
+      while (cursor < items.length) {
+        await action(items[cursor++]);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < workers; i++) run()]);
+  }
+
+  Future<void> _releaseStalePlayCacheFile(
+    String path, {
+    required int revision,
+  }) async {
+    _inflightCachePaths.remove(revision);
+    if (await _isRetainedPlayCachePath(path, excludingRevision: revision)) {
+      return;
+    }
+    if (await FileSystemEntity.type(path, followLinks: false) ==
+        FileSystemEntityType.link) {
+      return;
+    }
+    if (await _isRetainedPlayCachePath(path, excludingRevision: revision)) {
+      return;
+    }
+    await _service.deleteFile(path);
+  }
 
   /// 取消当前正在进行的后台播放缓存传输（切歌时调用，避免快速切歌浪费流量）。
   Future<void> cancelActivePlayCache() async {
     final activeKey = _activePlayCacheKey;
-    if (activeKey == null) return;
     _activePlayCacheKey = null;
     _cacheRevision++;
-    _service.cancelCache(activeKey);
+    if (activeKey != null) {
+      _service.cancelCache(activeKey);
+    }
   }
 
   /// 后台缓存当前播放歌曲（稳定播放后调用）。url 来自 songUrl 结果。
@@ -360,6 +474,12 @@ class DownloadController extends ChangeNotifier {
     String url,
   ) async {
     if (_playCacheLimit == 0 || song.source == SongSource.local) return;
+    if (!_downloadIndexReady.isCompleted) {
+      final waitRevision = ++_cacheRevision;
+      unawaited(initialize());
+      await _downloadIndexReady.future;
+      if (waitRevision != _cacheRevision || _playCacheLimit == 0) return;
+    }
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存或已下载/正在下载则跳过
     if (_index.playCache[key] != null) return;
@@ -381,13 +501,26 @@ class DownloadController extends ChangeNotifier {
         quality: quality,
         url: url,
       );
-      final size = await _service.fileSize(path);
-      if (size <= 0) return;
+      _inflightCachePaths[revision] = path;
       if (revision != _cacheRevision || _playCacheLimit == 0) {
-        if (_index.playCache[key]?.filePath != path &&
-            _activePlayCacheKey != key) {
-          await _service.deleteFile(path);
-        }
+        await _releaseStalePlayCacheFile(path, revision: revision);
+        return;
+      }
+      final size = await _service.fileSize(path);
+      if (revision != _cacheRevision || _playCacheLimit == 0) {
+        await _releaseStalePlayCacheFile(path, revision: revision);
+        return;
+      }
+      if (size <= 0) return;
+      if (await _isProtectedDownloadPath(path)) return;
+      if (revision != _cacheRevision || _playCacheLimit == 0) {
+        await _releaseStalePlayCacheFile(path, revision: revision);
+        return;
+      }
+      final latestStatus = _index.downloads[DownloadIndex.keyFor(song)]?.status;
+      if (latestStatus == DownloadStatus.downloading ||
+          latestStatus == DownloadStatus.downloaded) {
+        await _releaseStalePlayCacheFile(path, revision: revision);
         return;
       }
       _index.playCache[key] = PlayCacheEntry(
@@ -399,12 +532,13 @@ class DownloadController extends ChangeNotifier {
         cachedAt: DateTime.now(),
       );
       notifyListeners();
-      await _index.persistPlayCache();
+      await _persistPlayCache();
       // LRU 清理
       await _prunePlayCache(excludePaths: {path});
     } catch (_) {
       // 播放缓存失败静默忽略
     } finally {
+      _inflightCachePaths.remove(revision);
       if (_cacheRevision == revision) {
         _activePlayCacheKey = null;
       }
@@ -415,36 +549,62 @@ class DownloadController extends ChangeNotifier {
   Future<void> clearPlayCache() async {
     if (!_downloadIndexReady.isCompleted) await initialize();
     await cancelActivePlayCache();
+    final dirCache = <String, String>{};
+    Future<String>? cacheDirFuture;
+    Future<String> resolveCacheDir() =>
+        cacheDirFuture ??= _service.playCacheDir().then((d) => d.path);
     try {
-      for (final entry in _index.playCache.values.toList()) {
-        await _removeCachedFile(entry);
-      }
+      await _forEachCacheIo(
+        _index.playCache.values.toList(),
+        (entry) => _removeCachedFile(
+          entry,
+          dirCache: dirCache,
+          resolveCacheDirPath: resolveCacheDir,
+        ),
+      );
     } finally {
       notifyListeners();
-      await _index.persistPlayCache();
+      await _persistPlayCache();
     }
   }
 
   /// 删除单首播放缓存。
   Future<void> deletePlayCache(Song song, AudioQuality quality) async {
+    if (!_downloadIndexReady.isCompleted) {
+      unawaited(initialize());
+      await _downloadIndexReady.future;
+    }
     final key = _service.cacheKeyFor(song, quality);
     final entry = _index.playCache[key];
     if (entry != null) {
       await _removeCachedFile(entry);
       notifyListeners();
-      await _index.persistPlayCache();
+      await _persistPlayCache();
     }
   }
 
-  Future<void> _removeCachedFile(PlayCacheEntry entry) async {
+  Future<void> _removeCachedFile(
+    PlayCacheEntry entry, {
+    Map<String, String>? dirCache,
+    Future<String> Function()? resolveCacheDirPath,
+  }) async {
     if (!identical(_index.playCache[entry.cacheKey], entry)) return;
-    await _service.deleteCacheFile(entry.filePath);
+    await _service.deleteCacheFile(
+      entry.filePath,
+      isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
+      resolveCacheDirPath: resolveCacheDirPath,
+    );
     if (identical(_index.playCache[entry.cacheKey], entry)) {
       _index.playCache.remove(entry.cacheKey);
     }
   }
 
   Future<void> _prunePlayCache({Set<String> excludePaths = const {}}) async {
+    final dirCache = <String, String>{};
+    var changed = await _index.pruneConflictingPlayCache(
+      pending: _pendingDownloadPaths(),
+      dirCache: dirCache,
+    );
     final entries =
         _index.playCache.values
             .map(
@@ -461,22 +621,35 @@ class DownloadController extends ChangeNotifier {
       entries,
       maxBytes: _playCacheLimit,
       excludePaths: excludePaths,
+      isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
     );
 
-    // 清理后校验索引，移除已删除的条目
-    var changed = false;
-    for (final entry in entries) {
+    // 清理后校验索引，移除已删除或与下载冲突的条目
+    await _forEachCacheIo(entries, (entry) async {
+      final current = _index.playCache[entry.cacheKey];
+      if (current == null || current.filePath != entry.filePath) return;
+      final protected = _isProtectedDownloadPath(
+        entry.filePath,
+        dirCache: dirCache,
+      );
+      if (protected is Future<bool> ? await protected : protected) {
+        if (identical(_index.playCache[entry.cacheKey], current)) {
+          _index.playCache.remove(entry.cacheKey);
+          changed = true;
+        }
+        return;
+      }
       final size = await _service.fileSize(entry.filePath);
       if (size == 0 &&
           !excludePaths.contains(entry.filePath) &&
-          _index.playCache[entry.cacheKey]?.filePath == entry.filePath) {
+          identical(_index.playCache[entry.cacheKey], current)) {
         _index.playCache.remove(entry.cacheKey);
         changed = true;
       }
-    }
+    });
     if (changed) {
       notifyListeners();
-      await _index.persistPlayCache();
+      await _persistPlayCache();
     }
   }
 
