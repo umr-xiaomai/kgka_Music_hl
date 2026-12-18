@@ -263,12 +263,19 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Future<void> _refreshAudioAccess() async {
+    if (await _localMusic.refreshPermission() && mounted) {
+      await _downloads.rescanDownloads();
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
         _player.setAppForeground(true);
+        unawaited(_refreshAudioAccess());
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:

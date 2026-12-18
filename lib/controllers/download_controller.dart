@@ -43,6 +43,7 @@ class DownloadEntry {
     this.filePath,
     this.error,
     this.downloadedAt,
+    this.discovered = false,
   });
 
   final Song song;
@@ -52,6 +53,7 @@ class DownloadEntry {
   final String? filePath;
   final String? error;
   final DateTime? downloadedAt;
+  final bool discovered;
 
   DownloadEntry copyWith({
     DownloadStatus? status,
@@ -68,6 +70,7 @@ class DownloadEntry {
       filePath: filePath ?? this.filePath,
       error: error,
       downloadedAt: downloadedAt ?? this.downloadedAt,
+      discovered: discovered,
     );
   }
 }
@@ -112,6 +115,14 @@ class DownloadController extends ChangeNotifier {
   final Map<String, PlayCacheEntry> _playCache = {}; // key = hash_quality
   final Map<String, Object> _downloadAttempts = {};
   final Map<String, Future<void>> _transferTails = {};
+  // 暂不可用的索引仍参与持久化，外部发现的歌曲只保留在内存中。
+  final _unavailable = <String, DownloadEntry>{};
+  final _discovered = <String, DownloadEntry>{};
+  int _scanRevision = 0;
+  bool _scanning = false;
+  bool get scanning => _scanning;
+  bool _partialScan = false;
+  bool get partialScan => _partialScan || _unavailable.isNotEmpty;
   final _pendingFiles = <String>{};
   int _metadataRunning = 0;
   final List<Completer<void>> _metadataWaiters = [];
@@ -179,7 +190,7 @@ class DownloadController extends ChangeNotifier {
 
     // 下载索引已经可供播放查询后，再在后台校验磁盘文件。部分旧版本保存的
     // 沙盒路径在覆盖安装后可能变成慢 I/O；它不能继续阻塞点歌或下一曲。
-    unawaited(_validateRestoredDownloads());
+    final scan = rescanDownloads();
 
     // 首次播放前只解码索引；文件检查和 LRU 不阻塞点歌。
     try {
@@ -187,7 +198,7 @@ class DownloadController extends ChangeNotifier {
     } catch (error) {
       debugPrint('[KA Music] Failed to restore play cache: $error');
     }
-    notifyListeners();
+    await scan;
   }
 
   Future<void> _loadDownloads() async {
@@ -199,8 +210,12 @@ class DownloadController extends ChangeNotifier {
         );
         final quality = AudioQuality.fromApiValue(item['quality'] as String?);
         final filePath = item['filePath'] as String?;
-        if (filePath == null || filePath.isEmpty || song.hash.trim().isEmpty)
+        if (song.source == SongSource.local ||
+            filePath == null ||
+            filePath.isEmpty ||
+            song.hash.trim().isEmpty) {
           continue;
+        }
         final downloadedAtStr = item['downloadedAt'] as String?;
         _downloads[_downloadKey(song)] = DownloadEntry(
           song: song,
@@ -217,22 +232,77 @@ class DownloadController extends ChangeNotifier {
     }
   }
 
-  Future<void> _validateRestoredDownloads() async {
-    var changed = false;
-    for (final entry in _downloads.entries.toList()) {
-      final filePath = entry.value.filePath;
-      if (filePath == null) continue;
-      final size = await _fileSizeForPlayback(filePath);
-      // 超时或文件系统异常时保留索引，下次播放仍可重新校验；只有明确确认
-      // 文件不存在时才移除下载标记。
-      if (size == 0) {
-        _downloads.remove(entry.key);
-        changed = true;
+  /// 切换目录或权限时允许发起新扫描，旧结果不得覆盖新结果。
+  Future<void> rescanDownloads() async {
+    if (!_downloadIndexReady.isCompleted) {
+      await initialize();
+      return;
+    }
+    final revision = ++_scanRevision;
+    _scanning = true;
+    notifyListeners();
+    try {
+      final entries = {..._downloads, ..._unavailable};
+      for (final item in entries.entries) {
+        final entry = item.value;
+        if (entry.status != DownloadStatus.downloaded ||
+            entry.filePath == null) {
+          continue;
+        }
+        final size = await _fileSizeForPlayback(entry.filePath!);
+        if (revision != _scanRevision) return;
+        if (size == 0) {
+          _markUnavailable(item.key, entry);
+        } else if (size != null &&
+            identical(_unavailable[item.key], entry) &&
+            _downloads[item.key]?.status != DownloadStatus.downloading) {
+          _downloads[item.key] = entry;
+          _downloadAttempts.remove(item.key);
+          _unavailable.remove(item.key);
+        }
+      }
+      final found = await _service.discover({
+        ..._pendingFiles,
+        ..._downloads.values.map((e) => e.filePath).whereType<String>(),
+      });
+      if (revision != _scanRevision) return;
+      final occupied = {
+        ..._pendingFiles,
+        ..._downloads.values.map((e) => e.filePath),
+      };
+      _discovered.clear();
+      for (final song in found.songs) {
+        if (occupied.contains(song.id)) continue;
+        _discovered[song.id] = DownloadEntry(
+          song: song,
+          quality: AudioQuality.standard,
+          status: DownloadStatus.downloaded,
+          filePath: song.id,
+          discovered: true,
+        );
+      }
+      _partialScan = found.partial;
+    } catch (error) {
+      if (revision == _scanRevision) _partialScan = true;
+      debugPrint('[Download] 扫描失败: $error');
+    } finally {
+      if (revision == _scanRevision) {
+        _scanning = false;
+        notifyListeners();
       }
     }
-    if (!changed) return;
-    notifyListeners();
-    await _persistDownloads();
+  }
+
+  void _markUnavailable(String key, DownloadEntry entry) {
+    if (!identical(_downloads[key], entry)) return;
+    _unavailable[key] = entry;
+    _downloads.remove(key);
+  }
+
+  @override
+  void dispose() {
+    _scanRevision++;
+    super.dispose();
   }
 
   void _loadPlayCache(SharedPreferences prefs) {
@@ -277,7 +347,7 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> _persistDownloads() async {
     final prefs = await SharedPreferences.getInstance();
-    final list = _downloads.values
+    final list = [..._unavailable.values, ..._downloads.values]
         .where((e) => e.status == DownloadStatus.downloaded)
         .map(
           (e) => {
@@ -328,6 +398,9 @@ class DownloadController extends ChangeNotifier {
         return null;
       }
     }
+    if (song.source == SongSource.local) {
+      return (await _fileSizeForPlayback(song.id) ?? 0) > 0 ? song.id : null;
+    }
     final key = _service.cacheKeyFor(song, quality);
     // 手动下载优先：即使当前切换了音质，也直接播放已有的完整本地文件。
     final downloadKey = _downloadKey(song);
@@ -339,9 +412,8 @@ class DownloadController extends ChangeNotifier {
         return download.filePath;
       }
       if (size == null) return null;
-      _downloads.remove(downloadKey);
+      _markUnavailable(downloadKey, download);
       notifyListeners();
-      await _persistDownloads();
     }
     // 其次使用与当前音质一致的播放缓存。
     final cache = _playCache[key];
@@ -376,44 +448,73 @@ class DownloadController extends ChangeNotifier {
   }
 
   bool isDownloaded(Song song) =>
-      _downloads[_downloadKey(song)]?.status == DownloadStatus.downloaded;
+      entryFor(song)?.status == DownloadStatus.downloaded;
 
-  DownloadEntry? entryFor(Song song) => _downloads[_downloadKey(song)];
+  DownloadEntry? entryFor(Song song) => song.source == SongSource.local
+      ? _discovered[song.id]
+      : _downloads[_downloadKey(song)];
 
-  List<Song> get downloadedSongs => _downloads.values
+  List<Song> get downloadedSongs => downloadEntries
       .where((e) => e.status == DownloadStatus.downloaded)
       .map((e) => e.song)
       .toList();
 
-  List<DownloadEntry> get downloadEntries => _downloads.values.toList();
+  List<DownloadEntry> get downloadEntries => [
+    ..._downloads.values,
+    ..._discovered.values,
+  ];
 
   List<PlayCacheEntry> get playCacheEntries => _playCache.values.toList();
 
-  /// 获取下载目录大小（字节）。
-  Future<int> getDownloadDirSize() => _service.getDownloadDirSize();
+  /// 按列表中的音频文件统计，包含原下载目录中仍可播放的记录。
+  Future<int> getDownloadDirSize() async {
+    await initialize();
+    var total = 0;
+    final paths = downloadEntries
+        .map((e) => e.filePath)
+        .whereType<String>()
+        .toSet();
+    for (final path in paths) {
+      total += await _fileSizeForPlayback(path) ?? 0;
+    }
+    return total;
+  }
 
   /// 获取播放缓存目录大小（字节）。
   Future<int> getPlayCacheDirSize() => _service.getPlayCacheDirSize();
 
   // ===== 下载操作 =====
 
-  /// 用户主动下载歌曲。
-  Future<void> download(Song song, AudioQuality quality) async {
+  Future<Object?> _beginDownload(Song song, AudioQuality quality) async {
+    if (song.source == SongSource.local) return null;
+    if (!_downloadIndexReady.isCompleted) {
+      unawaited(initialize());
+      await _downloadIndexReady.future;
+    }
     final key = _downloadKey(song);
     final existing = _downloads[key];
-    if (existing?.status == DownloadStatus.downloading) return;
-    if (existing?.status == DownloadStatus.downloaded) return;
+    if (existing?.status == DownloadStatus.downloading) return null;
+    if (existing?.status == DownloadStatus.downloaded) {
+      final size = await _fileSizeForPlayback(existing!.filePath!);
+      if (size != 0 || !identical(_downloads[key], existing)) return null;
+      _markUnavailable(key, existing);
+    }
     final attempt = Object();
     _downloadAttempts[key] = attempt;
-
     _downloads[key] = DownloadEntry(
       song: song,
       quality: quality,
       status: DownloadStatus.downloading,
-      progress: 0,
     );
     notifyListeners();
+    return attempt;
+  }
 
+  /// 用户主动下载歌曲。
+  Future<void> download(Song song, AudioQuality quality) async {
+    final key = _downloadKey(song);
+    final attempt = await _beginDownload(song, quality);
+    if (attempt == null) return;
     try {
       final playUrl = song.source == SongSource.netease
           ? await _resolveNeteaseDownloadUrl(song, quality)
@@ -456,23 +557,11 @@ class DownloadController extends ChangeNotifier {
       while (cursor < songs.length) {
         final song = songs[cursor++];
         final key = _downloadKey(song);
-        final existing = _downloads[key];
-        if (existing?.status == DownloadStatus.downloading ||
-            existing?.status == DownloadStatus.downloaded) {
+        final attempt = await _beginDownload(song, quality);
+        if (attempt == null) {
           skipped++;
           continue;
         }
-        final attempt = Object();
-        _downloadAttempts[key] = attempt;
-
-        _downloads[key] = DownloadEntry(
-          song: song,
-          quality: quality,
-          status: DownloadStatus.downloading,
-          progress: 0,
-        );
-        notifyListeners();
-
         try {
           final playUrl = song.source == SongSource.netease
               ? await _resolveNeteaseDownloadUrl(song, quality)
@@ -590,6 +679,8 @@ class DownloadController extends ChangeNotifier {
         _releaseMetadataSlot();
       }
       if (_downloadAttempts[key] != attempt) return;
+      _unavailable.remove(key);
+      _discovered.remove(path);
       _downloads[key] = DownloadEntry(
         song: metadata.song,
         quality: quality,
@@ -712,6 +803,7 @@ class DownloadController extends ChangeNotifier {
     final entry = _downloads[key];
     if (entry?.status != DownloadStatus.failed) return;
     _downloads.remove(key);
+    _downloadAttempts.remove(key);
     notifyListeners();
   }
 
@@ -731,10 +823,12 @@ class DownloadController extends ChangeNotifier {
   Future<void> deleteDownload(Song song) async {
     final key = _downloadKey(song);
     final entry = _downloads[key];
-    if (entry?.filePath != null) {
-      await _service.deleteFile(entry!.filePath!);
+    if (entry?.status != DownloadStatus.downloaded ||
+        song.source == SongSource.local) {
+      return;
     }
-    _downloads.remove(key);
+    await _service.deleteFile(entry!.filePath!);
+    if (identical(_downloads[key], entry)) _downloads.remove(key);
     notifyListeners();
     await _persistDownloads();
   }
@@ -887,10 +981,7 @@ class DownloadController extends ChangeNotifier {
   }
 
   /// 获取当前实际生效的下载目录绝对路径。
-  Future<String> getDownloadDirPath() async {
-    final dir = await _service.downloadDir();
-    return dir.path;
-  }
+  Future<String> getDownloadDirPath() => _service.configuredDownloadPath();
 
   /// 获取用户自定义的下载目录（若未配置返回 null）。
   Future<String?> getCustomDownloadDir() => _service.getCustomDownloadDir();
@@ -898,6 +989,6 @@ class DownloadController extends ChangeNotifier {
   /// 设置或清除用户自定义下载目录。
   Future<void> setCustomDownloadDir(String? path) async {
     await _service.setCustomDownloadDir(path);
-    notifyListeners();
+    await rescanDownloads();
   }
 }

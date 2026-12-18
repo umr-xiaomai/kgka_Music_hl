@@ -644,6 +644,23 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
     _loadSizes();
   }
 
+  Future<void> _changeDownloadDir(String? path) async {
+    final downloads = widget.downloads;
+    if (downloads == null) return;
+    try {
+      await downloads.setCustomDownloadDir(path);
+      await _loadSizes();
+      if (!mounted) return;
+      if (downloads.partialScan) {
+        Toast.info('目录已保存，部分文件无法读取');
+      } else {
+        Toast.success(path == null ? '已恢复默认下载目录' : '已更改下载目录');
+      }
+    } catch (_) {
+      if (mounted) Toast.error('未能保存下载目录');
+    }
+  }
+
   Future<void> _loadSizes() async {
     int? dataCache, download, playCache;
     if (widget.cache != null) {
@@ -951,9 +968,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                       if (_customDownloadDir != null)
                         TextButton(
                           onPressed: () async {
-                            await widget.downloads?.setCustomDownloadDir(null);
-                            await _loadSizes();
-                            Toast.success('已恢复默认下载目录');
+                            await _changeDownloadDir(null);
                           },
                           child: const Text(
                             '恢复默认',
@@ -964,11 +979,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         onPressed: () async {
                           final selected = await FilePicker.getDirectoryPath();
                           if (selected != null && selected.isNotEmpty) {
-                            await widget.downloads?.setCustomDownloadDir(
-                              selected,
-                            );
-                            await _loadSizes();
-                            Toast.success('已更改下载目录');
+                            await _changeDownloadDir(selected);
                           }
                         },
                         child: const Text(

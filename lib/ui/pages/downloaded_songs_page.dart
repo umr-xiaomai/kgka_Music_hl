@@ -15,6 +15,7 @@ import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/status_bar_overlay.dart';
+import '../widgets/toast.dart';
 
 /// 已下载歌曲与播放缓存管理页。
 class DownloadedSongsPage extends StatefulWidget {
@@ -51,6 +52,32 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
     super.dispose();
   }
 
+  bool _requesting = false;
+
+  Future<void> _rescan() async {
+    final local = widget.player.localMusic;
+    final downloads = widget.downloads;
+    setState(() => _requesting = true);
+    try {
+      final denied =
+          Platform.isAndroid &&
+          local != null &&
+          !local.hasPermission &&
+          !await local.requestPermission();
+      await downloads.rescanDownloads();
+      if (!mounted) return;
+      if (denied) {
+        Toast.info('未授予音频权限，部分旧歌可能不可见');
+      } else if (downloads.partialScan) {
+        Toast.info('部分文件无法读取，请检查目录和权限');
+      } else {
+        Toast.success('扫描完成，共 ${downloads.downloadedSongs.length} 首');
+      }
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return StatusBarOverlay(
@@ -62,6 +89,25 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             title: const Text('已下载'),
+            actions: [
+              AnimatedBuilder(
+                animation: Listenable.merge([_tabController, widget.downloads]),
+                builder: (context, _) {
+                  if (_tabController.index != 0) return const SizedBox.shrink();
+                  final busy = _requesting || widget.downloads.scanning;
+                  return IconButton(
+                    tooltip: '重新扫描下载目录',
+                    onPressed: busy ? null : _rescan,
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                  );
+                },
+              ),
+            ],
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(58),
               child: Padding(
@@ -130,8 +176,11 @@ class _DownloadedList extends StatelessWidget {
         final colorScheme = Theme.of(context).colorScheme;
         final entries = downloads.downloadEntries;
         final completed = entries
-            .where((e) => e.status == DownloadStatus.downloaded)
+            .where(
+              (e) => !e.discovered && e.status == DownloadStatus.downloaded,
+            )
             .toList();
+        final found = entries.where((e) => e.discovered).toList();
         final downloading = entries
             .where((e) => e.status == DownloadStatus.downloading)
             .toList();
@@ -140,7 +189,16 @@ class _DownloadedList extends StatelessWidget {
             .toList();
 
         if (entries.isEmpty) {
-          return _emptyState(context, '还没有已下载歌曲', '下载歌曲后可离线播放');
+          if (downloads.scanning) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return _emptyState(
+            context,
+            '还没有已下载歌曲',
+            downloads.partialScan
+                ? '部分文件无法读取，请检查目录和权限后重新扫描'
+                : '已有旧歌曲？点右上角重新扫描下载目录',
+          );
         }
 
         return ListView(
@@ -153,7 +211,7 @@ class _DownloadedList extends StatelessWidget {
                   subtitle: '${completed.length} 首',
                   action: TextButton(
                     onPressed: () => _confirmClearAll(context),
-                    child: const Text('清空全部'),
+                    child: const Text('清空下载'),
                   ),
                 ),
               ),
@@ -183,7 +241,10 @@ class _DownloadedList extends StatelessWidget {
                 ),
               ),
               for (var index = 0; index < downloading.length; index++) ...[
-                _DownloadingRow(entry: downloading[index]),
+                _DownloadingRow(
+                  entry: downloading[index],
+                  downloads: downloads,
+                ),
                 if (index != downloading.length - 1)
                   Divider(
                     height: 1,
@@ -212,6 +273,23 @@ class _DownloadedList extends StatelessWidget {
                   ),
               ],
             ],
+            if (found.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                child: AppSectionHeader(
+                  title: '目录中的音乐',
+                  subtitle: '${found.length} 首 · 只读，清空下载时保留',
+                ),
+              ),
+              for (final entry in found)
+                _DownloadedSongRow(
+                  entry: entry,
+                  api: api,
+                  auth: auth,
+                  player: player,
+                  downloads: downloads,
+                ),
+            ],
           ],
         );
       },
@@ -223,16 +301,20 @@ class _DownloadedList extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清空全部下载'),
-        content: const Text('确定要删除所有已下载的歌曲吗？此操作不可撤销。'),
+        content: const Text('将删除本应用已完成的下载和对应歌词。保留只读歌曲和进行中的任务。此操作不可撤销。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              downloads.clearAllDownloads();
+              try {
+                await downloads.clearAllDownloads();
+              } catch (_) {
+                Toast.error('未能清空所有下载，请检查文件权限后重试');
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('清空'),
@@ -312,14 +394,19 @@ class _DownloadedSongRow extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.delete_outline_rounded),
-              title: const Text('删除下载'),
-              onTap: () {
-                Navigator.pop(ctx);
-                downloads.deleteDownload(song);
-              },
-            ),
+            if (!entry.discovered)
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded),
+                title: const Text('删除下载'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  try {
+                    await downloads.deleteDownload(song);
+                  } catch (_) {
+                    Toast.error('删除失败，请检查文件权限后重试');
+                  }
+                },
+              ),
             if (filePath != null && filePath.isNotEmpty) ...[
               ListTile(
                 leading: const Icon(Icons.folder_open_rounded),
@@ -381,7 +468,9 @@ class _DownloadedSongRow extends StatelessWidget {
 
 /// 下载中行（显示进度）。
 class _DownloadingRow extends StatelessWidget {
-  const _DownloadingRow({required this.entry});
+  const _DownloadingRow({required this.entry, required this.downloads});
+
+  final DownloadController downloads;
 
   final DownloadEntry entry;
 
@@ -399,23 +488,33 @@ class _DownloadingRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.bodySmall,
       ),
-      trailing: SizedBox(
-        width: 28,
-        height: 28,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            CircularProgressIndicator(
-              value: entry.progress > 0 ? entry.progress : null,
-              strokeWidth: 2.5,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                CircularProgressIndicator(
+                  value: entry.progress > 0 ? entry.progress : null,
+                  strokeWidth: 2.5,
+                ),
+                if (entry.progress > 0)
+                  Text(
+                    '${(entry.progress * 100).round()}',
+                    style: const TextStyle(fontSize: 9),
+                  ),
+              ],
             ),
-            if (entry.progress > 0)
-              Text(
-                '${(entry.progress * 100).round()}',
-                style: const TextStyle(fontSize: 9),
-              ),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: '取消下载',
+            onPressed: () => downloads.cancelDownload(song),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
       ),
     );
   }

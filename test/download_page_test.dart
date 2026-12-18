@@ -1,0 +1,80 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/auth_controller.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
+import 'package:kgka_music_hl/controllers/player_controller.dart';
+import 'package:kgka_music_hl/controllers/theme_controller.dart';
+import 'package:kgka_music_hl/core/api_client.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/download_recovery.dart';
+import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/ui/pages/downloaded_songs_page.dart';
+import 'package:kgka_music_hl/ui/widgets/toast.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Player extends Fake with ChangeNotifier implements PlayerController {
+  @override
+  Song? get currentSong => null;
+  @override
+  LocalMusicController? get localMusic => null;
+}
+
+class _Auth extends Fake implements AuthController {}
+
+class _Scanner extends DownloadService {
+  bool partial = false;
+  @override
+  Future<DownloadScan> discover(Set<String> known) async => (
+    songs: const [
+      Song(
+        id: '/old.mp3',
+        hash: '/old.mp3',
+        title: '旧歌',
+        artist: '歌手',
+        source: SongSource.local,
+      ),
+    ],
+    partial: partial,
+  );
+}
+
+void main() {
+  testWidgets('扫描结果可查看路径，不提供删除入口，扫描不完整时不报成功', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    ThemeController();
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    addTearDown(service.dispose);
+    final downloads = DownloadController(service, api);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: DownloadedSongsPage(
+          api: api,
+          auth: _Auth(),
+          player: _Player(),
+          downloads: downloads,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('旧歌'), findsOneWidget);
+    expect(find.text('清空下载'), findsNothing);
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('查看文件路径'), findsOneWidget);
+    expect(find.text('删除下载'), findsNothing);
+    Toast.navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    service.partial = true;
+    await tester.tap(find.byTooltip('重新扫描下载目录'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('部分文件无法读取'), findsOneWidget);
+    expect(find.textContaining('扫描完成'), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
+}

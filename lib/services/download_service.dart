@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'download_metadata_writer.dart';
+import 'download_recovery.dart';
 import 'audio_file_format.dart';
 
 import '../config/app_config.dart';
@@ -69,14 +70,45 @@ class DownloadService {
 
   /// 设置自定义下载目录（传 null 或空重置为系统默认）。
   Future<void> setCustomDownloadDir(String? path) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = path == null || path.trim().isEmpty
+        ? await prefs.remove(_customDownloadDirKey)
+        : await prefs.setString(_customDownloadDirKey, path.trim());
+    if (!saved) throw StateError('无法保存下载目录');
+  }
+
+  static const _publicRoot =
+      '/storage/emulated/0/Download/${AppConfig.downloadDirName}';
+
+  /// 只读扫描不走 downloadDir()，避免在启动时弹出写入授权或创建目录。
+  Future<DownloadScan> discover(Set<String> known) async {
+    final custom = (await getCustomDownloadDir())?.trim();
+    final roots = <String>{
+      if (custom != null && custom.isNotEmpty)
+        Directory(custom).absolute.uri.normalizePath().toFilePath(),
+      if (Platform.isAndroid) _publicRoot,
+    };
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (path == null || path.isEmpty) {
-        await prefs.remove(_customDownloadDirKey);
-      } else {
-        await prefs.setString(_customDownloadDirKey, path);
-      }
-    } catch (_) {}
+      final docs = await getApplicationDocumentsDirectory();
+      roots.add('${docs.path}/${AppConfig.downloadDirName}');
+    } on Exception catch (error) {
+      debugPrint('[Download] 无法读取应用目录: $error');
+    }
+    if (roots.isEmpty) return (songs: <Song>[], partial: true);
+    return scanDownloadFiles(roots, known);
+  }
+
+  /// 设置页只显示当前可用的路径，只有实际下载才申请写权限。
+  Future<String> configuredDownloadPath() async {
+    final custom = (await getCustomDownloadDir())?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    if (Platform.isAndroid &&
+        (await Permission.manageExternalStorage.isGranted ||
+            await Permission.storage.isGranted)) {
+      return _publicRoot;
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    return '${docs.path}/${AppConfig.downloadDirName}';
   }
 
   /// 持久下载目录。
@@ -103,9 +135,7 @@ class DownloadService {
         // Android 10 及以下需要 WRITE_EXTERNAL_STORAGE
         final hasPermission = await _requestStoragePermission();
         if (hasPermission) {
-          final dir = Directory(
-            '/storage/emulated/0/Download/${AppConfig.downloadDirName}',
-          );
+          final dir = Directory(_publicRoot);
           if (!dir.existsSync()) {
             await dir.create(recursive: true);
           }
@@ -443,7 +473,7 @@ class DownloadService {
   /// 删除文件（若存在）。
   Future<void> deleteFile(String path) async {
     final file = File(path);
-    if (file.existsSync()) {
+    if (await file.exists()) {
       await file.delete();
     }
     final sidecar = File(DownloadMetadataWriter.lyricsFilePath(path));
@@ -453,27 +483,10 @@ class DownloadService {
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
     final file = File(path);
-    if (file.existsSync()) {
+    if (await file.exists()) {
       return await file.length();
     }
     return 0;
-  }
-
-  /// 获取下载目录的总大小（字节）。
-  Future<int> getDownloadDirSize() async {
-    try {
-      final dir = await downloadDir();
-      if (!dir.existsSync()) return 0;
-      var total = 0;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          total += entity.lengthSync();
-        }
-      }
-      return total;
-    } catch (_) {
-      return 0;
-    }
   }
 
   /// 获取播放缓存目录的总大小（字节）。

@@ -924,7 +924,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Future<void> _removeSong(Song song) async {
     final downloads = widget.player.downloadController;
     final choice = await _confirmSongRemoval(
-      isDownloaded: downloads?.isDownloaded(song) == true,
+      isDownloaded:
+          song.source != SongSource.local && downloads?.isDownloaded(song) == true,
     );
     if (choice == null) return;
 
