@@ -411,6 +411,7 @@ class PlayerController extends ChangeNotifier {
   int _autoResumeSerial = 0;
   int _playbackIntentSerial = 0;
   int? _pendingPlaybackIntent;
+  int? _interruptedIntent;
   Duration? sleepTimerRemaining;
   Timer? _sleepTimer;
   DateTime? _sleepTimerEnd;
@@ -948,6 +949,10 @@ class PlayerController extends ChangeNotifier {
     }
     // 不再播放器自己起播：统一走 handler 的闸门出口（内部路径，
     // 用户意图已在公开入口处理，不重复触发 transport 回调）。
+    final recoveringFocus =
+        origin == PlayOrigin.userTap &&
+        _guard.focus == InterruptionPhase.permanent;
+    final resumeSerial = _autoResumeSerial;
     await _audioHandler.playInternal(origin);
     // 真正起播成功 ⇒ 闸门已确认安全上下文（路由/焦点）：断连归因随之
     // 解除，持久化标记一并清除。此前 automatic 恢复成功后仍保留标记，
@@ -955,6 +960,14 @@ class PlayerController extends ChangeNotifier {
     if (audioPlayer.playing) {
       // 起播确认：自然播完/打断这两类「上一次为何停下」的归因到此过期。
       // 保留它们会让被动暂停兜底与打断恢复资格在会话内永久失效。
+      // 永久失焦后平台可能不回调 gain。只在本次手动播放成功、
+      // 且等待期间没有新的中断时解除对自动切歌的限制。
+      if (recoveringFocus &&
+          resumeSerial == _autoResumeSerial &&
+          _guard.focus == InterruptionPhase.permanent) {
+        _guard.clearFocus();
+      }
+      _interruptedIntent = null;
       _guard.markPlaybackStarted();
       if (_guard.lastPause == PauseCause.disconnect) {
         _guard.resolveDisconnectHold();
@@ -1961,10 +1974,9 @@ class PlayerController extends ChangeNotifier {
       // 音频焦点丢失可能没有单独的 duck 结束事件。
       _session.setDucking(false);
       if (audioInterruptionEnabled) {
+        _interruptedIntent = wasPlaying ? _playbackIntentSerial : null;
         // pause 对应瞬时焦点丢失（来电等）；unknown 对应永久丢失。
-        // 永久丢失没有 end 事件，直到重新申请焦点成功——这正是
-        // 「点了播放没反应」死锁（B1）的来源，由 guard 的
-        // userTap 永远放行 + recordUserPlay 清除焦点阶段来修复。
+        // 永久丢失可能没有 end 事件。用户可以主动播放，成功后再解除限制。
         _guard.recordInterruptionBegin(
           event.type == AudioInterruptionType.pause
               ? InterruptionPhase.transient
@@ -2242,6 +2254,13 @@ class PlayerController extends ChangeNotifier {
   Future<void> setAutoResumeAfterInterruption(bool enabled) async {
     if (autoResumeAfterInterruption == enabled) return;
     autoResumeAfterInterruption = enabled;
+    // 关闭恢复时同时撤销仍在加载的旧音源，保留打断后新发起的手动播放。
+    if (!enabled &&
+        audioInterruptionEnabled &&
+        _interruptedIntent == _playbackIntentSerial &&
+        !audioPlayer.playing) {
+      _cancelAutomaticResume();
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_autoResumeAfterInterruptionSettingKey, enabled);
     notifyListeners();
