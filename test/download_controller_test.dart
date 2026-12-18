@@ -99,6 +99,13 @@ class _CompletingDownloadService extends DownloadService {
   }
 }
 
+class _CacheService extends DownloadService {
+  _CacheService(this.directory);
+  final Directory directory;
+  @override
+  Future<Directory> playCacheDir() async => directory;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -309,4 +316,73 @@ void main() {
       expect(controller.isDownloaded(song), isTrue);
     },
   );
+
+  group('下载任务的生命周期', () {
+    const a = Song(id: 'a', title: '第一首', artist: '歌手', hash: 'a');
+    const b = Song(id: 'b', title: '第二首', artist: '歌手', hash: 'b');
+    late Directory dir;
+    late _CompletingDownloadService service;
+    late DownloadController controller;
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('ka_jobs_');
+      SharedPreferences.setMockInitialValues({});
+      service = _CompletingDownloadService(dir);
+      controller = DownloadController(service, _DownloadApi());
+      await controller.initialize();
+    });
+    tearDown(() async {
+      service.dispose();
+      await dir.delete(recursive: true);
+    });
+    test('标签写入期间取消不会留下无索引的音乐或歌词', () async {
+      await controller.setSaveLyricsFile(true);
+      service.finalizeGate = Completer<void>();
+      final job = controller.download(a, AudioQuality.standard);
+      await service.finalizing.future;
+      await controller.cancelDownload(a);
+      service.finalizeGate!.complete();
+      await job;
+      expect(controller.downloadEntries, isEmpty);
+      expect(dir.listSync(), isEmpty);
+    });
+    test('清空已完成歌曲时保留进行中任务及进度', () async {
+      await controller.download(a, AudioQuality.standard);
+      service.finalizeGate = Completer<void>();
+      final job = controller.download(b, AudioQuality.standard);
+      await controller.clearAllDownloads();
+      final during = controller.entryFor(b)?.status;
+      service.finalizeGate!.complete();
+      await job;
+      expect(during, DownloadStatus.downloading);
+      expect(controller.isDownloaded(a), isFalse);
+      expect(controller.isDownloaded(b), isTrue);
+    });
+    test('无限制仍能缓存，冷启动首次查询可用', () async {
+      final store = _CacheService(dir);
+      addTearDown(store.dispose);
+      final bytes = await File('test/fixtures/lyrics.mp3').readAsBytes();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      HttpOverrides.global = null;
+      server.listen((r) {
+        r.response.add(bytes);
+        r.response.close();
+      });
+      final c = DownloadController(store, _DownloadApi());
+      await c.initialize();
+      await c.setPlayCacheLimit(-1);
+      await c.cacheForPlayback(
+        a,
+        AudioQuality.standard,
+        'http://127.0.0.1:${server.port}/a',
+      );
+      expect(c.playCacheEntries, hasLength(1));
+      final restored = DownloadController(store, _DownloadApi());
+      expect(
+        await restored.localPathFor(a, AudioQuality.standard),
+        c.playCacheEntries.single.filePath,
+      );
+      await restored.initialize();
+    });
+  });
 }

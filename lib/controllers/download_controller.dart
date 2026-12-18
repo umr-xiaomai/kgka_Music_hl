@@ -112,6 +112,7 @@ class DownloadController extends ChangeNotifier {
   final Map<String, PlayCacheEntry> _playCache = {}; // key = hash_quality
   final Map<String, Object> _downloadAttempts = {};
   final Map<String, Future<void>> _transferTails = {};
+  final _pendingFiles = <String>{};
   int _metadataRunning = 0;
   final List<Completer<void>> _metadataWaiters = [];
   Future<void>? _initializationFuture;
@@ -163,10 +164,10 @@ class DownloadController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
       _saveLyricsFile = prefs.getBool(_saveLyricsFileKey) ?? false;
-      _downloadTitleFirst =
-          prefs.getBool(_downloadTitleFirstKey) ?? false;
+      _downloadTitleFirst = prefs.getBool(_downloadTitleFirstKey) ?? false;
       _service.titleFirst = _downloadTitleFirst;
       await _loadDownloads();
+      _loadPlayCache(prefs);
     } catch (error) {
       debugPrint('[KA Music] Failed to restore download index: $error');
     } finally {
@@ -179,10 +180,8 @@ class DownloadController extends ChangeNotifier {
     // 沙盒路径在覆盖安装后可能变成慢 I/O；它不能继续阻塞点歌或下一曲。
     unawaited(_validateRestoredDownloads());
 
-    // 播放只需等用户主动下载索引恢复；播放缓存索引和 LRU
-    // 清理失败都不应该阻断选歌、下一曲或网络播放。
+    // 首次播放前只解码索引；文件检查和 LRU 不阻塞点歌。
     try {
-      await _loadPlayCache();
       await _prunePlayCache(excludePaths: const {});
     } catch (error) {
       debugPrint('[KA Music] Failed to restore play cache: $error');
@@ -192,18 +191,15 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> _loadDownloads() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_downloadsIndexKey);
-    if (raw == null || raw.isEmpty) return;
-    try {
-      final list = jsonDecode(raw);
-      if (list is! List) return;
-      for (final item in list.whereType<Map<String, dynamic>>()) {
+    for (final item in _indexRows(prefs, _downloadsIndexKey)) {
+      try {
         final song = Song.fromCache(
           (item['song'] as Map).cast<String, dynamic>(),
         );
         final quality = AudioQuality.fromApiValue(item['quality'] as String?);
         final filePath = item['filePath'] as String?;
-        if (filePath == null) continue;
+        if (filePath == null || filePath.isEmpty || song.hash.trim().isEmpty)
+          continue;
         final downloadedAtStr = item['downloadedAt'] as String?;
         _downloads[_downloadKey(song)] = DownloadEntry(
           song: song,
@@ -214,8 +210,10 @@ class DownloadController extends ChangeNotifier {
               ? DateTime.tryParse(downloadedAtStr)
               : null,
         );
+      } catch (error) {
+        debugPrint('[Download] 跳过损坏的下载记录: $error');
       }
-    } catch (_) {}
+    }
   }
 
   Future<void> _validateRestoredDownloads() async {
@@ -236,37 +234,43 @@ class DownloadController extends ChangeNotifier {
     await _persistDownloads();
   }
 
-  Future<void> _loadPlayCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_playCacheIndexKey);
-    if (raw == null || raw.isEmpty) return;
-    try {
-      final list = jsonDecode(raw);
-      if (list is! List) return;
-      for (final item in list.whereType<Map<String, dynamic>>()) {
-        final cacheKey = item['cacheKey'] as String? ?? '';
-        final filePath = item['filePath'] as String?;
-        if (filePath == null) continue;
-        // 校验文件存在性
-        final size = await _service.fileSize(filePath);
-        if (size == 0) continue;
-        final song = Song.fromCache(
-          (item['song'] as Map).cast<String, dynamic>(),
-        );
-        final quality = AudioQuality.fromApiValue(item['quality'] as String?);
-        final cachedAtStr = item['cachedAt'] as String?;
+  void _loadPlayCache(SharedPreferences prefs) {
+    for (final item in _indexRows(prefs, _playCacheIndexKey)) {
+      try {
+        final cacheKey = item['cacheKey'] as String?;
+        final path = item['filePath'] as String?;
+        if (path == null ||
+            path.isEmpty ||
+            cacheKey == null ||
+            cacheKey.isEmpty)
+          continue;
         _playCache[cacheKey] = PlayCacheEntry(
           cacheKey: cacheKey,
-          song: song,
-          quality: quality,
-          filePath: filePath,
-          size: size,
-          cachedAt: cachedAtStr != null
-              ? DateTime.tryParse(cachedAtStr) ?? DateTime.now()
-              : DateTime.now(),
+          song: Song.fromCache(item['song'] as Map<String, dynamic>),
+          quality: AudioQuality.fromApiValue(item['quality'] as String?),
+          filePath: path,
+          size: (item['size'] as int?) ?? 0,
+          cachedAt:
+              DateTime.tryParse(item['cachedAt'] as String? ?? '') ??
+              DateTime.now(),
         );
+      } catch (error) {
+        debugPrint('[Download] 跳过损坏的播放缓存记录: $error');
       }
-    } catch (_) {}
+    }
+  }
+
+  Iterable<Map<String, dynamic>> _indexRows(
+    SharedPreferences prefs,
+    String key,
+  ) {
+    try {
+      final list = jsonDecode(prefs.getString(key) ?? '[]');
+      if (list is List) return list.whereType<Map<String, dynamic>>();
+    } catch (error) {
+      debugPrint('[Download] 索引读取失败 $key: $error');
+    }
+    return const [];
   }
 
   Future<void> _persistDownloads() async {
@@ -545,6 +549,7 @@ class DownloadController extends ChangeNotifier {
     Object attempt,
   ) async {
     final key = _downloadKey(song);
+    String? created;
     try {
       final path = await _service.download(
         song: song,
@@ -560,6 +565,8 @@ class DownloadController extends ChangeNotifier {
           }
         },
       );
+      created = path;
+      _pendingFiles.add(path);
       if (_downloadAttempts[key] != attempt) return;
       // Batch URL resolution queues rapidly. Limit enrichment + cover/tag work
       // independently so it cannot fan out to an entire playlist at once.
@@ -600,6 +607,19 @@ class DownloadController extends ChangeNotifier {
         error: error.toString(),
       );
       notifyListeners();
+    } finally {
+      if (created != null) {
+        try {
+          // 服务层只返回本次新建的路径；取消后回收本次文件，保留之前的下载。
+          if (_downloadAttempts[key] != attempt)
+            await _service.deleteFile(created);
+        } on Exception catch (error) {
+          debugPrint('[Download] 无法清理已取消文件: $error');
+        } finally {
+          _pendingFiles.remove(created);
+        }
+      }
+      if (_downloadAttempts[key] == attempt) _downloadAttempts.remove(key);
     }
   }
 
@@ -718,14 +738,20 @@ class DownloadController extends ChangeNotifier {
 
   /// 清空所有已下载歌曲。
   Future<void> clearAllDownloads() async {
-    for (final entry in _downloads.values) {
-      if (entry.filePath != null) {
-        await _service.deleteFile(entry.filePath!);
+    final completed = _downloads.entries
+        .where((e) => e.value.status == DownloadStatus.downloaded)
+        .toList();
+    try {
+      for (final entry in completed) {
+        if (!identical(_downloads[entry.key], entry.value)) continue;
+        await _service.deleteFile(entry.value.filePath!);
+        if (identical(_downloads[entry.key], entry.value))
+          _downloads.remove(entry.key);
       }
+    } finally {
+      notifyListeners();
+      await _persistDownloads();
     }
-    _downloads.clear();
-    notifyListeners();
-    await _persistDownloads();
   }
 
   // ===== 播放缓存 =====
@@ -737,14 +763,7 @@ class DownloadController extends ChangeNotifier {
     final activeKey = _activePlayCacheKey;
     if (activeKey == null) return;
     _activePlayCacheKey = null;
-    final isManualDownload = _downloads.values.any(
-      (entry) =>
-          entry.status == DownloadStatus.downloading &&
-          _service.cacheKeyFor(entry.song, entry.quality) == activeKey,
-    );
-    if (!isManualDownload) {
-      await _service.cancel(activeKey);
-    }
+    _service.cancelCache(activeKey);
   }
 
   /// 后台缓存当前播放歌曲（稳定播放后调用）。url 来自 songUrl 结果。
@@ -753,7 +772,7 @@ class DownloadController extends ChangeNotifier {
     AudioQuality quality,
     String url,
   ) async {
-    if (_playCacheLimit <= 0) return;
+    if (_playCacheLimit == 0) return;
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存或已下载/正在下载则跳过
     if (_playCache[key] != null) return;
@@ -799,6 +818,7 @@ class DownloadController extends ChangeNotifier {
 
   /// 清空所有播放缓存。
   Future<void> clearPlayCache() async {
+    await cancelActivePlayCache();
     await _service.clearPlayCacheDir();
     _playCache.clear();
     notifyListeners();
