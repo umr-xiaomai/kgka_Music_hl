@@ -30,6 +30,10 @@ class PlaybackStateStore {
   /// 就会出现「当前歌曲已保存、队列没保存」的残缺状态：重启后只剩一首歌，
   /// 点「下一首」永远原地不动，必须重新进歌单点播才能恢复。
   static const _stateKey = 'playback.state_snapshot';
+
+  // 备用记录与其标识一次写入。文件接替它时带上同一标识，即使清偏好前
+  // 进程退出也能认出已接替的记录。标识只做相等判断，不比较设备时钟。
+  static const _fallbackId = 'fallbackId';
   static const List<String> _legacyPlaybackPrefKeys = <String>[
     _stateKey,
     _queueKey,
@@ -48,6 +52,10 @@ class PlaybackStateStore {
     var allRemoved = true;
     for (final key in _legacyPlaybackPrefKeys) {
       if (!prefs.containsKey(key)) continue;
+      // 旧读取触发的迁移清理不能删掉期间新产生的备用队列。
+      if (key == _stateKey && _snapshot(prefs.get(key))?[_fallbackId] != null) {
+        return;
+      }
       try {
         if (!await prefs.remove(key)) allRemoved = false;
       } catch (_) {
@@ -95,7 +103,11 @@ class PlaybackStateStore {
   Future<PlaybackSnapshot> readQueue() async {
     final prefs = await SharedPreferences.getInstance();
     final file = _snapshot(await _files.readString(_stateKey));
-    final snapshot = file ?? _snapshot(prefs.get(_stateKey));
+    final backup = _snapshot(prefs.get(_stateKey));
+    final pending = backup?[_fallbackId];
+    final useFile =
+        file != null && (pending == null || pending == file[_fallbackId]);
+    final snapshot = useFile ? file : backup;
     final mode =
         asString(snapshot?['mode']) ?? prefs.getString(_playbackModeKey);
     final queue = snapshot?['queue'] ?? _legacyJson(prefs, _queueKey);
@@ -111,7 +123,7 @@ class PlaybackStateStore {
           .toList(),
       song: song is Map<String, dynamic> ? Song.fromCache(song) : null,
       origin: QueueOrigin.fromJson(snapshot?['origin']),
-      fromFile: file != null,
+      fromFile: useFile,
     );
   }
 
@@ -128,36 +140,62 @@ class PlaybackStateStore {
       'queue': queue.map((s) => s.toCache()).toList(),
       if (origin != null) 'origin': origin.toJson(),
     });
-    if (await _files.writeString(_stateKey, snapshot)) return true;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_stateKey, snapshot);
-    } catch (error) {
-      debugPrint('[KA Music][playback] queue snapshot save failed: $error');
-    }
-    return false;
+    return _writeRecord(_stateKey, snapshot);
   }
 
   Future<Duration?> readPosition(String? songHash) async {
     final stored = await _files.readString(_currentPositionKey);
-    final raw =
-        stored ??
-        (await SharedPreferences.getInstance()).get(_currentPositionKey);
-    return parseSavedPosition(raw, songHash);
+    final prefs = await SharedPreferences.getInstance();
+    final backup = prefs.get(_currentPositionKey);
+    final pending = _recordId(backup);
+    if (pending != null && _recordId(stored) != pending) {
+      return parseSavedPosition(backup, songHash);
+    }
+    return parseSavedPosition(stored ?? backup, songHash);
   }
 
   Future<void> writePosition(String record) async {
-    final wrote = await _files.writeString(_currentPositionKey, record);
+    await _writeRecord(_currentPositionKey, record);
+  }
+
+  static Object? _recordId(Object? raw) {
+    if (raw is! String) return null;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final value = jsonDecode(raw);
+      return value is Map ? value[_fallbackId] : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<bool> _writeRecord(String key, String record) async {
+    String tagged(Object id) {
+      final value = jsonDecode(record) as Map<String, dynamic>;
+      value[_fallbackId] = id;
+      return jsonEncode(value);
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final previous = prefs.get(key);
+    final pending = _recordId(previous);
+    final wrote = await _files.writeString(
+      key,
+      pending == null ? record : tagged(pending),
+    );
+    try {
       if (!wrote) {
-        await prefs.setString(_currentPositionKey, record);
-      } else if (prefs.containsKey(_currentPositionKey)) {
-        await prefs.remove(_currentPositionKey);
+        await prefs.setString(
+          key,
+          tagged(DateTime.now().microsecondsSinceEpoch),
+        );
+      } else if (previous != null && prefs.get(key) == previous) {
+        // 即使旧字段迁移已经完成，后续仍可能产生新的备用记录。
+        await prefs.remove(key);
       }
     } catch (error) {
-      debugPrint('[KA Music][playback] position fallback failed: $error');
+      debugPrint('[KA Music][playback] $key fallback failed: $error');
     }
+    return wrote;
   }
 
   Future<void> clearPosition() async {

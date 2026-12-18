@@ -249,7 +249,9 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  Future<FileCacheStore> isolatedPlaybackFiles() async {
+  Future<FileCacheStore> isolatedPlaybackFiles({
+    bool Function()? available,
+  }) async {
     await player.settingsRestored;
     final root = await Directory.systemTemp.createTemp(
       'ka_playback_migration_',
@@ -258,10 +260,64 @@ void main() {
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => available?.call() == false ? null : root.path,
+    );
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     return FileCacheStore(directory: root, namespace: 'playback_state');
   }
+
+  test('存储恢复后优先使用较新的备用队列，再次保存后不回退', () async {
+    var available = true;
+    await isolatedPlaybackFiles(available: () => available);
+    Future<bool> save(String hash) => PlaybackStateStore().writeQueue(
+      mode: PlaybackMode.singleLoop,
+      song: _song(hash),
+      queue: [_song(hash), _song('next')],
+      origin: null,
+    );
+    expect(await save('old'), isTrue);
+    await PlaybackStateStore().finishQueueMigration();
+    available = false;
+    expect(await save('new'), isFalse);
+    available = true;
+    await player.restoreQueueState();
+    expect(player.currentSong?.hash, 'new');
+    expect(player.queue.map((song) => song.hash), ['new', 'next']);
+    expect((await PlaybackStateStore().readQueue()).song?.hash, 'new');
+    const key = 'playback.state_snapshot';
+    final prefs = await SharedPreferences.getInstance();
+    final pending = prefs.getString(key)!;
+    expect(await save('latest'), isTrue);
+    expect((await PlaybackStateStore().readQueue()).song?.hash, 'latest');
+    expect(prefs.containsKey(key), isFalse);
+    // 模拟文件替换完成、偏好清理前进程退出。
+    await prefs.setString(key, pending);
+    expect((await PlaybackStateStore().readQueue()).song?.hash, 'latest');
+  });
+
+  test('同一首的备用进度比失效前的文件新，重新写入后以文件为准', () async {
+    var available = true;
+    await isolatedPlaybackFiles(available: () => available);
+    Future<void> save(int ms) => PlaybackStateStore().writePosition(
+      jsonEncode({'hash': 'saved', 'ms': ms}),
+    );
+    await save(1000);
+    available = false;
+    await save(8000);
+    available = true;
+    expect(
+      await PlaybackStateStore().readPosition('saved'),
+      const Duration(seconds: 8),
+    );
+    expect(await PlaybackStateStore().readPosition('other'), isNull);
+    await save(3000);
+    expect(
+      await PlaybackStateStore().readPosition('saved'),
+      const Duration(seconds: 3),
+    );
+  });
 
   test('损坏的文件快照不能掩盖或删除可恢复的旧快照', () async {
     final files = await isolatedPlaybackFiles();
