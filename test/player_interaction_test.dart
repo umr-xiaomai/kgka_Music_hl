@@ -117,6 +117,25 @@ void main() {
   }
 
   final view = find.byType(BlurredLyricView);
+  testWidgets('暂停时调整补偿，封面和歌词页同步换行且不改变播放进度', (tester) async {
+    final player = await openPlayer(tester);
+    const position = Duration(milliseconds: 30100);
+    await player.seek(position);
+    await tester.pumpAndSettle();
+    expect(find.text('Line 10', findRichText: true), findsOneWidget);
+    await player.setLyricOffsetMs(500);
+    await tester.pumpAndSettle();
+    expect(find.text('Line 9', findRichText: true), findsOneWidget);
+    await swipe(tester, -340);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    expect(controller.activeIndexNotifiter.value, 9);
+    await player.setLyricOffsetMs(0);
+    await tester.pumpAndSettle();
+    expect(controller.activeIndexNotifiter.value, 10);
+    expect(player.position, position);
+    expect(player.isPlaying, isFalse);
+  });
+
   testWidgets('暂停时切页、跳转和返回封面都同步当前歌词', (tester) async {
     final player = await openPlayer(tester);
     await player.seek(const Duration(minutes: 1));

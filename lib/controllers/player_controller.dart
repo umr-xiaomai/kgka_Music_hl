@@ -163,9 +163,7 @@ class PlayerController extends ChangeNotifier {
       }
       _maybeCompleteFromPosition(value);
       _maybeStopClimaxPreview(value);
-      _maybeSyncDesktopLyricFromPosition();
-      _syncSuperLyricFromPosition();
-      _syncBluetoothLyricsFromPosition();
+      _syncLyricsFromPosition();
       // position 高频变化仅推送到 positionNotifier，避免全量广播触发整页 rebuild
     });
     // Send timing anchors; Android animates karaoke progress at display refresh.
@@ -527,6 +525,7 @@ class PlayerController extends ChangeNotifier {
     final clamped = offsetMs.clamp(-maxLyricOffsetMs, maxLyricOffsetMs);
     if (lyricOffsetMs == clamped) return;
     lyricOffsetMs = clamped;
+    _syncLyricsFromPosition();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_lyricOffsetSettingKey, clamped);
     notifyListeners();
@@ -1685,6 +1684,7 @@ class PlayerController extends ChangeNotifier {
         return;
       }
       _setPositionBase(target, playing: isPlaying);
+      _syncLyricsFromPosition();
       if (audioPlayer.processingState != ProcessingState.completed) {
         _completedPlayRequest = null;
       }
@@ -2337,6 +2337,13 @@ class PlayerController extends ChangeNotifier {
   bool _lastSuperLyricPlaying = false;
   int _lastBluetoothLyricIndex = -1;
   bool _lastBluetoothPlaying = false;
+
+  // 暂停时没有连续的位置事件，补偿变化与跳转完成也要刷新各输出。
+  void _syncLyricsFromPosition() {
+    _maybeSyncDesktopLyricFromPosition();
+    _syncSuperLyricFromPosition();
+    _syncBluetoothLyricsFromPosition();
+  }
 
   void _maybeSyncDesktopLyricFromPosition() {
     if (!_shouldShowDesktopLyrics || lyrics.isEmpty) return;
