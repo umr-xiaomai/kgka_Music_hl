@@ -5,10 +5,10 @@ import 'dart:isolate';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 import '../models/music_models.dart';
 import 'audio_file_format.dart';
+import 'cover_service.dart';
 import 'flac_tag_writer.dart';
 import 'id3_tag_writer.dart';
 
@@ -48,14 +48,7 @@ class DownloadMetadataWriter {
       if (format.format != AudioFileFormat.unsupported &&
           cover == null &&
           song.coverUrl?.isNotEmpty == true) {
-        try {
-          final response = await http
-              .get(Uri.parse(song.coverUrl!))
-              .timeout(const Duration(seconds: 4));
-          if (response.statusCode == 200) cover = response.bodyBytes;
-        } catch (_) {
-          // Cover availability must not suppress tags or lyrics.
-        }
+        cover = await CoverService.instance.downloadCover(song.coverUrl!);
       }
       if (cover != null && !_isCoverImage(cover)) cover = null;
       // Keep useful tags supplied in the audio file when enrichment is offline.

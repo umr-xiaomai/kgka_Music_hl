@@ -9,6 +9,12 @@ import '../models/app_version.dart';
 import '../models/music_models.dart';
 import 'qq_playlist_service.dart';
 
+/// 写入可能已生效。界面不能提示直接重试或当作明确拒绝。
+class PlaylistWriteUnconfirmed extends ApiException {
+  PlaylistWriteUnconfirmed({super.statusCode})
+    : super('未能确认歌单操作结果，请先刷新歌单再决定是否重试');
+}
+
 class MusicApi {
   MusicApi(this._client);
 
@@ -21,9 +27,7 @@ class MusicApi {
 
   void setSession(LoginSession? session) {
     if (session == null) {
-      _client.token = null;
-      _client.t1 = null;
-      _client.sessionId = null;
+      _client.clearSession();
       return;
     }
     _client.token = session.token;
@@ -1151,6 +1155,7 @@ class MusicApi {
       await _client.post(
         '/playlist/external/parse',
         body: {'sourceText': sourceText},
+        timeout: const Duration(minutes: 2),
       ),
     );
     return ExternalPlaylistParseResult.fromJson(json);
@@ -1195,7 +1200,6 @@ class MusicApi {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
   }) async {
-    const unknown = '未能确认歌单操作结果，请先刷新歌单再决定是否重试';
     final dynamic result;
     try {
       result = await _client.postEnvelope(
@@ -1205,10 +1209,10 @@ class MusicApi {
         retry: false,
       );
     } on http.ClientException {
-      throw ApiException(unknown);
+      throw PlaylistWriteUnconfirmed();
     } on ApiException catch (error) {
       if ((error.statusCode ?? 0) < 500) rethrow;
-      throw ApiException(unknown, statusCode: error.statusCode);
+      throw PlaylistWriteUnconfirmed(statusCode: error.statusCode);
     }
 
     // 代理与音源可能各自返回状态。外层成功不代表内层也接受了写入。
@@ -1236,7 +1240,7 @@ class MusicApi {
         confirmed = true;
       }
     }
-    if (!confirmed) throw ApiException(unknown);
+    if (!confirmed) throw PlaylistWriteUnconfirmed();
   }
 
   Future<void> removeFromPlaylist(String listId, Song song) async {
@@ -1471,7 +1475,7 @@ class MusicApi {
 
     final dynamic raw;
     try {
-      final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
+      final uri = AppConfig.neteaseApi.replace(
         queryParameters: {'id': songId, 'br': '$br'},
         path: '/song/url',
       );
@@ -1621,7 +1625,7 @@ class MusicApi {
     int limit = 30,
     int offset = 0,
   }) async {
-    final baseUri = Uri.parse('https://wyy.music.api.hoilai.cn');
+    final baseUri = AppConfig.neteaseApi;
 
     // 1. 搜索获取歌曲 ID
     final searchUri = baseUri.replace(
@@ -1694,7 +1698,7 @@ class MusicApi {
         : song.hash.replaceFirst('ne_', '');
     if (neteaseId.isEmpty) return const [];
     try {
-      final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
+      final uri = AppConfig.neteaseApi.replace(
         path: '/lyric',
         queryParameters: {'id': neteaseId},
       );

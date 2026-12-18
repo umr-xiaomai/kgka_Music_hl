@@ -4,10 +4,10 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 import '../models/music_models.dart';
 import 'audio_file_format.dart';
+import 'cover_service.dart';
 
 /// 为下载的音频文件（MP3）注入标准 ID3v2.3 标签（歌曲名、歌手、专辑、封面图片及内嵌歌词）。
 class Id3TagWriter {
@@ -33,7 +33,7 @@ class Id3TagWriter {
           imageBytes == null &&
           song.coverUrl != null &&
           song.coverUrl!.isNotEmpty) {
-        imageBytes = await _downloadCover(song.coverUrl!);
+        imageBytes = await CoverService.instance.downloadCover(song.coverUrl!);
       }
 
       final frames = <int>[];
@@ -207,18 +207,5 @@ class Id3TagWriter {
       bytes.add((unit >> 8) & 0xFF);
     }
     return bytes;
-  }
-
-  /// 超时下载网络封面图。
-  static Future<Uint8List?> _downloadCover(String url) async {
-    try {
-      final response = await http
-          .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 4));
-      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-        return response.bodyBytes;
-      }
-    } catch (_) {}
-    return null;
   }
 }

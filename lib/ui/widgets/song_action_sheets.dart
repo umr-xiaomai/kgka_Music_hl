@@ -339,7 +339,8 @@ Future<void> showAddToPlaylistSheet({
   try {
     await auth.addSongToPlaylist(picked, song);
     if (auth.errorMessage != null) {
-      throw Exception(auth.errorMessage);
+      Toast.error(auth.errorMessage!);
+      return;
     }
     Toast.success('已添加到 ${picked.title}');
   } catch (error) {

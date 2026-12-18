@@ -315,8 +315,10 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> restore() async {
+    final generation = _likeSessionGeneration;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (generation != _likeSessionGeneration) return;
       final storedUserId = prefs.getString(_userIdKey);
       final restored = LoginSession(
         userId: storedUserId,
@@ -334,6 +336,7 @@ class AuthController extends ChangeNotifier {
 
       try {
         final refreshed = await _api.refreshToken(current: restored);
+        if (generation != _likeSessionGeneration) return;
         if (_hasMismatchedUserId(storedUserId, refreshed.userId)) {
           await _clearSession();
           return;
@@ -351,6 +354,7 @@ class AuthController extends ChangeNotifier {
         // /login/token failed, continue with stored token
       }
 
+      if (generation != _likeSessionGeneration) return;
       playlists = await _loadCachedPlaylists();
       await _loadLikedHashes();
       // 先读缓存的用户信息，静默刷新由 refreshProfile 完成
@@ -407,10 +411,13 @@ class AuthController extends ChangeNotifier {
 
   Future<void> refreshSession() async {
     if (session == null) return;
+    final generation = _likeSessionGeneration;
     final prefs = await SharedPreferences.getInstance();
+    if (generation != _likeSessionGeneration) return;
     final storedUserId = prefs.getString(_userIdKey);
     try {
       final refreshed = await _api.refreshToken(current: session);
+      if (generation != _likeSessionGeneration) return;
       if (_hasMismatchedUserId(storedUserId, refreshed.userId)) {
         await _clearSession();
         return;
@@ -586,21 +593,6 @@ class AuthController extends ChangeNotifier {
       try {
         await _api.logout();
       } finally {
-        final prefs = await SharedPreferences.getInstance();
-        final cacheKey = _playlistCacheKey;
-        final emptyCountKey = _playlistEmptyCountKey;
-        session = null;
-        profile = null;
-        playlists = const [];
-        _clearLikedSongs();
-        _api.setSession(null);
-        await prefs.remove(_tokenKey);
-        await prefs.remove(_t1Key);
-        await prefs.remove(_sessionIdKey);
-        await prefs.remove(_userIdKey);
-        await prefs.remove(cacheKey);
-        await prefs.remove(emptyCountKey);
-        await prefs.remove(_likedHashesKey);
         await _clearSession();
       }
     });
@@ -763,6 +755,8 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _clearSession() async {
     final prefs = await SharedPreferences.getInstance();
+    final cacheKey = _playlistCacheKey;
+    final emptyCountKey = _playlistEmptyCountKey;
     session = null;
     profile = null;
     vipInfo = null;
@@ -771,9 +765,10 @@ class AuthController extends ChangeNotifier {
     _api.setSession(null);
     await prefs.remove(_tokenKey);
     await prefs.remove(_t1Key);
+    await prefs.remove(_sessionIdKey);
     await prefs.remove(_userIdKey);
-    await prefs.remove(_playlistCacheKey);
-    await prefs.remove(_playlistEmptyCountKey);
+    await prefs.remove(cacheKey);
+    await prefs.remove(emptyCountKey);
     await prefs.remove(_likedHashesKey);
     await _cacheService.clearUserCache(null);
     notifyListeners();

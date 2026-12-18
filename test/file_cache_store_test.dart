@@ -405,6 +405,18 @@ void main() {
       expect(await cache.getCacheCount(), 0);
     });
 
+    test('清数据缓存后旧歌单镜像与大小统计一致，保留会话和队列', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('ka_music_cached_playlists_7', '[]');
+      await prefs.setString('ka_music_session_id', 'active');
+      await prefs.setString('ka_music_playback_queue', 'queue');
+      await cache.clearAllCache();
+      expect(await cache.getCacheSize(), 0);
+      expect(prefs.containsKey('ka_music_cached_playlists_7'), isFalse);
+      expect(prefs.getString('ka_music_session_id'), 'active');
+      expect(prefs.getString('ka_music_playback_queue'), 'queue');
+    });
+
     test('getCacheSize 反映文件占用', () async {
       await cache.write('cache_big', {'data': 'x' * 1000});
       final size = await cache.getCacheSize();
