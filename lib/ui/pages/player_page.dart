@@ -391,13 +391,12 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
     }
     final landscape = size.width > size.height;
     _syncSystemUi(landscape);
-    // 横屏分栏布局是车机专属，普通横屏仍用竖屏的翻页布局。
-    final isCarLayout = landscape && ThemeController.instance.carModeEnabled;
+    // 横屏（普通横屏与车机模式）统一使用左封面右歌词的分栏布局。
     // 手表等极小屏（shortestSide < 300dp）：一屏放不下全部内容，
     // 播放页需要切换成"纵向可滚动 + 压缩尺寸"的布局。
     final isWatch = AdaptiveLayout.isWatchSize(size);
 
-    final content = _buildContent(isCarLayout, isWatch);
+    final content = _buildContent(landscape, isWatch);
     if (isWatch || landscape) {
       if (_dismissState == _DismissState.dragging ||
           _dismissState == _DismissState.settling) {
@@ -492,7 +491,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
     }
   }
 
-  Widget _buildContent(bool isCarLayout, bool isWatch) {
+  Widget _buildContent(bool isLandscapeLayout, bool isWatch) {
     return StatusBarOverlay(
       brightness: Brightness.dark,
       child: Scaffold(
@@ -505,7 +504,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
               // 竖屏已由外层 Scaffold 处理，这里对所有方向统一保留 SafeArea。
               child: Column(
                 children: [
-                  if (!isCarLayout)
+                  if (!isLandscapeLayout)
                     _TopBar(
                       player: widget.player,
                       auth: widget.auth,
@@ -515,7 +514,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
                       compact: isWatch,
                     ),
                   Expanded(
-                    child: isCarLayout
+                    child: isLandscapeLayout
                         ? ExcludeSemantics(
                             child: _LandscapePlayerContent(
                               player: widget.player,
@@ -1293,7 +1292,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
       unawaited(widget.player.seek(widget.player.lyricSeekTarget(position)));
     });
     _lyricController.isSelectingNotifier.addListener(_onSelectingChanged);
-    // 车机全屏布局下，歌词并非由父级 rebuild 传入（_PlayerPage 仅在
+    // 横屏分栏布局下，歌词并非由父级 rebuild 传入（_PlayerPage 仅在
     // currentSong 变化时 setState），切歌后 isPreparing/lyrics 的后续变化
     // 必须由本组件自己监听 player，否则歌词会一直卡在"正在准备音乐..."。
     widget.player.addListener(_onPlayerChanged);

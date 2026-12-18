@@ -13,6 +13,7 @@ import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
+import 'package:kgka_music_hl/ui/widgets/song_artwork.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioHandler extends MusicAudioHandler {
@@ -327,10 +328,9 @@ void main() {
 
   for (final size in [
     const Size(320, 568),
-    const Size(844, 390),
     const Size(240, 240),
   ]) {
-    testWidgets('小屏与横屏可操作播控并切换歌词 $size', (tester) async {
+    testWidgets('小屏可操作播控并切换歌词 $size', (tester) async {
       await openPlayer(tester, size: size);
       await tester.ensureVisible(find.byTooltip('播放').first);
       await tester.pumpAndSettle();
@@ -339,6 +339,27 @@ void main() {
       expect(find.byTooltip('继续播放').hitTestable(), findsOneWidget);
     });
   }
+
+  testWidgets('普通横屏使用左封面右歌词的分栏布局，播控与返回可用', (tester) async {
+    var closed = 0;
+    await openPlayer(
+      tester,
+      size: const Size(844, 390),
+      onClose: () => closed++,
+    );
+    expect(find.byType(PageView), findsNothing);
+    expect(find.byType(LyricView), findsOneWidget);
+    final artwork = tester.getRect(find.byType(SongArtwork).first);
+    final lyric = tester.getRect(find.byType(LyricView));
+    expect(artwork.center.dx, lessThan(422));
+    expect(lyric.center.dx, greaterThan(422));
+    expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('下一首').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('播放列表').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(closed, 1);
+  });
 
   testWidgets('覆盖层跟手下拉，短拖回弹，翻页与歌词滚动不收起', (tester) async {
     var closed = 0;
