@@ -47,7 +47,7 @@
 | `vipReceiveHistory` | GET | `/youth/month/vip/record` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart)、[VipInfoPage](../../lib/ui/pages/vip_info_page.dart) |
 | `dailyVip` | GET | `/youth/day/vip` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `upgradeVipReward` | GET | `/youth/day/vip/upgrade` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
-| `latestListenSongs` | POST | `/lastest/songs/listen` | query: `pagesize` | 2 | 读取 `data` 作为无本地队列时的兜底 | [main.dart](../../lib/main.dart) |
+| `latestListenSongs` | POST | `/lastest/songs/listen` | query: `pagesize` | 2 | 读取 `data` 作为无本地队列时的兜底，退出登录后丢弃在途响应 | [main.dart](../../lib/main.dart) |
 | `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 2 | 拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
 | `latestAppVersion` | GET | `/mobile/app/versions/latest` | query: `platform`（`android`/`ios`/`hm`） | 2 | 解析 `AppVersionInfo` | [AppUpdateService](../../lib/services/app_update_service.dart) |
 
@@ -61,7 +61,7 @@
 | `topAlbums` | GET | `/top/album` | `page`, `pagesize` | 同上（`cache_home`） |
 | `recommendedSongCards` | GET × 6 | `/top/card` | `card_id` (`1..6`) | 同上（单卡片失败静默忽略） |
 | `albumShop` | GET | `/album/shop` | `page`, `pagesize` | [HomePage](../../lib/ui/pages/home_page.dart)（`cache_home`）、[AlbumShopPage](../../lib/ui/pages/album_shop_page.dart)（无缓存） |
-| `personalFm` | GET | `/personal/fm` | `mode`, `songPoolId`；续杯附 `hash`, `songid`, `playtime`, `action`, `isOverplay`, `remainSongCnt` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[HomePage](../../lib/ui/pages/home_page.dart) |
+| `personalFm` | GET | `/personal/fm` | `mode`, `songPoolId`；FM 推荐曲续杯附 `hash`, `songid`, `playtime`, `action`, `isOverplay`, `remainSongCnt` | 退出登录后丢弃在途响应，无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[HomePage](../../lib/ui/pages/home_page.dart) |
 | `rankBoards` | GET | `/rank/list` | `page: 1` | 无缓存；[RankPage](../../lib/ui/pages/rank_page.dart) |
 | `rankSongs` | GET | `/rank/audio` | `rankid`, `page`, `pagesize` | 无缓存；[RankPage](../../lib/ui/pages/rank_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
 | `fmRecommendedStations` / `fmClassGroups` | GET | `/fm/recommend`、`/fm/class` | — | 会话级内存缓存；[RadioPage](../../lib/ui/pages/radio_page.dart) |
@@ -97,6 +97,8 @@
 > **`_writePlaylist` 双层校验约定**：遇到 `ClientException` 或 HTTP `>= 500` 直接报错提示“先刷新核对结果再决定是否重试”；对响应外层与内层 `data` 均检查 `false`、`status != 1`、`success == false`、`error_code != 0`、`code` 非 `0/200`，且必须有显式成功标记才算成功。
 
 ### 2.5 搜索、音源、云盘与歌词
+
+两种搜索服务都先检查外层及数据层的失败标志，再读数组、分类列表或明确的零计数。网易云搜索命中后还需成功获取歌曲详情。缺少合法列表、服务错误页或补详情失败会进入可重试状态。页面重试时重新提交原搜索条件，底层请求重试规则不变。
 
 | 方法 | 请求 | 路径 | 关键参数 | 缓存与调用方 |
 | --- | --- | --- | --- | --- |

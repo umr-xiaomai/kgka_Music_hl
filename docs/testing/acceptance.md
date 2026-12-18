@@ -24,6 +24,13 @@ flutter test --no-pub test/playlist_download_lifecycle_test.dart test/toast_life
 
 使用隔离的设备或模拟器快照、测试账号和可丢弃的音乐副本。准备一首有明确时间轴的长歌、一份含多首可下载歌曲的歌单。记录设备、系统、包名、版本、构建提交和初始权限。先完成登录，再进行断网检查。
 
+### 队列、来源与搜索
+
+1. **QUEUE-01**　顺序与随机分别播放 A、B、C，连续待播 X、Y，重复添加 X 后暂停并拖动 Y 到首位。下一首应为 Y，上一首回到原曲，再下一首回到 Y，之后为 X。核对整轮随机无重复。用锁屏、耳机键和桌面小部件复核同一路径。见[切歌与恢复](../../test/source_change_queue_test.dart)及[中断用例](../../test/audio_interruption_test.dart)。
+2. 在 X 播放时退后台、重启，检查位置、待播、上一首和原列表接续。暂停后在车机及手机分别清空，核对无新取链、无重载和进度不变。检查 550 首定位、窄屏拖动与 FM 模式按钮。见[队列交互](../../test/player_queue_locate_test.dart)。
+3. 在进页刷新结束前按筛选或排序点歌，再变更浏览条件。播放顺序应保留，已确认删除项不再出现。进入下载页播放后下一首留在所选分组。见[歌单顺序](../../test/playlist_playback_order_test.dart)与[下载入口](../../test/download_page_test.dart)。
+4. 搜索依次模拟 403、超时、空列表和旧请求晚到。切换音源或类型、重试时核对请求与结果，只有有效响应可写入历史。见[搜索反馈](../../test/search_feedback_test.dart)。
+
 ### 播放页与歌词
 
 | 场景 | 操作 | 通过依据 |

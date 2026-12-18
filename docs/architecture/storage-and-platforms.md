@@ -40,7 +40,7 @@
 | 存储路径 / 命名空间 | 持有模块 | 键值或文件格式 | TTL / 容量与清理 |
 | --- | --- | --- | --- |
 | `<AppSupport>/kv_cache/cache/`（命名空间 `cache`，写失败回退 SP） | [CacheService](../../lib/services/cache_service.dart)、[FileCacheStore](../../lib/services/file_cache_store.dart) | `c_<fnv1a8>_<key>.cache`，包络 `{savedAt, payload}`；键包括 `cache_home`（30m）、`cache_playlist_<id>` / `_full`（24h）、`cache_album_<id>` / `_full`（24h）、`cache_user_<uid>` / `cache_user_playlists_<uid>` / `cache_vip_<uid>`（24h）、`cache_lyric_<hash>`（30d）、`cache_local_lyric_v1_<path>`（按文件签名失效）；`cache_artist_` 为预留前缀 | 退出登录清用户相关前缀；清除数据缓存清空全目录 |
-| `<AppSupport>/kv_cache/playback_state/`（命名空间 `playback_state`） | [PlaybackStateStore](../../lib/services/playback_state_store.dart) | `playback.state_snapshot`（队列/当前曲/模式/来源/fallbackId）与 `playback.current_position`（每 5s 写盘）；兼容读取旧 SP 键 `playback.{queue,current_song,mode}` 及迁移标记 `playback.legacy_cleanup_done` | 与数据缓存隔离，清数据缓存与退出登录均保留 |
+| `<AppSupport>/kv_cache/playback_state/`（命名空间 `playback_state`） | [PlaybackStateStore](../../lib/services/playback_state_store.dart) | `playback.state_snapshot`（来源队列/当前曲/模式/来源/navigation/fallbackId）与 `playback.current_position`（每 5s 写盘）；兼容读取旧 SP 键 `playback.{queue,current_song,mode}` 及迁移标记 `playback.legacy_cleanup_done` | 与数据缓存隔离，清数据缓存与退出登录均保留 |
 | `<Temp>/ka_music_play_cache/` | [DownloadService](../../lib/services/download_service.dart) | 播放缓存音频及临时 `.part` / `.etag` | 按 `settings.play_cache_limit` LRU 裁剪；清除播放缓存按索引清理 |
 | 自定义下载目录 / Android `/storage/emulated/0/Download/KA Music` / `<AppDocs>/KA Music` | [DownloadService](../../lib/services/download_service.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) | 用户下载音频、伴随 `.lrc`、临时 `.part` / `.etag` / 隔离基线目录 `.ka_pending_*` | 受[文件归属决策](decisions/0001-download-ownership.md)保护 |
 | `<AppSupport>/logs/`（回退 `<AppDocs>/logs/`） | [LogService](../../lib/services/log_service.dart) | `app_YYYYMMDD.log`（超 5MB 滚动） | 启动自动删除 7 天前日志；日志页可清空；导出副本位于系统下载目录 `KA Music/logs` 或 `KA Music Logs` |
@@ -48,6 +48,8 @@
 | `<Temp>/kamusic_widget_cover_<key>.jpg` | [WidgetSyncService](../../lib/services/widget_sync_service.dart) | Android 桌面小部件当前曲封面 | 切歌时删除上一曲临时封面 |
 | `<AppDocs>/bg_custom.<ext>` | [ThemeController](../../lib/controllers/theme_controller.dart) | 自定义全局背景图片 | 清除背景图时删除（注意更换不同扩展名图片时会遗留旧扩展名文件） |
 | Android 原生 `kamusic_widget_state`、`lyrics_overlay_prefs` | `WidgetStateStore.kt`、`LyricsOverlayService.kt` | 小部件显示快照、桌面歌词位置与样式 | 不由 Flutter 清理流程删除（登出时通过小部件同步覆写 `loggedIn=false`） |
+
+队列快照的可选 `navigation` 保存待播歌曲、历史步骤与游标、当前选择、随机剩余顺序和 FM 标志。普通步骤用来源下标，临时步骤另存歌曲及返回位置。旧快照按原列表和当前歌曲恢复，无法倒推旧列表中哪些歌来自点播。文件与偏好备用记录共用此结构，`fallbackId` 接替规则及独立进度格式不变。
 
 ---
 
