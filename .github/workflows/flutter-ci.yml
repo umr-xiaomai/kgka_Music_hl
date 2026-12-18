@@ -76,9 +76,6 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Pub get
-        run: flutter pub get
-
       # Flutter/Dart 增量编译缓存：flutter_build 目录保存 kernel 与 AOT 中间产物，
       # 二次构建可显著缩短编译时间；key 绑定源码哈希，源码变化自动失效。
       # 只缓存中间产物，不缓存 build/，避免复用过期产物污染最终 APK。
@@ -91,11 +88,8 @@ jobs:
           restore-keys: |
             flutter-build-${{ runner.os }}-
 
-      - name: Analyze
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
-
-      - name: Test
-        run: flutter test
+      - name: Check dependencies, analyze and test
+        run: bash tool/check.sh
 
       # release 签名：android/app/build.gradle.kts 从 android/key.properties 读取。
       # 有 secrets 就写 key.properties 用正式证书签名；没有就留空，Gradle 会按
@@ -138,7 +132,7 @@ jobs:
           key: android-debug-keystore-v1
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: flutter build apk --release --no-pub
 
       - name: Show artifact info
         run: |

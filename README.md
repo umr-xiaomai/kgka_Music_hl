@@ -211,6 +211,10 @@ flutter run -d linux
 flutter run -d chrome
 ```
 
+### 参与开发
+
+参阅[协作与验收](CONTRIBUTING.md)。本地和 Android CI 共用 `bash tool/check.sh`，加 `--apk` 可在检查通过后构建安装包。
+
 ### 本地歌词回归测试
 
 ```bash
