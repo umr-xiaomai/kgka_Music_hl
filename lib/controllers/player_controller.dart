@@ -509,6 +509,12 @@ class PlayerController extends ChangeNotifier {
   Duration get lyricPosition =>
       smoothPosition - Duration(milliseconds: lyricOffsetMs);
 
+  /// 从歌词时间反推音频位置，手机和车机共用同一补偿方向。
+  Duration lyricSeekTarget(Duration time) {
+    final target = time + Duration(milliseconds: lyricOffsetMs);
+    return target.isNegative ? Duration.zero : target;
+  }
+
   /// 设置歌词延迟补偿（毫秒，范围 ±[maxLyricOffsetMs]）。
   Future<void> setLyricOffsetMs(int offsetMs) async {
     final clamped = offsetMs.clamp(-maxLyricOffsetMs, maxLyricOffsetMs);

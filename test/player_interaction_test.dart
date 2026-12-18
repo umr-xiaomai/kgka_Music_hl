@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
@@ -60,6 +61,7 @@ void main() {
     Size size = const Size(412, 915),
     VoidCallback? onClose,
     bool mini = false,
+    bool carMode = false,
     AnimationController? transition,
   }) async {
     tester.view.physicalSize = size;
@@ -67,7 +69,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final theme = ThemeController();
-    await theme.setCarModeEnabled(false);
+    await theme.setCarModeEnabled(carMode);
     final client = ApiClient();
     final api = MusicApi(client);
     final auth = AuthController(api, CacheService());
@@ -243,29 +245,62 @@ void main() {
     expect(controller.isSelectingNotifier.value, isFalse);
   });
 
-  testWidgets('播放中浏览继续更新当前行，停止浏览后恢复跟随', (tester) async {
-    final player = await openPlayer(tester);
-    await player.seek(const Duration(seconds: 60));
-    await swipe(tester, -340);
-    final controller = tester.widget<BlurredLyricView>(view).controller;
-    player.isPlaying = true;
-    await player.seek(const Duration(seconds: 60));
-    await tester.pump();
-    await tester.drag(view, const Offset(0, 230));
-    await tester.pump(const Duration(milliseconds: 500));
-    player.position = const Duration(seconds: 66);
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(controller.isSelectingNotifier.value, isTrue);
-    expect(controller.activeIndexNotifiter.value, 22);
-    expect(controller.selectedIndexNotifier.value, isNot(22));
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pump(const Duration(seconds: 1));
-    expect(controller.isSelectingNotifier.value, isFalse);
-    expect(controller.selectedIndexNotifier.value, 22);
-    player.isPlaying = false;
-    await player.seek(const Duration(seconds: 66));
+  testWidgets('车机歌词跳转叠加补偿，负值不越过开头', (tester) async {
+    final player = await openPlayer(
+      tester,
+      size: const Size(1280, 720),
+      carMode: true,
+    );
+    await player.setLyricOffsetMs(500);
+    await player.seek(const Duration(seconds: 16));
     await tester.pumpAndSettle();
+    final controller = tester
+        .widget<LyricView>(find.byType(LyricView))
+        .controller;
+    controller.notifyEvent(LyricEvent.tapLine, 10);
+    await tester.pumpAndSettle();
+    expect(player.position, const Duration(milliseconds: 30500));
+    await player.setLyricOffsetMs(-500);
+    controller.notifyEvent(LyricEvent.tapLine, 0);
+    await tester.pumpAndSettle();
+    expect(player.position, Duration.zero);
   });
+
+  for (final tapBlank in [false, true]) {
+    testWidgets('播放中浏览继续更新当前行，停止浏览后恢复跟随（点击空白 $tapBlank）', (tester) async {
+      final player = await openPlayer(tester);
+      await player.seek(const Duration(seconds: 60));
+      await swipe(tester, -340);
+      final controller = tester.widget<BlurredLyricView>(view).controller;
+      player.isPlaying = true;
+      await player.seek(const Duration(seconds: 60));
+      await tester.pump();
+      await tester.drag(view, const Offset(0, 230));
+      await tester.pump(const Duration(milliseconds: 500));
+      player.position = const Duration(seconds: 66);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.isSelectingNotifier.value, isTrue);
+      expect(controller.activeIndexNotifiter.value, 22);
+      expect(controller.selectedIndexNotifier.value, isNot(22));
+      if (tapBlank) {
+        final rect = tester.getRect(view);
+        final revision = player.seekRevision;
+        await tester.tapAt(
+          Offset(rect.right - 18, rect.top + rect.height * .23),
+        );
+        await tester.pump();
+        expect(player.seekRevision, revision);
+      }
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(seconds: 1));
+      expect(controller.isSelectingNotifier.value, isFalse);
+      expect(controller.selectedIndexNotifier.value, 22);
+      player.isPlaying = false;
+      await player.seek(const Duration(seconds: 66));
+      await tester.pumpAndSettle();
+    });
+  }
+
   final cover = find.byWidgetPredicate(
     (w) => w is Hero && w.tag == 'player_cover',
   );
@@ -513,11 +548,7 @@ void main() {
     var closed = 0;
     await tester.pumpWidget(
       MaterialApp(
-        home: PlayerPage(
-          player: player,
-          auth: auth,
-          onClose: () => closed++,
-        ),
+        home: PlayerPage(player: player, auth: auth, onClose: () => closed++),
       ),
     );
     await tester.pumpAndSettle();
@@ -573,7 +604,10 @@ void main() {
     );
     final plainLyrics = List.generate(
       10,
-      (i) => LyricLine(time: Duration(seconds: i * 3), text: 'Plain $i'),
+      (i) => LyricLine(
+        time: Duration(seconds: i * 3),
+        text: 'Plain $i',
+      ),
     );
 
     final player = await openPlayer(tester, size: const Size(360, 784));

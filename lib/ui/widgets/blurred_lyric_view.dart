@@ -322,7 +322,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         _moveTo(scrollY - d.delta.dy);
       },
       onVerticalDragCancel: () {
-        if (!_dragging) return;
+        // 点空白也会先触发 dragDown 并取消计时，即使没进入拖动也要恢复计时。
         _dragging = false;
         _scheduleResume();
       },

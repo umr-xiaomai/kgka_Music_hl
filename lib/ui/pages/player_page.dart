@@ -1279,7 +1279,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     _loadLyricPreferences();
     _lyricController = LyricController();
     _lyricController.setOnTapLineCallback((position) {
-      widget.player.seek(position);
+      unawaited(widget.player.seek(widget.player.lyricSeekTarget(position)));
     });
     _lyricController.isSelectingNotifier.addListener(_onSelectingChanged);
     // 车机全屏布局下，歌词并非由父级 rebuild 传入（_PlayerPage 仅在
@@ -2597,13 +2597,8 @@ class _LyricViewportState extends State<_LyricViewport> {
     super.dispose();
   }
 
-  Duration _seekTarget(Duration time) {
-    final target = time + Duration(milliseconds: widget.player.lyricOffsetMs);
-    return target.isNegative ? Duration.zero : target;
-  }
-
   void _jumpToLine(Duration time) {
-    unawaited(widget.player.seek(_seekTarget(time)));
+    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
     _lyricController.stopSelection();
   }
 
@@ -2777,7 +2772,9 @@ class _LyricViewportState extends State<_LyricViewport> {
                   return const SizedBox.shrink();
                 }
                 final line = lyrics[index];
-                final time = formatDuration(_seekTarget(line.time));
+                final time = formatDuration(
+                  widget.player.lyricSeekTarget(line.time),
+                );
                 final anchorY =
                     _lyricController.anchorPositionNotifier.value > 0
                     ? _lyricController.anchorPositionNotifier.value
