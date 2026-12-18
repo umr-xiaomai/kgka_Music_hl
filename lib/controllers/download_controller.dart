@@ -7,9 +7,8 @@ import '../models/download_models.dart';
 import '../models/music_models.dart';
 import '../services/download_file_verifier.dart';
 import '../services/download_index.dart';
-import '../services/download_ownership.dart';
+import '../services/download_scheduler.dart';
 import '../services/download_service.dart';
-import '../services/download_metadata_writer.dart';
 import '../services/music_api.dart';
 
 export '../models/download_models.dart';
@@ -26,20 +25,22 @@ class DownloadController extends ChangeNotifier {
   final _index = DownloadIndex();
   late final _files = DownloadFileVerifier(_service, _index);
 
+  late final _scheduler = DownloadScheduler(
+    _service,
+    _api,
+    _index,
+    _files,
+    onChanged: notifyListeners,
+  );
+
   static const _playCacheLimitKey = 'settings.play_cache_limit';
-  static const _saveLyricsFileKey = 'settings.download_save_lyrics_file';
   static const _downloadTitleFirstKey = 'settings.download_name_title_first';
-  final Map<String, Object> _downloadAttempts = {};
-  final Map<String, Future<void>> _transferTails = {};
   int _scanRevision = 0;
   bool _scanning = false;
   bool get scanning => _scanning;
   bool _partialScan = false;
   bool get partialScan => _partialScan || _index.hasUnavailable;
   bool get hasReplacedDownloads => _index.hasReplacedDownloads;
-  final _pendingFiles = <String>{};
-  int _metadataRunning = 0;
-  final List<Completer<void>> _metadataWaiters = [];
   Future<void>? _initializationFuture;
   final Completer<void> _downloadIndexReady = Completer<void>();
 
@@ -67,7 +68,7 @@ class DownloadController extends ChangeNotifier {
   Future<void> setSaveLyricsFile(bool enabled) async {
     _saveLyricsFile = enabled;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_saveLyricsFileKey, enabled);
+    await prefs.setBool(DownloadScheduler.saveLyricsFileKey, enabled);
     notifyListeners();
   }
 
@@ -89,7 +90,8 @@ class DownloadController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
-      _saveLyricsFile = prefs.getBool(_saveLyricsFileKey) ?? false;
+      _saveLyricsFile =
+          prefs.getBool(DownloadScheduler.saveLyricsFileKey) ?? false;
       _downloadTitleFirst = prefs.getBool(_downloadTitleFirstKey) ?? false;
       _service.titleFirst = _downloadTitleFirst;
       await _index.restore(prefs);
@@ -144,15 +146,17 @@ class DownloadController extends ChangeNotifier {
           _index.markUnavailable(key, entry);
           continue;
         }
-        if (_index.restoreAvailable(key, entry)) _downloadAttempts.remove(key);
+        if (_index.restoreAvailable(key, entry)) {
+          _scheduler.forgetAttempt(key);
+        }
         if (_index.recordStamp(key, entry, check.stamp!)) stampsChanged = true;
       }
       if (stampsChanged) await _index.persistDownloads();
       final found = await _service.discover(
-        _index.occupiedPaths(_pendingFiles),
+        _index.occupiedPaths(_scheduler.pendingFiles),
       );
       if (revision != _scanRevision) return;
-      _index.replaceDiscovered(found.songs, _pendingFiles);
+      _index.replaceDiscovered(found.songs, _scheduler.pendingFiles);
       _partialScan = found.partial || checkFailed;
     } catch (error) {
       if (revision == _scanRevision) _partialScan = true;
@@ -267,361 +271,31 @@ class DownloadController extends ChangeNotifier {
 
   // ===== 下载操作 =====
 
-  Future<Object?> _beginDownload(Song song, AudioQuality quality) async {
-    if (song.source == SongSource.local) return null;
+  /// 单曲等待传输与标签完成，批量只等待地址解析和入队。
+  Future<void> download(Song song, AudioQuality quality) async {
+    if (song.source == SongSource.local) return;
     if (!_downloadIndexReady.isCompleted) {
       unawaited(initialize());
       await _downloadIndexReady.future;
     }
-    final key = DownloadIndex.keyFor(song);
-    final existing = _index.downloads[key];
-    if (existing?.status == DownloadStatus.downloading) return null;
-    if (existing?.status == DownloadStatus.downloaded) {
-      final check = await _files.check(existing!);
-      if (check?.matches != false ||
-          !identical(_index.downloads[key], existing)) {
-        return null;
-      }
-      _index.markUnavailable(key, existing);
-    }
-    final attempt = Object();
-    _downloadAttempts[key] = attempt;
-    _index.downloads[key] = DownloadEntry(
-      song: song,
-      quality: quality,
-      status: DownloadStatus.downloading,
-    );
-    notifyListeners();
-    return attempt;
+    await _scheduler.download(song, quality);
   }
 
-  /// 用户主动下载歌曲。
-  Future<void> download(Song song, AudioQuality quality) async {
-    final key = DownloadIndex.keyFor(song);
-    final attempt = await _beginDownload(song, quality);
-    if (attempt == null) return;
-    try {
-      final playUrl = song.source == SongSource.netease
-          ? await _resolveNeteaseDownloadUrl(song, quality)
-          : await _api.songUrl(song, quality: quality);
-      if (_downloadAttempts[key] != attempt) return;
-      if (playUrl.url.isEmpty) {
-        throw Exception('这首歌暂时没有可播放地址');
-      }
-      await _transfer(song, quality, playUrl.url, attempt);
-    } catch (error) {
-      if (_downloadAttempts[key] != attempt) return;
-      _index.downloads[key] = DownloadEntry(
-        song: song,
-        quality: quality,
-        status: DownloadStatus.failed,
-        error: error.toString(),
-      );
-      notifyListeners();
-    }
-  }
-
-  /// 批量下载：把一组歌曲一次性加入现有下载队列。
-  ///
-  /// - 已下载、正在下载的歌曲自动跳过；
-  /// - 播放地址解析失败或无地址的歌曲进入失败列表，可单独重试；
-  /// - 地址解析采用有限并发（4 路），避免一次性发起大量请求；
-  /// - 文件传输复用 [DownloadService] 的并发队列（上限
-  ///   [AppConfig.maxConcurrentDownloads]），支持进度与断点续传。
   Future<BatchDownloadResult> enqueueBatch(
     List<Song> songs,
     AudioQuality quality,
   ) async {
-    const urlConcurrency = 4;
-    var enqueued = 0;
-    var skipped = 0;
-    var failed = 0;
-    var cancelled = 0;
-    var cursor = 0;
-
-    Future<void> worker() async {
-      while (cursor < songs.length) {
-        final song = songs[cursor++];
-        final key = DownloadIndex.keyFor(song);
-        final attempt = await _beginDownload(song, quality);
-        if (attempt == null) {
-          skipped++;
-          continue;
-        }
-        try {
-          final playUrl = song.source == SongSource.netease
-              ? await _resolveNeteaseDownloadUrl(song, quality)
-              : await _api.songUrl(song, quality: quality);
-          if (_downloadAttempts[key] != attempt) {
-            cancelled++;
-            continue;
-          }
-          if (playUrl.url.isEmpty) {
-            _index.downloads[key] = DownloadEntry(
-              song: song,
-              quality: quality,
-              status: DownloadStatus.failed,
-              error: '这首歌暂时没有可播放地址',
-            );
-            notifyListeners();
-            failed++;
-            continue;
-          }
-          enqueued++;
-          unawaited(_transfer(song, quality, playUrl.url, attempt));
-        } catch (error) {
-          if (_downloadAttempts[key] != attempt) {
-            cancelled++;
-            continue;
-          }
-          _index.downloads[key] = DownloadEntry(
-            song: song,
-            quality: quality,
-            status: DownloadStatus.failed,
-            error: error.toString(),
-          );
-          notifyListeners();
-          failed++;
-        }
-      }
+    if (!_downloadIndexReady.isCompleted &&
+        songs.any((song) => song.source != SongSource.local)) {
+      unawaited(initialize());
+      await _downloadIndexReady.future;
     }
-
-    final workerCount = songs.length < urlConcurrency
-        ? songs.length
-        : urlConcurrency;
-    await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
-    return BatchDownloadResult(
-      enqueued: enqueued,
-      skipped: skipped,
-      failed: failed,
-      cancelled: cancelled,
-    );
+    return _scheduler.enqueueBatch(songs, quality);
   }
 
-  /// 文件传输（播放地址已解析）。成功后写入已下载索引，失败进入失败列表。
-  Future<void> _transfer(
-    Song song,
-    AudioQuality quality,
-    String url,
-    Object attempt,
-  ) async {
-    final key = DownloadIndex.keyFor(song);
-    // A cancelled finalizer must finish its atomic replacement before a retry
-    // can download/tag the same path. Only the current attempt may publish it.
-    final previous = _transferTails[key];
-    final done = Completer<void>();
-    _transferTails[key] = done.future;
-    try {
-      if (previous != null) await previous;
-      if (_downloadAttempts[key] != attempt) return;
-      await _runTransfer(song, quality, url, attempt);
-    } finally {
-      done.complete();
-      if (identical(_transferTails[key], done.future)) {
-        _transferTails.remove(key);
-      }
-    }
-  }
+  void removeFailed(Song song) => _scheduler.removeFailed(song);
 
-  Future<void> _runTransfer(
-    Song song,
-    AudioQuality quality,
-    String url,
-    Object attempt,
-  ) async {
-    final key = DownloadIndex.keyFor(song);
-    String? created;
-    String? lyricsSha256;
-    DownloadOwnership? ownership;
-    try {
-      final path = await _service.download(
-        song: song,
-        quality: quality,
-        url: url,
-        onProgress: (received, total) {
-          final progress = total > 0 ? received / total : 0.0;
-          final entry = _index.downloads[key];
-          if (_downloadAttempts[key] == attempt &&
-              entry?.status == DownloadStatus.downloading) {
-            _index.downloads[key] = entry!.copyWith(progress: progress);
-            notifyListeners();
-          }
-        },
-      );
-      created = path;
-      _pendingFiles.add(path);
-      if (_downloadAttempts[key] != attempt) return;
-      // Batch URL resolution queues rapidly. Limit enrichment + cover/tag work
-      // independently so it cannot fan out to an entire playlist at once.
-      await _acquireMetadataSlot();
-      late ({Song song, String lyrics}) metadata;
-      try {
-        if (_downloadAttempts[key] != attempt) return;
-        metadata = await _prepareDownloadMetadata(song);
-        if (_downloadAttempts[key] != attempt) return;
-        final prefs = await SharedPreferences.getInstance();
-        if (_downloadAttempts[key] != attempt) return;
-        final result = await _service.writeDownloadMetadata(
-          filePath: path,
-          song: metadata.song,
-          lyricsText: metadata.lyrics,
-          saveLyricsFile: prefs.getBool(_saveLyricsFileKey) ?? false,
-        );
-        lyricsSha256 = result.lyricsSha256;
-        ownership = await DownloadOwnership.capture(path, lyricsSha256);
-      } finally {
-        _releaseMetadataSlot();
-      }
-      final stamp = await _service.downloadStamp(path);
-      if (_downloadAttempts[key] != attempt) return;
-      if (stamp == null) throw StateError('下载文件已不可用');
-      _index.complete(
-        key,
-        stamp,
-        DownloadEntry(
-          song: metadata.song,
-          quality: quality,
-          status: DownloadStatus.downloaded,
-          progress: 1,
-          filePath: path,
-          downloadedAt: DateTime.now(),
-          ownership: ownership,
-        ),
-      );
-      notifyListeners();
-      await _index.persistDownloads();
-    } catch (error) {
-      if (_downloadAttempts[key] != attempt) return;
-      _index.downloads[key] = DownloadEntry(
-        song: song,
-        quality: quality,
-        status: DownloadStatus.failed,
-        error: error.toString(),
-      );
-      notifyListeners();
-    } finally {
-      if (created != null) {
-        try {
-          // 服务层只返回本次新建的路径；取消后回收本次文件，保留之前的下载。
-          if (_downloadAttempts[key] != attempt) {
-            if (ownership != null) {
-              await ownership.remove(created);
-            } else {
-              await _service.deleteFile(created);
-              await DownloadOwnership.removeLyrics(created, lyricsSha256);
-            }
-          }
-        } on Exception catch (error) {
-          debugPrint('[Download] 无法清理已取消文件: $error');
-        } finally {
-          _pendingFiles.remove(created);
-        }
-      }
-      if (_downloadAttempts[key] == attempt) _downloadAttempts.remove(key);
-    }
-  }
-
-  Future<void> _acquireMetadataSlot() async {
-    if (_metadataRunning < 3) {
-      _metadataRunning++;
-      return;
-    }
-    final ready = Completer<void>();
-    _metadataWaiters.add(ready);
-    await ready.future;
-  }
-
-  void _releaseMetadataSlot() {
-    if (_metadataWaiters.isNotEmpty) {
-      _metadataWaiters.removeAt(0).complete();
-    } else {
-      _metadataRunning--;
-    }
-  }
-
-  Future<({Song song, String lyrics})> _prepareDownloadMetadata(
-    Song song,
-  ) async {
-    var enriched = song;
-    try {
-      final detail = await _api
-          .songDetail(song)
-          .timeout(const Duration(seconds: 6));
-      if (detail != null) {
-        enriched = Song(
-          id: song.id,
-          title: song.title,
-          artist: song.artist,
-          hash: song.hash,
-          albumId: detail.albumId ?? song.albumId,
-          albumAudioId: detail.albumAudioId ?? song.albumAudioId,
-          albumName: detail.albumName?.isNotEmpty == true
-              ? detail.albumName
-              : song.albumName,
-          coverUrl: detail.coverUrl?.isNotEmpty == true
-              ? detail.coverUrl
-              : song.coverUrl,
-          duration: detail.duration ?? song.duration,
-          releaseDate: detail.releaseDate ?? song.releaseDate,
-          artists: song.artists,
-          source: song.source,
-          isCloudDrive: song.isCloudDrive,
-          needsVip: song.needsVip,
-        );
-      }
-    } catch (error) {
-      debugPrint('[Download] Could not enrich song metadata: $error');
-    }
-    var text = '';
-    try {
-      final lyrics = await _api
-          .lyrics(enriched)
-          .timeout(const Duration(seconds: 8));
-      text = downloadLyricsText(lyrics);
-    } catch (error) {
-      debugPrint('[Download] Could not fetch download lyrics: $error');
-    }
-    return (song: enriched, lyrics: text);
-  }
-
-  /// 网易云歌曲下载地址：与播放同走 wyy `/song/url`。
-  ///
-  /// 旧实现直接把 `ne_` hash 送给酷狗端点 `/song/url`，必然解析失败
-  /// （表现为网易云歌曲点下载一律报「没有可播放地址」）。此处按源分流；
-  /// VIP/版权曲、无版权、网络异常分别给出明确失败原因。
-  Future<PlayUrl> _resolveNeteaseDownloadUrl(
-    Song song,
-    AudioQuality quality,
-  ) async {
-    final result = await _api.neteaseSongUrlDetailed(song, quality: quality);
-    final url = result.playUrl;
-    if (url == null || url.url.isEmpty) {
-      throw Exception(result.userMessage);
-    }
-    return url;
-  }
-
-  /// 移除一条失败记录（从失败列表清除）。
-  void removeFailed(Song song) {
-    final key = DownloadIndex.keyFor(song);
-    final entry = _index.downloads[key];
-    if (entry?.status != DownloadStatus.failed) return;
-    _index.downloads.remove(key);
-    _downloadAttempts.remove(key);
-    notifyListeners();
-  }
-
-  /// 取消下载。
-  Future<void> cancelDownload(Song song) async {
-    final downloadKey = DownloadIndex.keyFor(song);
-    final entry = _index.downloads[downloadKey];
-    if (entry?.status != DownloadStatus.downloading) return;
-    final transferKey = _service.cacheKeyFor(song, entry!.quality);
-    _downloadAttempts.remove(downloadKey);
-    _index.downloads.remove(downloadKey);
-    notifyListeners();
-    await _service.cancel(transferKey);
-  }
+  Future<void> cancelDownload(Song song) => _scheduler.cancelDownload(song);
 
   /// 返回是否实际删除音频。旧索引没有归属凭据，仅移除记录。
   Future<bool> deleteDownload(Song song, {DownloadEntry? expected}) async {

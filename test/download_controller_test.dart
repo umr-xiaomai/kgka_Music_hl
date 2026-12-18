@@ -64,6 +64,43 @@ class _DownloadApi extends MusicApi {
   }
 }
 
+class _GatedApi extends _DownloadApi {
+  final urls = Completer<void>();
+  final metadata = Completer<void>();
+  final fourResolving = Completer<void>();
+  final threeTagging = Completer<void>();
+  final taggingSongs = <Song>{};
+  int resolving = 0;
+  int tagging = 0;
+  int peakResolving = 0;
+  int peakTagging = 0;
+
+  @override
+  Future<PlayUrl> songUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+    bool hashOnly = false,
+  }) async {
+    resolving++;
+    if (resolving > peakResolving) peakResolving = resolving;
+    if (resolving == 4 && !fourResolving.isCompleted) fourResolving.complete();
+    await urls.future;
+    resolving--;
+    return super.songUrl(song, quality: quality, hashOnly: hashOnly);
+  }
+
+  @override
+  Future<Song?> songDetail(Song song) async {
+    taggingSongs.add(song);
+    tagging++;
+    if (tagging > peakTagging) peakTagging = tagging;
+    if (tagging == 3 && !threeTagging.isCompleted) threeTagging.complete();
+    await metadata.future;
+    tagging--;
+    return super.songDetail(song);
+  }
+}
+
 class _CompletingDownloadService extends DownloadService {
   _CompletingDownloadService(this.directory);
   final Directory directory;
@@ -137,6 +174,46 @@ class _PendingCache extends _CacheService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('批量入队不等写标签，解析最多四路、标签最多三路，取消等待项不发布', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('ka_schedule_');
+    addTearDown(() => dir.delete(recursive: true));
+    final service = _CompletingDownloadService(dir);
+    addTearDown(service.dispose);
+    final api = _GatedApi();
+    final controller = DownloadController(service, api);
+    await controller.initialize();
+    final songs = List.generate(
+      7,
+      (i) => Song(id: '$i', hash: 'h$i', title: '歌曲$i', artist: '歌手'),
+    );
+    final result = controller.enqueueBatch(songs, AudioQuality.standard);
+    await api.fourResolving.future;
+    api.urls.complete();
+    expect((await result).enqueued, songs.length);
+    await api.threeTagging.future;
+    expect(controller.downloadedSongs, isEmpty);
+    final cancelled = songs.firstWhere((s) => !api.taggingSongs.contains(s));
+    await controller.cancelDownload(cancelled);
+    final done = Completer<void>();
+    controller.addListener(() {
+      if (!done.isCompleted &&
+          controller.downloadedSongs.length == songs.length - 1) {
+        done.complete();
+      }
+    });
+    api.metadata.complete();
+    await done.future;
+    expect(api.peakResolving, 4);
+    expect(api.peakTagging, 3);
+    expect(controller.entryFor(cancelled), isNull);
+    expect(service.finalizeCount, songs.length - 1);
+    expect(
+      controller.downloadedSongs.map((s) => s.id),
+      orderedEquals(songs.where((s) => s != cancelled).map((s) => s.id)),
+    );
+  });
 
   test(
     'cancel during tagging cannot publish over or collide with a retry',
