@@ -51,6 +51,11 @@ class DownloadController extends ChangeNotifier {
   bool _partialScan = false;
   bool get partialScan => _partialScan || _index.hasUnavailable;
   bool get hasReplacedDownloads => _index.hasReplacedDownloads;
+
+  // 仅保留本次重扫核对过的原索引项和文件状态。用户确认后再读音频摘要。
+  Map<DownloadEntry, String> _relinkable = const {};
+  int get relinkableCount => _relinkable.length;
+  int get scanRevision => _scanRevision;
   Future<void>? _initializationFuture;
   final Completer<void> _downloadIndexReady = Completer<void>();
 
@@ -148,18 +153,24 @@ class DownloadController extends ChangeNotifier {
       return;
     }
     final revision = ++_scanRevision;
+    _relinkable = const {};
     _scanning = true;
     notifyListeners();
     try {
       var stampsChanged = false;
       var checkFailed = false;
       final entries = _index.scanEntries;
+      final candidates = <DownloadEntry, String>{};
+      final paths = <String>{};
+      final ambiguous = <String>{};
       for (final item in entries.entries) {
         final entry = item.value;
         if (entry.status != DownloadStatus.downloaded ||
             entry.filePath == null) {
           continue;
         }
+        final path = entry.filePath!;
+        if (!paths.add(path)) ambiguous.add(path);
         final key = item.key;
         final check = await _files.check(entry, scanning: true);
         if (revision != _scanRevision) return;
@@ -169,6 +180,10 @@ class DownloadController extends ChangeNotifier {
         }
         if (!check.matches) {
           _index.markUnavailable(key, entry);
+          if (check.stamp != null &&
+              _files.onlyStatusTimeChanged(entry, check.stamp!)) {
+            candidates[entry] = check.stamp!;
+          }
           continue;
         }
         if (_index.restoreAvailable(key, entry)) {
@@ -182,12 +197,49 @@ class DownloadController extends ChangeNotifier {
       );
       if (revision != _scanRevision) return;
       _index.replaceDiscovered(found.songs, _scheduler.pendingFiles);
+      candidates.removeWhere((entry, _) {
+        final path = entry.filePath!;
+        final local = _index.discovered[path]?.song;
+        return local == null ||
+            ambiguous.contains(path) ||
+            !_files.matchesLegacyTrack(entry, local);
+      });
+      _relinkable = candidates;
       _partialScan = found.partial || checkFailed;
     } catch (error) {
       if (revision == _scanRevision) _partialScan = true;
       debugPrint('[Download] 扫描失败: $error');
     } finally {
       if (revision == _scanRevision) {
+        _scanning = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 只恢复离线播放资格，不改写音频或歌词，也不补发文件删除权。
+  Future<int> relinkLegacyDownloads() async {
+    if (_scanning || _relinkable.isEmpty) return 0;
+    final revision = ++_scanRevision;
+    final candidates = _relinkable;
+    _scanning = true;
+    notifyListeners();
+    var restored = 0;
+    try {
+      for (final item in candidates.entries) {
+        final entry = item.key;
+        final digest = await _files.legacyPlaybackDigest(entry, item.value);
+        if (revision != _scanRevision) break;
+        if (digest == null || !_index.relink(entry, item.value, digest)) {
+          continue;
+        }
+        restored++;
+      }
+      if (restored != 0) await _index.persistDownloads();
+      return restored;
+    } finally {
+      if (revision == _scanRevision) {
+        _relinkable = const {};
         _scanning = false;
         notifyListeners();
       }

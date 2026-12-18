@@ -387,6 +387,19 @@ class DownloadIndex {
     return true;
   }
 
+  bool relink(DownloadEntry entry, String stamp, String digest) {
+    final key = keyFor(entry.song);
+    if (!identical(_unavailable[key], entry) ||
+        downloads.containsKey(key) ||
+        !discovered.containsKey(entry.filePath) ||
+        entry.ownership != null ||
+        entry.playbackSha256 != null) {
+      return false;
+    }
+    complete(key, stamp, entry.copyWith(playbackSha256: digest));
+    return true;
+  }
+
   void complete(String key, String stamp, DownloadEntry entry) {
     final removedUnavailable = _unavailable.remove(key);
     if (removedUnavailable != null) _invalidateProtectedIndex();
@@ -438,6 +451,7 @@ class DownloadIndex {
           status: DownloadStatus.downloaded,
           filePath: filePath,
           ownership: DownloadOwnership.fromCache(item['ownership']),
+          playbackSha256: item['playbackSha256'] as String?,
           downloadedAt: downloadedAtStr != null
               ? DateTime.tryParse(downloadedAtStr)
               : null,
@@ -516,6 +530,7 @@ class DownloadIndex {
             'filePath': e.filePath,
             'downloadedAt': e.downloadedAt?.toIso8601String(),
             if (e.ownership != null) 'ownership': e.ownership!.toCache(),
+            'playbackSha256': ?e.playbackSha256,
             'playbackStamp': ?_playbackStamps[keyFor(e.song)],
           },
         )

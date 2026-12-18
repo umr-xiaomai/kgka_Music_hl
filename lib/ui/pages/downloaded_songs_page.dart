@@ -54,6 +54,50 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 
   bool _requesting = false;
 
+  Future<void> _relink() async {
+    final downloads = widget.downloads;
+    final count = downloads.relinkableCount;
+    final revision = downloads.scanRevision;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('恢复下载关联？'),
+        content: Text(
+          '有 $count 首旧下载的路径、大小、修改时间和歌曲标签与记录一致。确认是原来的音乐后，可恢复歌单离线播放。不会改写文件，清空下载时仍保留这些文件。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('恢复关联'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    if (downloads != widget.downloads || revision != downloads.scanRevision) {
+      Toast.info('扫描结果已更新，请重新确认');
+      return;
+    }
+    setState(() => _requesting = true);
+    try {
+      final restored = await downloads.relinkLegacyDownloads();
+      if (!mounted) return;
+      if (restored == count) {
+        Toast.success('已恢复 $restored 首下载关联');
+      } else {
+        Toast.info('已恢复 $restored 首，其余文件请重新扫描核对');
+      }
+    } catch (_) {
+      if (mounted) Toast.error('未能保存关联，请重新扫描');
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
   Future<void> _rescan() async {
     final local = widget.player.localMusic;
     final downloads = widget.downloads;
@@ -68,6 +112,8 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
       if (!mounted) return;
       if (denied) {
         Toast.info('未授予音频权限，部分旧歌可能不可见');
+      } else if (downloads.relinkableCount > 0) {
+        Toast.info('有 ${downloads.relinkableCount} 首旧下载可核对');
       } else if (downloads.hasReplacedDownloads) {
         Toast.info('部分文件已变更，可在「目录中的音乐」中只读播放');
       } else if (downloads.partialScan) {
@@ -135,6 +181,7 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
               children: [
                 _DownloadedList(
                   onRescan: _requesting ? null : _rescan,
+                  onRelink: _relink,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -160,9 +207,11 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 /// 已下载列表。
 class _DownloadedList extends StatelessWidget {
   final VoidCallback? onRescan;
+  final VoidCallback onRelink;
 
   const _DownloadedList({
     required this.onRescan,
+    required this.onRelink,
     required this.api,
     required this.auth,
     required this.player,
@@ -211,11 +260,31 @@ class _DownloadedList extends StatelessWidget {
 
         return ListView(
           children: [
-            if (downloads.partialScan)
+            if (downloads.relinkableCount > 0)
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: Text('${downloads.relinkableCount} 首旧下载可核对'),
+                subtitle: Text(
+                  downloads.scanning ? '正在校验文件…' : '恢复关联后可从原歌单离线播放',
+                ),
+                trailing: TextButton(
+                  onPressed: downloads.scanning ? null : onRelink,
+                  child: const Text('恢复关联'),
+                ),
+              )
+            else if (downloads.partialScan)
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('扫描不完整，部分歌曲可能未显示'),
-                subtitle: const Text('请检查下载目录和音频权限'),
+                title: Text(
+                  downloads.hasReplacedDownloads
+                      ? '扫描不完整，部分文件与下载记录不一致'
+                      : '扫描不完整，部分歌曲可能未显示',
+                ),
+                subtitle: Text(
+                  downloads.hasReplacedDownloads
+                      ? '已保留原记录和文件，未确认的音乐可只读播放'
+                      : '请检查下载目录和音频权限',
+                ),
                 trailing: TextButton(
                   onPressed: downloads.scanning ? null : onRescan,
                   child: const Text('重新扫描'),
