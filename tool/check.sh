@@ -10,4 +10,5 @@ flutter --no-version-check analyze --no-pub --no-fatal-infos
 flutter --no-version-check test --no-pub -r expanded
 if [[ ${1:-} == --apk ]]; then
   flutter --no-version-check build apk --release --no-pub
+  bash tool/verify_apk.sh build/app/outputs/flutter-apk/app-release.apk
 fi
