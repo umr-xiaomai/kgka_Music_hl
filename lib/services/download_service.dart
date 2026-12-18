@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -327,8 +329,9 @@ class DownloadService {
     final target = '${dir.path}/${fileNameFor(task.song, task.quality)}';
     final part = File('$target.part');
     if (!_writing.add(part.path)) throw StateError('同名文件正在下载');
+    final validator = File('${part.path}.etag');
     try {
-      await _receive(task, part);
+      await _receive(task, part, validator);
       final ext = await audioExtension(part);
       if (ext == null) {
         await part.delete();
@@ -355,19 +358,49 @@ class DownloadService {
         }
       }
     } finally {
-      if (task.cancelToken.isCancelled) {
-        try {
-          if (await part.exists()) await part.delete();
-        } on FileSystemException catch (error) {
-          debugPrint('[Download] 无法清理临时文件: $error');
+      try {
+        if (task.cancelToken.isCancelled && await part.exists()) {
+          await part.delete();
         }
+        if (!await part.exists() && await validator.exists()) {
+          await validator.delete();
+        }
+      } on FileSystemException catch (error) {
+        debugPrint('[Download] 无法清理临时文件: $error');
+      } finally {
+        _writing.remove(part.path);
       }
-      _writing.remove(part.path);
     }
   }
 
-  Future<void> _receive(_PendingTask task, File part) async {
-    var offset = await part.exists() ? await part.length() : 0;
+  // 只接受强 ETag。断点必须属于同一首歌、音质和请求资源，不在磁盘保存签名 URL。
+  static final _strongTag = RegExp(r'^"[!#-~]*"$');
+
+  Future<void> _receive(_PendingTask task, File part, File validator) async {
+    final identity = jsonEncode([
+      task.song.source.name,
+      task.song.hash,
+      task.quality.apiValue,
+      task.url,
+    ]);
+    final resource = sha256.convert(utf8.encode(identity)).toString();
+    String? tag;
+    var offset = 0;
+    if (await part.exists() &&
+        await validator.exists() &&
+        await validator.length() <= 4096) {
+      try {
+        final lines = await validator.readAsLines();
+        if (lines.length == 2 &&
+            lines.first == resource &&
+            _strongTag.hasMatch(lines.last)) {
+          tag = lines.last;
+          offset = await part.length();
+        }
+      } on FileSystemException {
+        // 旧断点或损坏的版本标识不能证明资源一致，从头请求。
+      }
+    }
     Future<Response<ResponseBody>> request() => _dio.get<ResponseBody>(
       task.url,
       cancelToken: task.cancelToken,
@@ -376,6 +409,7 @@ class DownloadService {
         headers: {
           HttpHeaders.acceptEncodingHeader: 'identity',
           if (offset > 0) HttpHeaders.rangeHeader: 'bytes=$offset-',
+          if (offset > 0) HttpHeaders.ifRangeHeader: tag,
         },
       ),
     );
@@ -385,6 +419,14 @@ class DownloadService {
     } on DioException catch (e) {
       if (offset == 0 || e.response?.statusCode != 416) rethrow;
       // 已过期的断点只重试一次整文件下载。
+      offset = 0;
+      response = await request();
+    }
+    // 某些 CDN 忽略 If-Range，仍返回 206。未确认版本时不能拼接。
+    if (offset > 0 &&
+        response.statusCode == 206 &&
+        response.headers.value(HttpHeaders.etagHeader) != tag) {
+      await response.data!.stream.listen(null).cancel();
       offset = 0;
       response = await request();
     }
@@ -421,6 +463,15 @@ class DownloadService {
     );
     var received = offset;
     try {
+      if (offset == 0) {
+        // 先截断旧文件再更新版本标识，进程中断也不会把旧内容当成新版本。
+        final next = response.headers.value(HttpHeaders.etagHeader);
+        if (next != null && _strongTag.hasMatch(next)) {
+          await validator.writeAsString('$resource\n$next', flush: true);
+        } else if (await validator.exists()) {
+          await validator.delete();
+        }
+      }
       await for (final chunk in stream) {
         if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
         await output.writeFrom(chunk);

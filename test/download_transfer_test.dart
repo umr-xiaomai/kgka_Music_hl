@@ -18,6 +18,7 @@ void main() {
   late Directory dir;
   late DownloadService service;
   late HttpServer server;
+  late void Function(HttpRequest) respond;
   late File target;
   final audio = File('test/fixtures/lyrics.mp3').readAsBytesSync();
   Future<String> download([Song track = song]) => service.download(
@@ -31,6 +32,7 @@ void main() {
     service = _Service(dir);
     target = File('${dir.path}/${service.fileNameFor(song, quality)}');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) => respond(req));
   });
   tearDown(() async {
     service.dispose();
@@ -38,15 +40,53 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  // 用真实的首次 HTTP 响应生成断点，模拟写入第一块后被中断。
+  Future<void> interrupt({String? etag = '"v1"'}) async {
+    final first = Completer<void>();
+    respond = (req) async {
+      if (etag != null) req.response.headers.set('ETag', etag);
+      req.response.add(audio.take(200).toList());
+      await req.response.close();
+      first.complete();
+    };
+    await expectLater(
+      service.download(
+        song: song,
+        quality: quality,
+        url: 'http://127.0.0.1:${server.port}/song',
+        onProgress: (_, _) => throw const SocketException('interrupted'),
+      ),
+      throwsA(isA<SocketException>()),
+    );
+    await first.future;
+    expect(await File('${target.path}.part').length(), 200);
+  }
+
+  test('没有资源标识的旧版断点不能拼接到新音频', () async {
+    await File('${target.path}.part').writeAsBytes([1, 2, 3]);
+    final ranges = <String?>[];
+    respond = (req) async {
+      ranges.add(req.headers.value('range'));
+      req.response.add(audio);
+      await req.response.close();
+    };
+    final file = File(await download());
+    expect(ranges, [null]);
+    expect(await file.readAsBytes(), audio);
+  });
+
   for (final status in [206, 200, 416]) {
     test('断点续传 HTTP $status 后完整保留音频', () async {
-      await File('${target.path}.part').writeAsBytes(audio.take(200).toList());
+      await interrupt();
       final ranges = <String?>[];
-      server.listen((req) async {
+      final validators = <String?>[];
+      respond = (req) async {
         ranges.add(req.headers.value('range'));
+        validators.add(req.headers.value('if-range'));
         final res = req.response;
         res.statusCode = ranges.length == 1 ? status : 200;
         if (res.statusCode == 206) {
+          res.headers.set('ETag', '"v1"');
           res.headers.set(
             'Content-Range',
             'bytes 200-${audio.length - 1}/${audio.length}',
@@ -58,10 +98,40 @@ void main() {
           res.add(audio);
         }
         await res.close();
-      });
+      };
       final file = File(await download());
       expect(await file.readAsBytes(), audio);
       expect(ranges, status == 416 ? ['bytes=200-', null] : ['bytes=200-']);
+      expect(validators, status == 416 ? ['"v1"', null] : ['"v1"']);
+      expect(dir.listSync(), hasLength(1));
+    });
+  }
+
+  for (final etag in [null, 'W/"weak"', '"v1"']) {
+    test('服务器资源变化或没有强校验值时重下完整文件 $etag', () async {
+      await interrupt(etag: etag);
+      final next = [...audio]..[150] ^= 1;
+      final ranges = <String?>[];
+      respond = (req) async {
+        final range = req.headers.value('range');
+        ranges.add(range);
+        final res = req.response;
+        res.headers.set('ETag', '"v2"');
+        if (range != null && ranges.length == 1) {
+          res.statusCode = 206;
+          res.headers.set(
+            'Content-Range',
+            'bytes 200-${next.length - 1}/${next.length}',
+          );
+          res.add(next.sublist(200));
+        } else {
+          res.add(next);
+        }
+        await res.close();
+      };
+      final file = File(await download());
+      expect(await file.readAsBytes(), next);
+      expect(ranges, etag == '"v1"' ? ['bytes=200-', null] : [null]);
     });
   }
 
@@ -69,15 +139,14 @@ void main() {
     test('拒绝 $bad 且不覆盖旧歌', () async {
       await target.writeAsBytes(audio);
       if (bad == 'range' || bad == 'short') {
-        await File(
-          '${target.path}.part',
-        ).writeAsBytes(audio.take(200).toList());
+        await interrupt();
       }
-      server.listen((req) async {
+      respond = (req) async {
         final res = req.response;
         if (bad == 'json') res.write('{"error":"expired"}');
         if (bad == 'range' || bad == 'short') {
           res.statusCode = 206;
+          res.headers.set('ETag', '"v1"');
           res.headers.set(
             'Content-Range',
             bad == 'range' ? 'bytes 0-9/10' : 'bytes 200-299/300',
@@ -85,7 +154,7 @@ void main() {
           res.add(audio.sublist(0, 10));
         }
         await res.close();
-      });
+      };
       await expectLater(download(), throwsA(anything));
       expect(await target.readAsBytes(), audio);
     });
@@ -93,25 +162,26 @@ void main() {
   test('断点续传时拒绝带合法区间的 JSON 错误页，保留原断点', () async {
     final part = File('${target.path}.part');
     final prefix = audio.take(200).toList();
-    await part.writeAsBytes(prefix);
-    server.listen((req) async {
+    await interrupt();
+    respond = (req) async {
       final res = req.response;
       res.statusCode = 206;
+      res.headers.set('ETag', '"v1"');
       res.headers.set('Content-Range', 'bytes 200-201/202');
       res.headers.contentType = ContentType.json;
       res.write('{}');
       await res.close();
-    });
+    };
     await expectLater(download(), throwsFormatException);
     expect(await part.readAsBytes(), prefix);
     expect(await target.exists(), isFalse);
   });
   test('成功下载也不能覆盖未纳入索引的同名文件', () async {
     await target.writeAsString('old');
-    server.listen((r) {
+    respond = (r) {
       r.response.add(audio);
       r.response.close();
-    });
+    };
     final saved = await download();
     expect(saved, isNot(target.path));
     expect(await File(saved).readAsBytes(), audio);
@@ -120,13 +190,13 @@ void main() {
   test('取消排队中的第四首后不发出请求', () async {
     final started = Completer<void>(), release = Completer<void>();
     final paths = <String>[];
-    server.listen((req) async {
+    respond = (req) async {
       paths.add(req.uri.path);
       if (paths.length == 3) started.complete();
       await release.future;
       req.response.add(audio);
       await req.response.close();
-    });
+    };
     final jobs = [
       for (var i = 0; i < 3; i++)
         download(Song(id: '$i', hash: '$i', title: '$i', artist: '歌手')),
