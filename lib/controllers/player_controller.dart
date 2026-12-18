@@ -23,6 +23,7 @@ import '../services/local_lyrics_service.dart';
 import '../services/music_audio_handler.dart';
 import '../services/audio_route_monitor.dart';
 import '../services/playback_guard.dart';
+import '../services/playback_audio_session.dart';
 import '../services/bluetooth_lyrics_service.dart';
 import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
@@ -130,8 +131,10 @@ class PlayerController extends ChangeNotifier {
     this._audioHandler, {
     Future<AudioSession> Function()? audioSessionProvider,
     this.sourceChangeCeilingOverride,
-  }) : _audioSessionProvider =
-           audioSessionProvider ?? (() => AudioSession.instance) {
+  }) : _session = PlaybackAudioSession(
+         _audioHandler.audioPlayer,
+         audioSessionProvider ?? (() => AudioSession.instance),
+       ) {
     // 设置恢复完成（含跨重启断连标记）前，闸门不做任何裁决：
     // 系统媒体入口可能在冷启动时抢先到达。
     unawaited(() async {
@@ -225,14 +228,18 @@ class PlayerController extends ChangeNotifier {
     // 先恢复用户的打断设置，再配置 AudioSession，避免首次播放与
     // 异步会话配置竞态，导致点歌后停在暂停状态。
     _audioSessionReady = _settingsRestored.future.then(
-      (_) => _setupAudioSessionListeners(),
+      (_) => _session.start(
+        interruptionsEnabled: audioInterruptionEnabled,
+        onInterruption: _handleInterruption,
+        onRouteChange: _handleRouteChange,
+      ),
     );
     unawaited(_audioSessionReady);
   }
 
   final MusicApi _api;
   final MusicAudioHandler _audioHandler;
-  final Future<AudioSession> Function() _audioSessionProvider;
+  final PlaybackAudioSession _session;
   late final Future<void> _audioSessionReady;
 
   /// 持久化设置恢复完成信号。
@@ -259,8 +266,6 @@ class PlayerController extends ChangeNotifier {
   late final StreamSubscription<PlayerState> _stateSub;
   late final StreamSubscription<ProcessingState> _processingStateSub;
   late final StreamSubscription<int?> _androidAudioSessionSub;
-  StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
-  StreamSubscription<AudioRouteChange>? _routeChangeSub;
   final Stopwatch _positionClock = Stopwatch();
   // 平滑位置的上一次取值：用于过滤位置流的小幅倒退（音频缓冲/时钟抖动），
   // 避免歌词高亮和卡拉OK进度出现回跳。seek/换歌的大跨度回退会重建基线。
@@ -404,17 +409,9 @@ class PlayerController extends ChangeNotifier {
   /// 「能不能出声」只经 [_guard.decide] 判断。
   final PlaybackGuard _guard = PlaybackGuard();
 
-  /// 双源路由监听（C2 先挂载提供快照；ready/abandoned 消费在 C3 接入）。
-  late final AudioRouteMonitor _routeMonitor = AudioRouteMonitor(
-    sessionProvider: _audioSessionProvider,
-  );
   int _autoResumeSerial = 0;
   int _playbackIntentSerial = 0;
   int? _pendingPlaybackIntent;
-  bool _isSwitchMuted = false;
-  bool _isDucking = false;
-  double? _volumeBeforeAttenuation;
-  double? _appliedAttenuation;
   Duration? sleepTimerRemaining;
   Timer? _sleepTimer;
   DateTime? _sleepTimerEnd;
@@ -661,7 +658,7 @@ class PlayerController extends ChangeNotifier {
         audioPlayer.processingState != ProcessingState.completed &&
         _handlingCompletionRequest == null) {
       // 切歌时暂时静音，保留后台播放的音频焦点和 WakeLock。
-      unawaited(_setSwitchMuted(true));
+      unawaited(_session.setSwitchMuted(true));
     }
     currentSong = song;
     // 用户主动点歌/切歌后，磁盘上待恢复的进度不再适用
@@ -766,7 +763,7 @@ class PlayerController extends ChangeNotifier {
         );
 
         // 由当前请求解除静音，包括接管旧切歌请求时留下的静音。
-        await _setSwitchMuted(false);
+        await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         isPreparing = false;
         notifyListeners();
@@ -817,7 +814,7 @@ class PlayerController extends ChangeNotifier {
     if (requestSerial != _playRequestSerial) return;
     _pendingPlaybackIntent = null;
     _isChangingSource = false;
-    unawaited(_setSwitchMuted(false));
+    unawaited(_session.setSwitchMuted(false));
     if (isPreparing) {
       isPreparing = false;
       notifyListeners();
@@ -1929,7 +1926,7 @@ class PlayerController extends ChangeNotifier {
           if (requestSerial != _playRequestSerial) return;
         }
         _resumePosition = null;
-        await _setSwitchMuted(false);
+        await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         if (resumePlayback) {
           await _startPlayback(
@@ -1953,89 +1950,72 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _setupAudioSessionListeners() async {
-    try {
-      final session = await _audioSessionProvider();
-      await session.configure(_audioSessionConfiguration);
-      // 路由快照源：桌面等不支持的平台保持 unknown（闸门不做路由拦截）。
-      _routeChangeSub = _routeMonitor.changes.listen(_handleRouteChange);
-      _routeMonitor.listenForDisconnect(session);
-      unawaited(_routeMonitor.start());
-      _interruptionSub = session.interruptionEventStream.listen((event) {
-        if (event.begin) {
-          _autoResumeTimer?.cancel();
-          _autoResumeSerial++;
-          final wasPlaying =
-              audioPlayer.playing ||
-              _pendingPlaybackIntent == _playbackIntentSerial;
-          final route = _currentRouteSnapshot();
-          // just_audio 的自动打断已关闭，duck 的音量恢复也由这里接管。
-          if (event.type == AudioInterruptionType.duck) {
-            if (audioInterruptionEnabled) {
-              if (!_isDucking) {
-                _isDucking = true;
-                unawaited(_updateAttenuatedVolume());
-              }
-              _guard.recordInterruptionBegin(
-                InterruptionPhase.ducked,
-                wasPlaying: wasPlaying,
-                currentRoute: route,
-              );
-            }
-            return;
-          }
-          // 音频焦点丢失可能没有单独的 duck 结束事件。
-          _restoreDuckedVolume();
-          if (audioInterruptionEnabled) {
-            // pause 对应瞬时焦点丢失（来电等）；unknown 对应永久丢失。
-            // 永久丢失没有 end 事件，直到重新申请焦点成功——这正是
-            // 「点了播放没反应」死锁（B1）的来源，由 guard 的
-            // userTap 永远放行 + recordUserPlay 清除焦点阶段来修复。
-            _guard.recordInterruptionBegin(
-              event.type == AudioInterruptionType.pause
-                  ? InterruptionPhase.transient
-                  : InterruptionPhase.permanent,
-              wasPlaying: wasPlaying,
-              currentRoute: route,
-            );
-            unawaited(_enginePause(userInitiated: false));
-          } else if (wasPlaying) {
-            // 阻止打断模式：不暂停、不标记焦点阶段；闸门在焦点 none 下
-            // 放行，这里只负责把可能被系统层掐断的播放拉回来。
-            _scheduleAutomaticResume(
-              const Duration(milliseconds: 300),
-              enabled: () => !audioInterruptionEnabled,
-            );
-          }
-        } else {
-          final wasPlayingAtBegin = _guard.resumeAfterInterruption;
-          _guard.recordInterruptionEnd(
-            permanentLossResolved: event.type == AudioInterruptionType.unknown,
+  void _handleInterruption(AudioInterruptionEvent event) {
+    if (event.begin) {
+      _autoResumeTimer?.cancel();
+      _autoResumeSerial++;
+      final wasPlaying =
+          audioPlayer.playing ||
+          _pendingPlaybackIntent == _playbackIntentSerial;
+      final route = _currentRouteSnapshot();
+      // just_audio 的自动打断已关闭，duck 的音量恢复也由这里接管。
+      if (event.type == AudioInterruptionType.duck) {
+        if (audioInterruptionEnabled) {
+          _session.setDucking(true);
+          _guard.recordInterruptionBegin(
+            InterruptionPhase.ducked,
+            wasPlaying: wasPlaying,
+            currentRoute: route,
           );
-          _restoreDuckedVolume();
-          if (event.type != AudioInterruptionType.duck &&
-              audioInterruptionEnabled &&
-              (!autoResumeAfterInterruption ||
-                  event.type != AudioInterruptionType.pause)) {
-            // The source may still be loading. A denied resume also revokes
-            // that pending request, so its eventual completion cannot play.
-            _cancelAutomaticResume();
-          }
-          if (event.type == AudioInterruptionType.pause &&
-              wasPlayingAtBegin &&
-              (autoResumeAfterInterruption || (!audioInterruptionEnabled)) &&
-              currentSong != null) {
-            _scheduleAutomaticResume(
-              const Duration(milliseconds: 500),
-              enabled: () => autoResumeAfterInterruption || !audioInterruptionEnabled,
-            );
-          }
         }
-      });
-    } catch (error) {
-      // AudioSession 不可用（桌面平台等）：记录日志并保持 guard 的
-      // unknown 路由策略，不再静默丢弃（B8）。
-      debugPrint('[KA Music][audio] setup listeners failed: $error');
+        return;
+      }
+      // 音频焦点丢失可能没有单独的 duck 结束事件。
+      _session.setDucking(false);
+      if (audioInterruptionEnabled) {
+        // pause 对应瞬时焦点丢失（来电等）；unknown 对应永久丢失。
+        // 永久丢失没有 end 事件，直到重新申请焦点成功——这正是
+        // 「点了播放没反应」死锁（B1）的来源，由 guard 的
+        // userTap 永远放行 + recordUserPlay 清除焦点阶段来修复。
+        _guard.recordInterruptionBegin(
+          event.type == AudioInterruptionType.pause
+              ? InterruptionPhase.transient
+              : InterruptionPhase.permanent,
+          wasPlaying: wasPlaying,
+          currentRoute: route,
+        );
+        unawaited(_enginePause(userInitiated: false));
+      } else if (wasPlaying) {
+        // 阻止打断模式：不暂停、不标记焦点阶段；闸门在焦点 none 下
+        // 放行，这里只负责把可能被系统层掐断的播放拉回来。
+        _scheduleAutomaticResume(
+          const Duration(milliseconds: 300),
+          enabled: () => !audioInterruptionEnabled,
+        );
+      }
+    } else {
+      final wasPlayingAtBegin = _guard.resumeAfterInterruption;
+      _guard.recordInterruptionEnd(
+        permanentLossResolved: event.type == AudioInterruptionType.unknown,
+      );
+      _session.setDucking(false);
+      if (event.type != AudioInterruptionType.duck &&
+          audioInterruptionEnabled &&
+          (!autoResumeAfterInterruption ||
+              event.type != AudioInterruptionType.pause)) {
+        // The source may still be loading. A denied resume also revokes
+        // that pending request, so its eventual completion cannot play.
+        _cancelAutomaticResume();
+      }
+      if (event.type == AudioInterruptionType.pause &&
+          wasPlayingAtBegin &&
+          (autoResumeAfterInterruption || (!audioInterruptionEnabled)) &&
+          currentSong != null) {
+        _scheduleAutomaticResume(
+          const Duration(milliseconds: 500),
+          enabled: () => autoResumeAfterInterruption || !audioInterruptionEnabled,
+        );
+      }
     }
   }
 
@@ -2066,7 +2046,7 @@ class PlayerController extends ChangeNotifier {
       _cancelAutomaticResume();
       // 先暂停再恢复 duck 音量，避免拔耳机瞬间满音量爆音（B8）。
       unawaited(_enginePause(userInitiated: false));
-      _restoreDuckedVolume();
+      _session.setDucking(false);
       _guard.recordPause(PauseCause.disconnect, route);
       // B6：跨进程持久化，重启后的自启动流程不得在扬声器上恢复。
       _persistDisconnectPause(true);
@@ -2156,7 +2136,7 @@ class PlayerController extends ChangeNotifier {
     final routeBefore = _currentRouteSnapshot();
     final intentSerial = _playbackIntentSerial;
     debugPrint('[KA Music][gate] unexpected engine pause; probing route');
-    final snapshot = await _routeMonitor.refresh();
+    final snapshot = await _session.refreshRoute();
     // 异步查询期间可能已开始新播放/自然播完/已有归因：放弃本次判定。
     if (intentSerial != _playbackIntentSerial ||
         audioPlayer.playing ||
@@ -2205,7 +2185,7 @@ class PlayerController extends ChangeNotifier {
     // 清除断连/用户暂停挂起；焦点阶段若被永久抢占，由随后
     // handler.play 内的 setActive(true) 重新申请并恢复。
     _guard.recordUserPlay();
-    _restoreDuckedVolume();
+    _session.setDucking(false);
     _persistDisconnectPause(false);
   }
 
@@ -2231,44 +2211,9 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  /// 当前路由快照（C3 接入 AudioRouteMonitor 后返回实时值）。
+  /// 当前媒体路由快照。
   AudioRouteSnapshot _currentRouteSnapshot() {
-    return _routeMonitor.current;
-  }
-
-  void _restoreDuckedVolume() {
-    if (!_isDucking) return;
-    _isDucking = false;
-    unawaited(_updateAttenuatedVolume());
-  }
-
-  Future<void> _setSwitchMuted(bool muted) async {
-    if (_isSwitchMuted == muted) return;
-    _isSwitchMuted = muted;
-    await _updateAttenuatedVolume();
-  }
-
-  Future<void> _updateAttenuatedVolume() async {
-    final current = audioPlayer.volume;
-    // 切歌静音和系统压低音量共用一个原值，避免把临时音量当作原值。
-    // 若外部已经修改音量，则采用新值。
-    final base = current == _appliedAttenuation
-        ? _volumeBeforeAttenuation!
-        : current;
-    final attenuation = _isSwitchMuted || _isDucking;
-    final target = _isSwitchMuted
-        ? 0.0
-        : _isDucking
-        ? base / 2
-        : base;
-    _volumeBeforeAttenuation = attenuation ? base : null;
-    _appliedAttenuation = attenuation ? target : null;
-    if (target == current) return;
-    try {
-      await audioPlayer.setVolume(target);
-    } catch (error) {
-      debugPrint('[KA Music][playback] set volume failed: $error');
-    }
+    return _session.currentRoute;
   }
 
   void _scheduleAutomaticResume(
@@ -2295,46 +2240,15 @@ class PlayerController extends ChangeNotifier {
     });
   }
 
-  /// 根据打断设置生成 AudioSessionConfiguration。
-  ///
-  /// 阻止打断时使用 [AndroidAudioFocusGainType.gain] 并禁用 androidWillPauseWhenDucked，
-  /// 向系统声明不希望被其他 App 打断。同时配合 interruptionEventStream 中的
-  /// 主动恢复播放作为双保险。
-  AudioSessionConfiguration get _audioSessionConfiguration {
-    if (audioInterruptionEnabled) {
-      return const AudioSessionConfiguration.music();
-    }
-    // 阻止打断模式：声明需要独占音频焦点，不因降音暂停
-    return const AudioSessionConfiguration(
-      androidAudioAttributes: AndroidAudioAttributes(
-        contentType: AndroidAudioContentType.music,
-        usage: AndroidAudioUsage.media,
-      ),
-      androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
-      // 不因其他 App 降音而暂停
-      androidWillPauseWhenDucked: false,
-    );
-  }
-
   Future<void> setAudioInterruptionEnabled(bool enabled) async {
     if (audioInterruptionEnabled == enabled) return;
     audioInterruptionEnabled = enabled;
-    if (!enabled) _restoreDuckedVolume();
+    if (!enabled) _session.setDucking(false);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_audioInterruptionEnabledSettingKey, enabled);
     // 设置变更后立即重新配置 AudioSession，使新策略生效
-    unawaited(_reconfigureAudioSession());
+    unawaited(_session.configure(enabled));
     notifyListeners();
-  }
-
-  /// 重新配置 AudioSession 以应用最新的打断策略。
-  Future<void> _reconfigureAudioSession() async {
-    try {
-      final session = await _audioSessionProvider();
-      await session.configure(_audioSessionConfiguration);
-    } catch (_) {
-      // AudioSession not available on this platform
-    }
   }
 
   Future<void> setAutoResumeAfterInterruption(bool enabled) async {
@@ -3344,16 +3258,13 @@ class PlayerController extends ChangeNotifier {
     _queueSaveTimer?.cancel();
     _playCacheTimer?.cancel();
     _bluetoothAnnounceTimer?.cancel();
-    _autoResumeTimer?.cancel();
     _sleepTimer?.cancel();
     _positionSub.cancel();
     _durationSub.cancel();
     _stateSub.cancel();
     _processingStateSub.cancel();
     _androidAudioSessionSub.cancel();
-    _interruptionSub?.cancel();
-    _routeChangeSub?.cancel();
-    _routeMonitor.dispose();
+    _session.dispose();
     _completionFallbackTimer?.cancel();
     unawaited(
       _audioEffects.configureEqualizer(
@@ -3703,7 +3614,7 @@ class PlayerController extends ChangeNotifier {
 
         unawaited(loadLyrics(song));
         _startPositionSaving();
-        await _setSwitchMuted(false);
+        await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         if (autoPlay) {
           await _startPlayback(
