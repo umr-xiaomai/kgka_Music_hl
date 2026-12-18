@@ -12,6 +12,7 @@ typedef PlaybackSnapshot = ({
   List<Song> queue,
   Song? song,
   QueueOrigin? origin,
+  Map<String, dynamic> navigation,
   bool fromFile,
 });
 
@@ -123,6 +124,7 @@ class PlaybackStateStore {
           .toList(),
       song: song is Map<String, dynamic> ? Song.fromCache(song) : null,
       origin: QueueOrigin.fromJson(snapshot?['origin']),
+      navigation: asMap(snapshot?['navigation']),
       fromFile: useFile,
     );
   }
@@ -133,9 +135,11 @@ class PlaybackStateStore {
     required Song? song,
     required List<Song> queue,
     required QueueOrigin? origin,
+    Map<String, dynamic>? navigation,
   }) async {
     final snapshot = jsonEncode({
       'mode': mode.name,
+      'navigation': ?navigation,
       'currentSong': song?.toCache(),
       'queue': queue.map((s) => s.toCache()).toList(),
       if (origin != null) 'origin': origin.toJson(),

@@ -104,12 +104,8 @@ String? resolvePositionRecord({
   return null;
 }
 
-/// 合并「按来源重建的队列」与重建期间用户手动插入的歌曲。
-///
-/// 后台按来源拉完整歌单时，用户可能已用「下一首播放」插入了歌曲。直接用
-/// [rebuilt] 覆盖 [currentQueue] 会把这些歌弄丢。这里以 [rebuilt] 为骨架，
-/// 把 [currentQueue] 相对 [originalQueue] 新增、且 [rebuilt] 不含的歌曲，
-/// 按原顺序插回当前歌曲之后。
+/// 兼容旧的扁平队列调用方。来源里也有的点播项按用户选择的位置出现一次。
+/// 新播放器将点播单独存储，补全时只替换来源列表。
 List<Song> mergeRebuiltQueue({
   required List<Song> originalQueue,
   required List<Song> currentQueue,
@@ -119,16 +115,13 @@ List<Song> mergeRebuiltQueue({
   String id(Song song) => song.hash.isNotEmpty ? song.hash : song.id;
   final currentId = id(currentSong);
   final originalIds = originalQueue.map(id).toSet();
-  final rebuiltIds = rebuilt.map(id).toSet();
   final insertions = currentQueue
-      .where(
-        (song) =>
-            !originalIds.contains(id(song)) && !rebuiltIds.contains(id(song)),
-      )
+      .where((song) => !originalIds.contains(id(song)))
       .toList();
   if (insertions.isEmpty) return rebuilt;
 
-  final result = List<Song>.of(rebuilt);
+  final moved = insertions.map(id).toSet();
+  final result = rebuilt.where((song) => !moved.contains(id(song))).toList();
   final currentIndex = result.indexWhere((song) => id(song) == currentId);
   final base = currentIndex < 0 ? 0 : currentIndex + 1;
   final insertAt = base > result.length ? result.length : base;

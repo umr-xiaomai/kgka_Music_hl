@@ -159,7 +159,10 @@ class _HomePageState extends State<HomePage> {
       _hasAutoPlayed = true;
       return;
     }
-    if (!widget.player.autoPlayOnStartupEnabled) return;
+    if (!widget.player.autoPlayOnStartupEnabled ||
+        !widget.player.canStartAutomatically) {
+      return;
+    }
     final songs = data.daily.songs;
     if (songs.isEmpty) {
       // 推荐歌单不可用（无网/无缓存）时的降级：预加载上次播放的歌曲。
@@ -186,7 +189,9 @@ class _HomePageState extends State<HomePage> {
         if (!mounted) return;
         // 二次校验：等待期间用户可能已手动开始播放或关闭开关。
         if (!widget.player.autoPlayOnStartupEnabled) return;
-        if (widget.player.isPlaying) return;
+        if (widget.player.isPlaying || !widget.player.canStartAutomatically) {
+          return;
+        }
         widget.player.playSong(
           songs.first,
           queue: List<Song>.of(songs),

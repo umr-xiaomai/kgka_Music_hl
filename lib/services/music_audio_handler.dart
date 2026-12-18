@@ -45,6 +45,7 @@ class MusicAudioHandler extends BaseAudioHandler
   void Function()? _onPause;
   void Function()? _onPlay;
   void Function()? _onSystemPlayStarted;
+  Future<void>? Function()? _prepareSystemPlay;
   int _queueIndex = 0;
   Song? _currentSong;
   Song? _sourceSong;
@@ -79,12 +80,14 @@ class MusicAudioHandler extends BaseAudioHandler
     void Function()? onPause,
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
   }) {
     _onNext = onNext;
     _onPrevious = onPrevious;
     _onPause = onPause;
     _onPlay = onPlay;
     _onSystemPlayStarted = onSystemPlayStarted;
+    _prepareSystemPlay = prepareSystemPlay;
   }
 
   void detachTransportControls() {
@@ -93,6 +96,7 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPause = null;
     _onPlay = null;
     _onSystemPlayStarted = null;
+    _prepareSystemPlay = null;
     _gateDecide = null;
     _gateReady = null;
   }
@@ -494,6 +498,11 @@ class MusicAudioHandler extends BaseAudioHandler
         );
         return;
       }
+    }
+    // 未载入的首曲或失败后重试交给控制器重新取源，不能启动上一首。
+    if (!internal && origin == PlayOrigin.systemMedia) {
+      final preparation = _prepareSystemPlay?.call();
+      if (preparation != null) return preparation;
     }
     if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
     final sessionId = ++_playSessionId;

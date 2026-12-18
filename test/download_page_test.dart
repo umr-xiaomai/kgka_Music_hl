@@ -25,6 +25,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 
   @override
   int playRequestSerial = 0;
+  List<Song>? playedQueue;
   @override
   String? errorMessage;
   @override
@@ -36,6 +37,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
     bool userInitiated = true,
     PlayOrigin? playOrigin,
   }) async {
+    playedQueue = queue;
     playRequestSerial++;
     errorMessage = '读取失败';
   }
@@ -74,13 +76,14 @@ void main() {
     addTearDown(service.dispose);
     final downloads = DownloadController(service, api);
     await downloads.initialize();
+    final player = _Player();
     await tester.pumpWidget(
       MaterialApp(
         navigatorKey: Toast.navigatorKey,
         home: DownloadedSongsPage(
           api: api,
           auth: _Auth(),
-          player: _Player(),
+          player: player,
           downloads: downloads,
         ),
       ),
@@ -91,6 +94,7 @@ void main() {
     for (final target in [find.text('旧歌'),find.byIcon(Icons.play_circle_fill_rounded)]) {
       await tester.tap(target);
       await tester.pumpAndSettle();
+      expect(player.playedQueue?.single.hash, '/old.mp3');
       expect(find.textContaining('播放失败，请检查文件'), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
@@ -138,19 +142,25 @@ void main() {
     addTearDown(service.dispose);
     final downloads = DownloadController(service, api);
     await downloads.initialize();
+    final player = _Player();
     await tester.pumpWidget(
       MaterialApp(
         navigatorKey: Toast.navigatorKey,
         home: DownloadedSongsPage(
           api: api,
           auth: _Auth(),
-          player: _Player(),
+          player: player,
           downloads: downloads,
         ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('线上记录'), findsOneWidget);
+    await tester.tap(find.text('线上记录'));
+    await tester.pumpAndSettle();
+    expect(player.playedQueue?.single.hash, 'online');
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
     expect(find.text('目录中的音乐'), findsNothing);
     service.stamp = '200';
     await tester.tap(find.byTooltip('重新扫描下载目录'));

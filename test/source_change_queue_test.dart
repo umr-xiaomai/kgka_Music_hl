@@ -157,6 +157,7 @@ class _Handler extends Fake implements MusicAudioHandler {
     void Function()? onPause,
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
   }) {}
   @override
   void detachTransportControls() {}
@@ -292,6 +293,209 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     return FileCacheStore(directory: root, namespace: 'playback_state');
   }
+
+  group('点播队列', () {
+    final abc = ['a', 'b', 'c'].map(_song).toList();
+
+    test('从前面点播 A，按添加顺序播放，下一轮回到原队列', () async {
+      await player.playSong(abc[1], queue: abc);
+      await player.addToQueue(abc[0]);
+      await player.addToQueue(_song('x'));
+      for (final expected in ['a', 'x', 'c', 'a', 'b', 'c']) {
+        await player.next();
+        expect(handler.loadedSong?.hash, expected);
+      }
+    });
+
+    test('随机仅一首原曲时也优先点播，回退后前进不丢历史', () async {
+      await player.playSong(abc.first, queue: [abc.first]);
+      player.cyclePlaybackMode();
+      await player.addToQueue(_song('x'));
+      await player.addToQueue(_song('y'));
+      await player.next();
+      expect(handler.loadedSong?.hash, 'x');
+      await player.next();
+      await player.addToQueue(_song('z'));
+      await player.previous();
+      expect(handler.loadedSong?.hash, 'x');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'y');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'z');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'a');
+    });
+
+    test('空队列添加后暂停待播，不能被迟到的恢复覆盖', () async {
+      await isolatedPlaybackFiles();
+      final restoring = player.restoreQueueState();
+      await player.addToQueue(_song('x'));
+      await restoring;
+      player.restoreFromServerQueue(abc);
+      expect(player.currentSong?.hash, 'x');
+      expect(handler.loadCalls, 0);
+      await player.play();
+      expect(handler.loadedSong?.hash, 'x');
+    });
+
+    test('私人 FM 保留先前模式，不能切到无效的循环模式', () async {
+      await player.startPersonalFm(initialSongs: abc);
+      expect(player.cyclePlaybackMode(), PlaybackMode.playlistLoop);
+      await player.addToQueue(_song('x'));
+      await player.next();
+      expect(handler.loadedSong?.hash, 'x');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'b');
+      await player.playSong(_song('only'));
+      expect(player.isPersonalFmActive, isFalse);
+      expect(player.currentIndex, 0);
+    });
+
+    test('点播失败后按播放重试目标，不启动原音源', () async {
+      await player.playSong(abc.first, queue: abc);
+      await player.addToQueue(_song('x'));
+      handler.throwOnLoad = StateError('unavailable');
+      await player.next();
+      expect(player.errorMessage, isNotNull);
+      await player.play();
+      expect(handler.loadedSong?.hash, 'x');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'b');
+    });
+
+    test('顺序前移、重复点播与后台补全都不改变来源', () async {
+      await player.playSong(abc[1], queue: abc);
+      expect(await player.addToQueue(_song('B')), isFalse);
+      expect(await player.addToQueue(abc.first), isTrue);
+      expect(await player.addToQueue(_song('A')), isFalse);
+      await player.next();
+      expect(handler.loadedSong?.hash, 'a');
+      await player.addToQueue(_song('x'));
+      await player.addToQueue(_song('y'));
+      final longer = [...abc, _song('y'), _song('x')];
+      expect(
+        await player.replaceQueueIfMatches(
+          expectedQueue: abc,
+          newQueue: longer,
+        ),
+        isTrue,
+      );
+      for (final name in ['x', 'y', 'c']) {
+        await player.next();
+        expect(handler.loadedSong?.hash, name);
+      }
+      expect(player.queue, longer);
+      expect(player.pendingSongs, isEmpty);
+    });
+
+    test('随机轮次包含点播的原曲，暂停编辑和历史往返不重新洗牌', () async {
+      await player.playSong(abc.first, queue: abc);
+      player.cyclePlaybackMode();
+      await player.pause();
+      await player.addToQueue(abc[1]);
+      await player.addToQueue(_song('x'));
+      await player.movePending(1, 0);
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.loadCalls, 1);
+      for (final name in ['x', 'b', 'c']) {
+        await player.next();
+        expect(handler.loadedSong?.hash, name);
+      }
+      await player.previous();
+      expect(handler.loadedSong?.hash, 'b');
+      await player.next();
+      expect(handler.loadedSong?.hash, 'c');
+      final round = <String>[];
+      for (var i = 0; i < abc.length; i++) {
+        await player.next();
+        round.add(handler.loadedSong!.hash);
+      }
+      expect(round.toSet(), {'a', 'b', 'c'});
+      expect(round.first, isNot('c'));
+    });
+
+    test('临时歌曲切换模式、删除前后项、移除最后来源与清空无须重载', () async {
+      await player.playSong(
+        abc[1],
+        queue: abc,
+        origin: const QueueOrigin.rank(id: 'R'),
+      );
+      await player.addToQueue(_song('x'));
+      await player.addToQueue(_song('y'));
+      await player.next();
+      await player.pause();
+      player.cyclePlaybackMode();
+      await player.removeQueueAt(0);
+      await player.removeQueueAt(2);
+      await player.removeQueueAt(0);
+      expect(player.currentIndex, 0);
+      expect(player.pendingSongs.single.hash, 'y');
+      await player.clearUpcoming();
+      expect(player.pendingSongs, isEmpty);
+      expect(player.queue.single.hash, 'x');
+      expect(player.queueOrigin, isNull);
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.loadCalls, 2);
+    });
+
+    test('连续下一首只确认一次，换来源使在途选择失效', () async {
+      await player.playSong(abc.first, queue: abc);
+      await player.addToQueue(_song('x'));
+      await player.addToQueue(_song('y'));
+      final load = handler.sourceLoad = Completer<void>();
+      final first = player.next();
+      await Future<void>.delayed(Duration.zero);
+      final second = player.next();
+      expect(player.pendingSongs.length, 2);
+      load.complete();
+      await Future.wait([first, second]);
+      expect(handler.loadedSong?.hash, 'x');
+      expect(player.pendingSongs.single.hash, 'y');
+      final loading = handler.sourceLoad = Completer<void>();
+      final third = player.next();
+      await Future<void>.delayed(Duration.zero);
+      final other = player.playSong(abc.last, queue: [abc.last]);
+      loading.complete();
+      await Future.wait([third, other]);
+      expect(handler.loadedSong, abc.last);
+      expect(player.queue.single, abc.last);
+      expect(player.pendingSongs, isEmpty);
+      expect(
+        await player.replaceQueueIfMatches(expectedQueue: abc, newQueue: abc),
+        isFalse,
+      );
+    });
+
+    test('临时播放时退后台，重启可恢复锚点、待播与实际历史', () async {
+      await isolatedPlaybackFiles();
+      await player.playSong(abc.first, queue: abc);
+      await player.addToQueue(_song('x'));
+      await player.addToQueue(_song('y'));
+      await player.next();
+      player.setAppForeground(false);
+      final store = PlaybackStateStore();
+      for (var i = 0; i < 100; i++) {
+        if ((await store.readQueue()).song?.hash == 'x') break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final restored = PlayerController(
+        api,
+        _Handler(),
+        audioSessionProvider: () async => session,
+      );
+      addTearDown(restored.dispose);
+      expect(await restored.restoreQueueState(), isTrue);
+      expect(restored.pendingSongs.single.hash, 'y');
+      expect(restored.currentSong?.hash, 'x');
+      await restored.previous();
+      expect(restored.currentSong?.hash, 'a');
+      for (final name in ['x', 'y', 'b']) {
+        await restored.next();
+        expect(restored.currentSong?.hash, name);
+      }
+      expect(restored.queue.map((s) => s.hash), ['a', 'b', 'c']);
+    });
+  });
 
   test('存储恢复后优先使用较新的备用队列，再次保存后不回退', () async {
     var available = true;

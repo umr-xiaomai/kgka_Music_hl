@@ -103,11 +103,11 @@ class DeepLinkService {
         final cmd = (params['action'] ?? params['cmd'])?.toLowerCase();
         switch (cmd) {
           case 'next':
-            await player.next();
+            await player.externalSkip();
             break;
           case 'prev':
           case 'previous':
-            await player.previous();
+            await player.externalSkip(back: true);
             break;
           case 'play':
             await player.play(origin: PlayOrigin.externalLink);

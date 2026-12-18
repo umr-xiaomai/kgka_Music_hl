@@ -202,7 +202,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 不会走到上述分支）。本地无记录则尝试服务端「继续播放」。
     if (await PlayerController.isResumeLastPlaylistOnStartup()) {
       if (restoredSong != null) {
-        if (!identical(_player.currentSong, restoredSong)) return;
+        if (!identical(_player.currentSong, restoredSong) ||
+            !_player.canStartAutomatically) {
+          return;
+        }
         unawaited(
           _player.prepareRestoredSong(
             autoPlay: true,
@@ -215,7 +218,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       if (_player.currentSong != null) return;
       try {
         final latest = await _api.latestListenSongs();
-        if (_player.currentSong != null || latest.songs.isEmpty) return;
+        if (!_player.canStartAutomatically ||
+            _player.currentSong != null ||
+            latest.songs.isEmpty) {
+          return;
+        }
         _player.restoreFromServerQueue(latest.songs);
         final serverRestoredSong = _player.currentSong;
         if (serverRestoredSong != null) {
@@ -241,7 +248,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 本地无播放记录时，尝试用服务端「继续播放」信息恢复。
     try {
       final latest = await _api.latestListenSongs();
-      if (_player.currentSong != null || latest.songs.isEmpty) return;
+      if (!_player.canStartAutomatically ||
+          _player.currentSong != null ||
+          latest.songs.isEmpty) {
+        return;
+      }
       _player.restoreFromServerQueue(latest.songs);
       final serverRestoredSong = _player.currentSong;
       if (serverRestoredSong != null) {

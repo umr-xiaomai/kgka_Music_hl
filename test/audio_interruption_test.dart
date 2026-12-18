@@ -260,11 +260,21 @@ class _Handler extends Fake implements MusicAudioHandler {
     void Function()? onPause,
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
   }) {
+    skip = onNext;
     _onPause = onPause;
     _onPlay = onPlay;
     _onSystemPlayStarted = onSystemPlayStarted;
   }
+
+  late Future<void> Function() skip;
+  @override
+  Future<void> setSongQueue({
+    required List<Song> queueSongs,
+    required int queueIndex,
+    Song? currentSong,
+  }) async {}
 
   @override
   void detachTransportControls() {}
@@ -336,6 +346,8 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
   Future<void> get settingsRestored async {}
   @override
   bool get autoPlayOnStartupEnabled => true;
+  @override
+  bool get canStartAutomatically => true;
   @override
   bool get isPlaying => false;
   @override
@@ -769,6 +781,72 @@ void main() {
     hash: 'LOCAL_C',
     source: SongSource.netease,
   );
+
+  test('断连时系统跳曲和外部控制都不能清除挂起或消耗点播', () async {
+    await player.playSong(localA, queue: [localA, localB]);
+    await player.addToQueue(localC);
+    session.noisy.add(null);
+    await Future<void>.delayed(Duration.zero);
+    await handler.skip();
+    await player.externalSkip();
+    await player.externalSkip(back: true);
+    await player.playSong(
+      localB,
+      queue: [localB],
+      playOrigin: PlayOrigin.externalLink,
+    );
+    expect(player.currentSong, localA);
+    expect(handler.audioPlayer.playing, isFalse);
+    expect(player.pendingSongs, [localC]);
+    await player.next();
+    expect(handler.loadedSong, localC);
+  });
+
+  test('单曲循环先兑现点播，打断加载后只在恢复成功时消费', () async {
+    await player.playSong(localA, queue: [localA, localB]);
+    player.playbackMode = PlaybackMode.singleLoop;
+    await player.addToQueue(localB);
+    handler.sourceLoad = Completer<void>();
+    handler.audioPlayer.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(player.currentSong, localB);
+    session.noisy.add(null);
+    await Future<void>.delayed(Duration.zero);
+    handler.sourceLoad!.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(player.pendingSongs, [localB]);
+    expect(handler.audioPlayer.playing, isFalse);
+    await player.play();
+    expect(player.pendingSongs, isEmpty);
+    expect(handler.loadedSong, localB);
+    await player.next();
+    expect(handler.loadedSong, localA);
+  });
+
+  test('播完当前首停止优先于待播与私人 FM 续杯', () async {
+    await player.startPersonalFm(initialSongs: [localA]);
+    await player.addToQueue(localB);
+    player.setSleepTimerFinishSong(Duration.zero);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    handler.audioPlayer.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(handler.audioPlayer.playing, isFalse);
+    expect(handler.loadedSong, localA);
+    expect(player.pendingSongs, [localB]);
+  });
+
+  test('FM 续杯中新增点播优先，随后恢复推荐', () async {
+    await player.startPersonalFm(initialSongs: [localA]);
+    api.recommendations = Completer<List<Song>>();
+    final refill = player.next();
+    await player.addToQueue(localC);
+    api.recommendations!.complete([localB]);
+    await refill;
+    expect(handler.loadedSong, localC);
+    await player.next();
+    expect(handler.loadedSong, localB);
+    expect(player.isPersonalFmActive, isTrue);
+  });
 
   test(
     'a newer cutover restores the volume muted by an older request',

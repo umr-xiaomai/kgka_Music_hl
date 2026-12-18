@@ -236,6 +236,7 @@ class _DownloadedList extends StatelessWidget {
               for (var index = 0; index < completed.length; index++) ...[
                 _DownloadedSongRow(
                   entry: completed[index],
+                  group: completed,
                   api: api,
                   auth: auth,
                   player: player,
@@ -302,6 +303,7 @@ class _DownloadedList extends StatelessWidget {
               for (final entry in found)
                 _DownloadedSongRow(
                   entry: entry,
+                  group: found,
                   api: api,
                   auth: auth,
                   player: player,
@@ -350,6 +352,7 @@ class _DownloadedList extends StatelessWidget {
 class _DownloadedSongRow extends StatelessWidget {
   const _DownloadedSongRow({
     required this.entry,
+    required this.group,
     required this.api,
     required this.auth,
     required this.player,
@@ -357,6 +360,7 @@ class _DownloadedSongRow extends StatelessWidget {
   });
 
   final DownloadEntry entry;
+  final List<DownloadEntry> group;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
@@ -366,7 +370,10 @@ class _DownloadedSongRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final song = entry.song;
     Future<void> play() async {
-      final pending = player.playSong(song);
+      final pending = player.playSong(
+        song,
+        queue: group.map((item) => item.song).toList(),
+      );
       final request = player.playRequestSerial;
       await pending;
       if (!context.mounted || request != player.playRequestSerial ||
