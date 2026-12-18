@@ -29,13 +29,13 @@
 - [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描可以跳过未变化的可用项，点播和恢复原件时仍须核对已有指纹。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
 - [fileSha256](../../lib/services/file_sha256.dart) 计算完整文件的 SHA-256。Android 在无需监测读取停滞时通过后台通道调用系统 MessageDigest，通道未注册时回退到 Dart。Apple 平台优先使用 CommonCrypto。点播校验仍按分块读取进度判断超时，读取失败不授予删除权。
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
-- [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。队列文件可用后清理对应旧字段，进度仅在自身写入成功或明确清除时移除旧值。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
+- [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
 
 ## 系统音频与歌词同步
 
-[PlaybackAudioSession](../../lib/services/playback_audio_session.dart) 管理音频焦点订阅、路由监听、切歌静音和临时降音。两种临时音量共用原音量，静音优先。[AudioRouteMonitor](../../lib/services/audio_route_monitor.dart) 只订阅一次系统断连信号，设备枚举失败时仍能处理该信号。PlayerController 结合 [PlaybackGuard](../../lib/services/playback_guard.dart) 判断暂停原因和用户意图，延迟起播前复查对应开关。
+[PlaybackAudioSession](../../lib/services/playback_audio_session.dart) 管理音频焦点订阅、路由监听、切歌静音和临时降音。两种临时音量共用原音量，静音优先。[AudioRouteMonitor](../../lib/services/audio_route_monitor.dart) 只订阅一次系统断连信号，设备枚举失败时仍能处理该信号。断连使未完成的设备查询失效，连续移除会合并设备标识。只有新增的媒体输出经枚举确认才通知重连。PlayerController 结合 [PlaybackGuard](../../lib/services/playback_guard.dart) 判断暂停原因和用户意图，延迟起播前复查对应开关。关闭自动恢复同时撤销被打断的加载请求，后续主动点歌不受影响。永久失焦后手动起播成功才解除自动切歌限制。
 
-[歌词时间定位](../../lib/core/lyric_timeline.dart) 供封面预览与播放器共用。按时间升序寻找不晚于补偿后进度的最后一句，首句前显示首句。播放器用同一进度更新桌面歌词、系统歌词与车载标题。逐字行时长优先采用歌词值，缺失时再用下一句起点或曲尾估算。
+[歌词时间定位](../../lib/core/lyric_timeline.dart) 供封面预览与播放器共用。按时间升序寻找不晚于补偿后进度的最后一句，首句前显示首句。播放器用同一进度更新桌面歌词、系统歌词与车载标题。手机与车机点击歌词时由 `PlayerController.lyricSeekTarget` 将歌词时间加上补偿，最早跳到零。逐字行时长优先采用歌词值，缺失时再用下一句起点或曲尾估算。
 
 ## 两条跨模块路径
 
