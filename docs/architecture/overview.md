@@ -30,6 +30,12 @@
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。队列文件可用后清理对应旧字段，进度仅在自身写入成功或明确清除时移除旧值。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
 
+## 系统音频与歌词同步
+
+[PlaybackAudioSession](../../lib/services/playback_audio_session.dart) 管理音频焦点订阅、路由监听、切歌静音和临时降音。两种临时音量共用原音量，静音优先。[AudioRouteMonitor](../../lib/services/audio_route_monitor.dart) 只订阅一次系统断连信号，设备枚举失败时仍能处理该信号。PlayerController 结合 [PlaybackGuard](../../lib/services/playback_guard.dart) 判断暂停原因和用户意图，延迟起播前复查对应开关。
+
+[歌词时间定位](../../lib/core/lyric_timeline.dart) 供封面预览与播放器共用。按时间升序寻找不晚于补偿后进度的最后一句，首句前显示首句。播放器用同一进度更新桌面歌词、系统歌词与车载标题。逐字行时长优先采用歌词值，缺失时再用下一句起点或曲尾估算。
+
 ## 两条跨模块路径
 
 **点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次查找匹配当前音质的缓存。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。
