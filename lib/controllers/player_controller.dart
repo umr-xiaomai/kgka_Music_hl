@@ -3847,6 +3847,14 @@ class PlayerController extends ChangeNotifier {
       }
     }
 
+    // 快照和进度读完再一起应用，避免旧队列覆盖读取期间用户点选的新歌。
+    if (requestSerial != _playRequestSerial) return false;
+    final target = restoredSong != null && restoredSong.hash.isNotEmpty
+        ? restoredSong
+        : restoredQueue.firstOrNull ?? currentSong;
+    final savedPosition = await _readSavedPosition(prefs, target?.hash);
+    if (requestSerial != _playRequestSerial) return false;
+
     // 恢复播放模式
     if (modeName != null) {
       for (final mode in PlaybackMode.values) {
@@ -3874,9 +3882,6 @@ class PlayerController extends ChangeNotifier {
       currentSong = restoredQueue.first;
     }
 
-    // 恢复播放进度：只接受与当前歌曲 hash 匹配的记录。
-    // 旧版本只存毫秒值（int），升级后仍兼容读取。
-    final savedPosition = await _readSavedPosition(prefs, currentSong?.hash);
     if (savedPosition != null && savedPosition > Duration.zero) {
       position = savedPosition;
       positionNotifier.value = position;
@@ -3898,6 +3903,7 @@ class PlayerController extends ChangeNotifier {
       await _cleanupLegacyPlaybackPrefs(prefs);
     }
 
+    if (requestSerial != _playRequestSerial) return false;
     // 队列残缺（只剩一首或为空）时按来源补全，保证能继续切歌。
     // 放在 notifyListeners 之后：界面先用已恢复内容渲染，补全后台完成。
     if (restoredOrigin != null && queue.length <= 1) {
