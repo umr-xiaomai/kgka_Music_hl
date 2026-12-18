@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/app_section.dart';
@@ -178,7 +179,7 @@ class _HomePageState extends State<HomePage> {
     // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final delay = Platform.isWindows
+      final delay = !kIsWeb && Platform.isWindows
           ? const Duration(milliseconds: 300)
           : Duration.zero;
       Future<void>.delayed(delay, () {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_section.dart';
 import '../widgets/app_feedback.dart';
@@ -1311,7 +1312,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 // "Failed to update ui::AXTree"）。在 Windows 上排除语义树消除提示，
                 // 移动端保留无障碍功能。
                 ExcludeSemantics(
-                  excluding: !Platform.isWindows,
+                  excluding: kIsWeb || !Platform.isWindows,
                   child: CustomScrollView(
                     controller: _scrollController,
                     slivers: [
@@ -1948,13 +1949,15 @@ class _HeroHeader extends StatelessWidget {
                     busy: isExporting,
                     onTap: onShare,
                   ),
-                  SizedBox(width: compact ? 36 : 56),
-                  _HeroAction(
-                    icon: Icons.download_rounded,
-                    label: '下载',
-                    busy: isDownloading,
-                    onTap: onDownload,
-                  ),
+                  if (!kIsWeb) ...[
+                    SizedBox(width: compact ? 36 : 56),
+                    _HeroAction(
+                      icon: Icons.download_rounded,
+                      label: '下载',
+                      busy: isDownloading,
+                      onTap: onDownload,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -2179,7 +2182,7 @@ class _Actions extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.search_rounded),
               ),
-              if (!isSearching && onSelectTap != null)
+              if (!kIsWeb && !isSearching && onSelectTap != null)
                 IconButton(
                   tooltip: '批量选择',
                   onPressed: onSelectTap,

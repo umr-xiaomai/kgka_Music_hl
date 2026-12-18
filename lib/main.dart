@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:flutter/services.dart';
 
 import 'config/app_config.dart';
@@ -32,6 +34,10 @@ import 'ui/widgets/toast.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 只在 Linux 注册 libmpv，Windows 沿用 just_audio_windows。
+  if (!kIsWeb && Platform.isLinux) {
+    JustAudioMediaKit.ensureInitialized(windows: false);
+  }
   await LogService.instance.init();
   await AppConfig.loadCustomBaseUrl();
 
@@ -105,13 +111,13 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _auth = AuthController(_api, _cacheService);
     _localMusic = LocalMusicController();
     _player = PlayerController(_api, widget.audioHandler)
-      ..downloadController = _downloads
+      ..downloadController = kIsWeb ? null : _downloads
       ..cacheService = _cacheService
       ..localMusic = _localMusic;
     _theme = widget.themeController;
     _wireSystemMediaFavorite();
     _auth.restore();
-    _downloads.initialize();
+    if (!kIsWeb) _downloads.initialize();
     // 先清理上次的播放别名缓存，再恢复播放：clearCache 会整目录删除别名，
     // 若与恢复播放并发，可能把恢复过程中刚建好的别名删掉导致首次播放失败。
     // 别名只是符号链接/副本，删掉不影响源文件。
@@ -127,7 +133,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       onOpenPlayer: AppEvents.requestOpenPlayer,
     );
     _widgetSync = WidgetSyncService(player: _player, auth: _auth);
-    _widgetSync.start();
+    if (!kIsWeb) _widgetSync.start();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。

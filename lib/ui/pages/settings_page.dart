@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../widgets/liquid_glass_ui.dart';
@@ -281,13 +282,13 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        SettingsTile(
+                        if (!kIsWeb) SettingsTile(
                           icon: Icons.storage_rounded,
                           title: '缓存管理',
                           subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
                           onTap: () => _showCacheManagement(context),
                         ),
-                        const SettingsDivider(),
+                        if (!kIsWeb) const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.dns_rounded,
                           title: 'API 服务器地址',
@@ -300,7 +301,7 @@ class SettingsPage extends StatelessWidget {
                         SettingsTile(
                           icon: Icons.receipt_long_rounded,
                           title: '运行日志与诊断',
-                          subtitle: '查看实时日志、排查异常及导出日志文件',
+                          subtitle: kIsWeb ? '查看和复制当前运行日志' : '查看实时日志、排查异常及导出日志文件',
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => const LogViewerPage(),

@@ -113,7 +113,7 @@ class LocalMusicController extends ChangeNotifier {
 
   /// 从系统设置返回时只处理权限变化，避免每次切回前台都扫描媒体库。
   Future<bool> refreshPermission() async {
-    if (!Platform.isAndroid || _requesting) return false;
+    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
     try {
       final granted = await _channel.invokeMethod<bool>('hasPermission') ?? false;
       if (_requesting || granted == _hasPermission) return false;
@@ -128,7 +128,7 @@ class LocalMusicController extends ChangeNotifier {
   }
 
   Future<bool> requestPermission() async {
-    if (!Platform.isAndroid || _requesting) return false;
+    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
     _requesting = true;
     try {
       _hasPermission = await _channel.invokeMethod<bool>('requestPermission') ?? false;
@@ -144,7 +144,7 @@ class LocalMusicController extends ChangeNotifier {
   }
 
   Future<bool> scanLocalMusic() async {
-    if (!Platform.isAndroid || !_hasPermission || _isScanning) return false;
+    if (kIsWeb || !Platform.isAndroid || !_hasPermission || _isScanning) return false;
     _isScanning = true;
     notifyListeners();
 
@@ -202,7 +202,7 @@ class LocalMusicController extends ChangeNotifier {
 
   /// 获取本地歌曲的专辑封面字节数据（带缓存）。
   Future<Uint8List?> getAlbumArt(String albumId) async {
-    if (!Platform.isAndroid) return null;
+    if (kIsWeb || !Platform.isAndroid) return null;
     if (_albumArtCache.containsKey(albumId)) {
       return _albumArtCache[albumId];
     }

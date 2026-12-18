@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../design_tokens.dart';
@@ -811,42 +812,44 @@ class _LibraryQuickGrid extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: AnimatedBuilder(
-                animation: localMusic,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.computer_rounded,
-                  title: '本地',
-                  subtitle: '${localMusic.songs.length} 首',
-                  coverUrl: localMusic.songs.isEmpty
-                      ? null
-                      : localMusic.songs.first.coverUrl,
-                  accent: const Color(0xFF00B8A9),
-                  onTap: onOpenLocal,
+        if (!kIsWeb) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: localMusic,
+                  builder: (context, _) => _QuickHubTile(
+                    icon: Icons.computer_rounded,
+                    title: '本地',
+                    subtitle: '${localMusic.songs.length} 首',
+                    coverUrl: localMusic.songs.isEmpty
+                        ? null
+                        : localMusic.songs.first.coverUrl,
+                    accent: const Color(0xFF00B8A9),
+                    onTap: onOpenLocal,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: downloads,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.download_done_rounded,
-                  title: '已下载',
-                  subtitle: '${downloads.downloadedSongs.length} 首',
-                  coverUrl: downloads.downloadedSongs.isEmpty
-                      ? null
-                      : downloads.downloadedSongs.first.coverUrl,
-                  accent: const Color(0xFF2E86FF),
-                  onTap: onOpenDownloads,
+              const SizedBox(width: 12),
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: downloads,
+                  builder: (context, _) => _QuickHubTile(
+                    icon: Icons.download_done_rounded,
+                    title: '已下载',
+                    subtitle: '${downloads.downloadedSongs.length} 首',
+                    coverUrl: downloads.downloadedSongs.isEmpty
+                        ? null
+                        : downloads.downloadedSongs.first.coverUrl,
+                    accent: const Color(0xFF2E86FF),
+                    onTap: onOpenDownloads,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
       ],
     );
   }
