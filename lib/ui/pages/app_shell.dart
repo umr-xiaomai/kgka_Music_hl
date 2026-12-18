@@ -236,6 +236,12 @@ class _AppShellState extends State<AppShell>
                 _playerController.animateBack(1.0);
               }
             },
+            onHorizontalDragCancel: () {
+              _playerDragDistance = 0;
+              if (_playerController.value < 1.0) {
+                _playerController.animateBack(1.0);
+              }
+            },
           ),
         ),
       ],

@@ -12,11 +12,13 @@ if [[ -z "$sdk" && -f android/local.properties ]]; then
   sdk=$(sed -n 's/^sdk.dir=//p' android/local.properties)
 fi
 if [[ -n "$sdk" && -d "$sdk/build-tools" ]]; then
-  for dir in "$sdk"/build-tools/*; do
+  while IFS= read -r version; do
+    dir="$sdk/build-tools/$version"
     if [[ -x "$dir/apksigner" && -x "$dir/aapt" ]]; then
       PATH="$dir:$PATH"
+      break
     fi
-  done
+  done < <(ls -1 "$sdk/build-tools" 2>/dev/null | sort -Vr)
 fi
 for tool in apksigner aapt; do
   command -v "$tool" >/dev/null || {
