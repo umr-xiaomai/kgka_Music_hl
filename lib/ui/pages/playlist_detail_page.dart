@@ -518,12 +518,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _playFromVisibleQueue(Song song, List<Song> startedQueue) async {
-    await widget.player.playSong(
+    final pending = widget.player.playSong(
       song,
       queue: startedQueue,
       origin: _currentQueueOrigin,
     );
-    if (!mounted) return;
+    final request = widget.player.playRequestSerial;
+    await pending;
+    if (!mounted || request != widget.player.playRequestSerial) return;
     _showPlaybackErrorIfNeeded();
 
     // 播放动作不再触发网络刷新。如果进入页面时发起的唯一一次刷新仍在
@@ -1235,8 +1237,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     setState(() => _isMutating = true);
     try {
       await action();
-      if (widget.auth.errorMessage != null) {
-        throw Exception(widget.auth.errorMessage);
+      if (widget.auth.errorMessage case final message?) {
+        Toast.error(message);
+        return false;
       }
       if (showSuccessToast) {
         Toast.success('操作完成');

@@ -29,6 +29,7 @@ class DeepLinkService {
     required MusicApi api,
     AuthController? auth,
     VoidCallback? onOpenPlayer,
+    ValueChanged<String>? onOpenSearch,
   }) {
     if (_initialized) return;
     _initialized = true;
@@ -43,6 +44,7 @@ class DeepLinkService {
             api: api,
             auth: auth,
             onOpenPlayer: onOpenPlayer,
+            onOpenSearch: onOpenSearch,
           );
         }
       }
@@ -58,6 +60,7 @@ class DeepLinkService {
             api: api,
             auth: auth,
             onOpenPlayer: onOpenPlayer,
+            onOpenSearch: onOpenSearch,
           );
         }
       }).catchError((_) {}),
@@ -71,6 +74,7 @@ class DeepLinkService {
     required MusicApi api,
     AuthController? auth,
     VoidCallback? onOpenPlayer,
+    ValueChanged<String>? onOpenSearch,
   }) async {
     try {
       final uri = Uri.tryParse(link);
@@ -79,7 +83,9 @@ class DeepLinkService {
       final actionHost = uri.host.toLowerCase();
       final params = uri.queryParameters;
 
-      if (actionHost == 'play') {
+      if (actionHost == 'search') {
+        onOpenSearch?.call(params['keyword']?.trim() ?? '');
+      } else if (actionHost == 'play') {
         final query = params['keyword'] ?? params['song'] ?? params['q'] ?? params['title'];
         if (query != null && query.trim().isNotEmpty) {
           final songs = await api.searchSongs(query.trim(), pageSize: 10);
@@ -138,6 +144,8 @@ class DeepLinkService {
         }
         await auth.toggleLike(song);
       }
+    } on PlaylistWriteUnconfirmed catch (error) {
+      Toast.info(error.message);
     } catch (e) {
       debugPrint('[DeepLinkService] handleLink error: $e');
     }

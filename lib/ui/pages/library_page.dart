@@ -146,7 +146,7 @@ class _LibraryPageState extends State<LibraryPage> {
     await widget.auth.createPlaylist(name);
     if (!mounted) return;
     if (widget.auth.errorMessage != null) {
-      Toast.error('创建失败：${widget.auth.errorMessage}');
+      Toast.error(widget.auth.errorMessage!);
     } else {
       Toast.success('歌单已创建');
     }

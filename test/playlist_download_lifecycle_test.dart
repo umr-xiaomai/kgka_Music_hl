@@ -28,8 +28,10 @@ class _Api extends Fake implements MusicApi {
   final resolve = Completer<void>();
   final resolving = Completer<void>();
   bool deleteFails = true;
+  bool unknown = false;
   @override
   Future<void> deletePlaylist(String listId) async {
+    if (unknown) throw PlaylistWriteUnconfirmed();
     if (deleteFails && listId == '12') throw Exception('服务端拒绝');
   }
 
@@ -141,6 +143,12 @@ void main() {
     await remove();
     expect(find.byType(PlaylistDetailPage), findsOneWidget);
     expect(find.textContaining('服务端拒绝'), findsOneWidget);
+    api.unknown = true;
+    await remove();
+    expect(find.textContaining('请先刷新歌单'), findsOneWidget);
+    expect(find.textContaining('操作失败'), findsNothing);
+    expect(auth.playlists, isNotEmpty);
+    api.unknown = false;
     api.deleteFails = false;
     await remove();
     expect(find.text('歌单列表'), findsOneWidget);

@@ -12,6 +12,7 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/downloaded_songs_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,23 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   Song? get currentSong => null;
   @override
   LocalMusicController? get localMusic => null;
+
+  @override
+  int playRequestSerial = 0;
+  @override
+  String? errorMessage;
+  @override
+  Future<void> playSong(
+    Song song, {
+    List<Song>? queue,
+    bool preservePersonalFmSession = false,
+    QueueOrigin? origin,
+    bool userInitiated = true,
+    PlayOrigin? playOrigin,
+  }) async {
+    playRequestSerial++;
+    errorMessage = '读取失败';
+  }
 }
 
 class _Auth extends Fake implements AuthController {}
@@ -70,6 +88,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('旧歌'), findsOneWidget);
     expect(find.text('清空下载'), findsNothing);
+    for (final target in [find.text('旧歌'),find.byIcon(Icons.play_circle_fill_rounded)]) {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('播放失败，请检查文件'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.byIcon(Icons.more_vert_rounded));
     await tester.pumpAndSettle();
     expect(find.text('查看文件路径'), findsOneWidget);
@@ -81,6 +106,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('部分文件无法读取'), findsOneWidget);
     expect(find.textContaining('扫描完成'), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('扫描不完整'), findsOneWidget);
+    service.partial = false;
+    await tester.tap(find.text('重新扫描'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('扫描不完整'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });

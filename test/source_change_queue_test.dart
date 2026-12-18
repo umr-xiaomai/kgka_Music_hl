@@ -202,12 +202,23 @@ class _Handler extends Fake implements MusicAudioHandler {
 }
 
 class _Api extends Fake implements MusicApi {
+  final qualities = <AudioQuality>[];
+  bool failHigher = false;
   @override
   Future<PlayUrl> songUrl(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
-  }) async => PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
+  }) async {
+    qualities.add(quality);
+    if (failHigher && quality == AudioQuality.lossless) {
+      return PlayUrl(url: '', hash: song.hash);
+    }
+    if (failHigher && quality == AudioQuality.high) {
+      throw StateError('高品质无地址');
+    }
+    return PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
+  }
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
@@ -225,6 +236,7 @@ Song _song(String hash) => Song(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late _Api api;
   late _Session session;
   late _Handler handler;
   late PlayerController player;
@@ -235,7 +247,7 @@ void main() {
     session = _Session();
     handler = _Handler();
     player = PlayerController(
-      _Api(),
+      api = _Api(),
       handler,
       audioSessionProvider: () async => session,
       sourceChangeCeilingOverride: const Duration(milliseconds: 120),
@@ -248,6 +260,18 @@ void main() {
     await handler.audioPlayer.states.close();
     await handler.audioPlayer.processing.close();
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('无损空地址且高品质报错时按档位逐级尝试，保留用户偏好', () async {
+    await player.settingsRestored;
+    api.failHigher = true;
+    player.audioQuality = AudioQuality.lossless;
+    await player.playSong(_song('fallback'));
+    expect(api.qualities, [
+      AudioQuality.lossless, AudioQuality.high, AudioQuality.standard,
+    ]);
+    expect(handler.loadedSong?.hash, 'fallback');
+    expect(player.audioQuality, AudioQuality.lossless);
   });
 
   Future<FileCacheStore> isolatedPlaybackFiles({

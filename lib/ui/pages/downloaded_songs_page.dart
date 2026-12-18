@@ -134,6 +134,7 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
               controller: _tabController,
               children: [
                 _DownloadedList(
+                  onRescan: _requesting ? null : _rescan,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -158,7 +159,10 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 
 /// 已下载列表。
 class _DownloadedList extends StatelessWidget {
+  final VoidCallback? onRescan;
+
   const _DownloadedList({
+    required this.onRescan,
     required this.api,
     required this.auth,
     required this.player,
@@ -207,6 +211,16 @@ class _DownloadedList extends StatelessWidget {
 
         return ListView(
           children: [
+            if (downloads.partialScan)
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('扫描不完整，部分歌曲可能未显示'),
+                subtitle: const Text('请检查下载目录和音频权限'),
+                trailing: TextButton(
+                  onPressed: downloads.scanning ? null : onRescan,
+                  child: const Text('重新扫描'),
+                ),
+              ),
             if (completed.isNotEmpty) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
@@ -351,6 +365,20 @@ class _DownloadedSongRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final song = entry.song;
+    Future<void> play() async {
+      final pending = player.playSong(song);
+      final request = player.playRequestSerial;
+      await pending;
+      if (!context.mounted || request != player.playRequestSerial ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          player.errorMessage?.isNotEmpty != true) {
+        return;
+      }
+      Toast.error(song.source == SongSource.local
+          ? '播放失败，请检查文件和音频权限后重新扫描'
+          : '播放失败，请检查下载文件或网络连接');
+    }
+
     final isCurrent = player.currentSong?.hash == song.hash;
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -378,9 +406,7 @@ class _DownloadedSongRow extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.play_circle_fill_rounded),
             color: colorScheme.primary,
-            onPressed: () {
-              player.playSong(song);
-            },
+            onPressed: play,
           ),
           IconButton(
             icon: const Icon(Icons.more_vert_rounded),
@@ -388,7 +414,7 @@ class _DownloadedSongRow extends StatelessWidget {
           ),
         ],
       ),
-      onTap: () => player.playSong(song),
+      onTap: play,
     );
   }
 

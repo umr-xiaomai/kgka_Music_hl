@@ -33,8 +33,10 @@ class SearchPage extends StatefulWidget {
     required this.api,
     required this.auth,
     required this.player,
+    this.initialKeyword = '',
   });
 
+  final String initialKeyword;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
@@ -90,11 +92,14 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
-    _focusNode.requestFocus();
+    if (widget.initialKeyword.isEmpty) _focusNode.requestFocus();
     _focusNode.addListener(_onFocusChanged);
     _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
     _loadHotKeywords();
     _loadSearchHistory();
+    if (widget.initialKeyword.isNotEmpty) {
+      _onKeywordTap(widget.initialKeyword);
+    }
     _controller.addListener(_onTextChanged);
   }
 

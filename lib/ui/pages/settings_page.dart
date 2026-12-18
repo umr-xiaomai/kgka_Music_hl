@@ -186,7 +186,7 @@ class SettingsPage extends StatelessWidget {
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
                           title: '增加听歌时长',
-                          subtitle: '每播放 30 分钟自动同步一次',
+                          subtitle: '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
@@ -532,7 +532,7 @@ class SettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '留空则使用默认地址',
+                '仅用于酷狗主站，留空使用默认地址。网易云使用独立代理。',
                 style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
                   color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
                 ),

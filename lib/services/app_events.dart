@@ -4,6 +4,11 @@ import 'package:flutter/foundation.dart';
 class AppEvents {
   AppEvents._();
 
+  /// 冷启动时等 AppShell 的导航器可用后消费。空字符串打开空白搜索页。
+  static final pendingSearch = ValueNotifier<String?>(null);
+
+  static void requestSearch(String keyword) => pendingSearch.value = keyword;
+
   /// 请求打开播放页。AppShell 监听并在内层 Navigator 中展示 PlayerPage。
   static final ValueNotifier<int> openPlayerRequest = ValueNotifier<int>(0);
 

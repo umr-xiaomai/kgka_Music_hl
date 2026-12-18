@@ -131,6 +131,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       api: _api,
       auth: _auth,
       onOpenPlayer: AppEvents.requestOpenPlayer,
+      onOpenSearch: AppEvents.requestSearch,
     );
     _widgetSync = WidgetSyncService(player: _player, auth: _auth);
     if (!kIsWeb) _widgetSync.start();
@@ -179,6 +180,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     }
     try {
       await _auth.toggleLike(song);
+    } on PlaylistWriteUnconfirmed catch (error) {
+      Toast.info(error.message);
     } catch (_) {
       Toast.error('操作失败，请稍后重试');
     }

@@ -81,7 +81,7 @@ class PlayerController extends ChangeNotifier {
   static const _disconnectPauseKey = 'playback.paused_by_disconnect';
   static const _queueSaveDebounceMs = 500;
   static const _positionSaveInterval = Duration(seconds: 5);
-  static const _listenTimeReportInterval = Duration(minutes: 5);
+  static const listenTimeReportInterval = Duration(minutes: 5);
   static const _listenTimeCheckInterval = Duration(seconds: 15);
   static const _pendingListenTimeKey = 'settings.pending_listen_time_ms';
   static const _bluetoothLyricsTitleSyncSettingKey =
@@ -298,6 +298,9 @@ class PlayerController extends ChangeNotifier {
   bool _isScrubbing = false;
   int? _handlingCompletionRequest;
   int _playRequestSerial = 0;
+
+  /// 页面等待点播结束时，仅为本次请求显示错误。重复点击同一首也算新请求。
+  int get playRequestSerial => _playRequestSerial;
 
   /// 队列重建代次。
   ///
@@ -698,6 +701,7 @@ class PlayerController extends ChangeNotifier {
     try {
       String url;
       String? networkUrl;
+      var networkQuality = audioQuality;
       debugPrint(
         '[KA Music][playback] request=$requestSerial local-lookup begin',
       );
@@ -715,7 +719,8 @@ class PlayerController extends ChangeNotifier {
         debugPrint(
           '[KA Music][playback] request=$requestSerial url-resolve begin',
         );
-        final playUrl = await _resolvePlayUrl(song);
+        final (playUrl, quality) = await _resolvePlayUrl(song, requestSerial);
+        networkQuality = quality;
         if (requestSerial != _playRequestSerial) return;
         debugPrint(
           '[KA Music][playback] request=$requestSerial url-resolve complete '
@@ -783,7 +788,7 @@ class PlayerController extends ChangeNotifier {
         unawaited(_statsService.recordPlay(song));
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
-          _schedulePlayCache(song, audioQuality, networkUrl);
+          _schedulePlayCache(song, networkQuality, networkUrl);
         }
       });
     } catch (error) {
@@ -1081,56 +1086,35 @@ class PlayerController extends ChangeNotifier {
   /// - 网易云歌曲走 wyy `/song/url`（与下载同源）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
-  Future<PlayUrl> _resolvePlayUrl(Song song) async {
-    if (song.source == SongSource.local) {
-      return PlayUrl(url: song.id, hash: song.hash);
-    }
+  Future<(PlayUrl, AudioQuality)> _resolvePlayUrl(
+    Song song,
+    int requestSerial,
+  ) async {
+    var quality = audioQuality;
     if (song.isCloudDrive) {
-      return _api.cloudSongUrl(song);
+      return (await _api.cloudSongUrl(song), quality);
     }
     if (song.source == SongSource.netease) {
-      return _resolveNeteasePlayUrl(song, audioQuality);
+      return (await _resolveNeteasePlayUrl(song, quality), quality);
     }
 
-    try {
-      final playUrl = await _api.songUrl(
-        song,
-        quality: audioQuality,
-        hashOnly: _isPersonalFmActive,
-      );
-      if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
-        return playUrl;
-      }
-      // 返回空地址：按智能音质策略降级重试
-      final fallback = _nextLowerQuality(audioQuality);
-      if (fallback == null) return playUrl;
-      return await _api.songUrl(
-        song,
-        quality: fallback,
-        hashOnly: _isPersonalFmActive,
-      );
-    } catch (error) {
-      if (!smartQualityEnabled) rethrow;
-      // 网络请求失败：尝试降级重试
-      final fallback = _nextLowerQuality(audioQuality);
-      if (fallback == null) rethrow;
+    // 每档最多解析一次。只给实际取到的档位写播放缓存，偏好保持不变。
+    while (true) {
+      final lower = smartQualityEnabled ? _nextLowerQuality(quality) : null;
       try {
-        final retryUrl = await _api.songUrl(
+        final result = await _api.songUrl(
           song,
-          quality: fallback,
+          quality: quality,
           hashOnly: _isPersonalFmActive,
         );
-        if (retryUrl.url.isNotEmpty) {
-          debugPrint(
-            '[KA Music][smart-quality] ${audioQuality.badge} 失败，'
-            '已降级为 ${fallback.badge}',
-          );
-          return retryUrl;
+        if (result.url.isNotEmpty || lower == null ||
+            requestSerial != _playRequestSerial) {
+          return (result, quality);
         }
       } catch (_) {
-        // 降级也失败，抛出原始错误
+        if (lower == null || requestSerial != _playRequestSerial) rethrow;
       }
-      rethrow;
+      quality = lower;
     }
   }
 
@@ -2970,7 +2954,7 @@ class PlayerController extends ChangeNotifier {
     if (_isReportingListenTime || !addListeningTimeEnabled) {
       return;
     }
-    if (_trackedListeningTime() < _listenTimeReportInterval) {
+    if (_trackedListeningTime() < listenTimeReportInterval) {
       return;
     }
 
@@ -2981,7 +2965,7 @@ class PlayerController extends ChangeNotifier {
       await _flushListenStats();
       // 上报模式需要同时传 d_sec（服务端基线累计秒数）与 diff_sec（新增秒数），
       // 否则接口只会查询听歌等级而不会累加时长。先查询基线再上报。
-      final deltaSeconds = _listenTimeReportInterval.inSeconds;
+      final deltaSeconds = listenTimeReportInterval.inSeconds;
       final sessionKey = _api.clientSessionId;
       if (_gradeLedgerSession != sessionKey) {
         _gradeLedgerSeconds = 0;
@@ -3006,7 +2990,7 @@ class PlayerController extends ChangeNotifier {
       _gradeLedgerSeconds = baseline + deltaSeconds;
       // 本地统计已由 _flushListenStats 独立累计，这里只清算上报水位。
       final stillPlaying = isPlaying && currentSong != null;
-      final remainder = _trackedListeningTime() - _listenTimeReportInterval;
+      final remainder = _trackedListeningTime() - listenTimeReportInterval;
       _pendingListenTime = remainder > Duration.zero
           ? remainder
           : Duration.zero;
@@ -3560,7 +3544,7 @@ class PlayerController extends ChangeNotifier {
       } else if (song.source == SongSource.local) {
         url = song.id;
       } else {
-        final playUrl = await _resolvePlayUrl(song);
+        final (playUrl, _) = await _resolvePlayUrl(song, requestSerial);
         if (requestSerial != _playRequestSerial) return;
         if (playUrl.url.isEmpty) return;
         url = playUrl.url;
