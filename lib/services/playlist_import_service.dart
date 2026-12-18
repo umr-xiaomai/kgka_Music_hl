@@ -9,6 +9,7 @@ class PlaylistImportProgress {
     this.duplicates = 0,
     this.unmatched = const [],
     this.failed = const [],
+    this.unconfirmed = const [],
   });
 
   final int processed;
@@ -16,6 +17,7 @@ class PlaylistImportProgress {
   final int duplicates;
   final List<String> unmatched;
   final List<String> failed;
+  final List<String> unconfirmed;
 }
 
 class PlaylistImportService {
@@ -58,6 +60,8 @@ class PlaylistImportService {
     final hashes = existingHashes.map((hash) => hash.toLowerCase()).toSet();
     final unmatched = <String>[];
     final failed = <String>[];
+    final unconfirmed = <String>[];
+    final pendingHashes = <String>{};
     var processed = 0;
     var added = 0;
     var duplicates = 0;
@@ -67,6 +71,7 @@ class PlaylistImportService {
       duplicates: duplicates,
       unmatched: List.unmodifiable(unmatched),
       failed: List.unmodifiable(failed),
+      unconfirmed: List.unmodifiable(unconfirmed),
     );
     for (final track in tracks) {
       if (shouldCancel()) break;
@@ -80,9 +85,19 @@ class PlaylistImportService {
         } else {
           // Do not time out a write: its outcome would be unknown, and a retry
           // could add it twice. Stop requests take effect after it finishes.
-          await _api.addSongsToPlaylist(listId, [song]);
-          hashes.add(song.hash.toLowerCase());
-          added++;
+          final hash = song.hash.toLowerCase();
+          if (pendingHashes.contains(hash)) {
+            unconfirmed.add(track.displayName);
+          } else {
+            try {
+              await _api.addSongsToPlaylist(listId, [song]);
+              hashes.add(hash);
+              added++;
+            } on PlaylistWriteUnconfirmed {
+              pendingHashes.add(hash);
+              unconfirmed.add(track.displayName);
+            }
+          }
         }
       } catch (_) {
         failed.add(track.displayName);

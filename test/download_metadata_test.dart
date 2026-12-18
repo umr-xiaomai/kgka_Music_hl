@@ -88,6 +88,29 @@ void main() {
       },
     );
 
+    test('$extension 从隔离基线生成独立成品，保留输入和已有歌词', () async {
+      final original = await File(
+        'test/fixtures/lyrics.$extension',
+      ).copy('${temporary.path}/original.$extension');
+      final before = await original.readAsBytes();
+      final originalLrc = await File(
+        '${temporary.path}/original.lrc',
+      ).writeAsString('外部歌词');
+      final output = File('${temporary.path}/tagged.$extension');
+      final result = await DownloadMetadataWriter.write(
+        sourcePath: original.path,
+        filePath: output.path,
+        song: song,
+        lyricsText: lrc,
+        saveLyricsFile: true,
+      );
+      expect(result.tagsWritten, isTrue);
+      expect(await original.readAsBytes(), before);
+      expect(await originalLrc.readAsString(), '外部歌词');
+      expect(readMetadata(output).title, song.title);
+      expect(await File('${temporary.path}/tagged.lrc').readAsString(), lrc);
+    });
+
     test(
       '$extension round trips Unicode album, timed lyrics and front cover',
       () async {
@@ -222,6 +245,27 @@ void main() {
     },
   );
 
+  test('跨越多个复制块的 MP3 仅移除旧标签，最后一个音频字节不丢失', () async {
+    final audio = File('${temporary.path}/large.mp3');
+    final frames = Uint8List(512 * 1024 + 3);
+    for (var i = 0; i < frames.length; i++) {
+      frames[i] = i % 251;
+    }
+    frames.setAll(0, [0xff, 0xfb, 0x90, 0x64]);
+    await audio.writeAsBytes(frames);
+    await audio.writeAsBytes([
+      ...ascii.encode('TAG'),
+      ...Uint8List(125),
+    ], mode: FileMode.append);
+    expect(
+      await Id3TagWriter.injectMetadata(filePath: audio.path, song: song),
+      isTrue,
+    );
+    final offset = (await inspectAudioFile(audio.path)).offset;
+    final bytes = await audio.readAsBytes();
+    expect(Uint8List.sublistView(bytes, offset), frames);
+  });
+
   test('UTF-16 ID3 replaces a stale non-Unicode ID3v1 album trailer', () async {
     final audio = File('${temporary.path}/song.mp3');
     final frames = [0xff, 0xfb, 0x90, 0x64, ...List<int>.filled(32, 0)];
@@ -235,6 +279,23 @@ void main() {
     final offset = (await inspectAudioFile(audio.path)).offset;
     expect(bytes.sublist(offset), frames);
     expect(readMetadata(audio).album, song.albumName);
+  });
+
+  test('写入标签期间出现同名外部歌词时保留原文', () async {
+    final audio = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${temporary.path}/late.mp3');
+    final personal = await File(
+      '${temporary.path}/late.lrc',
+    ).writeAsString('自用歌词');
+    final result = await DownloadMetadataWriter.write(
+      filePath: audio.path,
+      song: song,
+      lyricsText: lrc,
+      saveLyricsFile: true,
+    );
+    expect(await personal.readAsString(), '自用歌词');
+    expect(result.sidecarWritten, isFalse);
   });
 
   test(

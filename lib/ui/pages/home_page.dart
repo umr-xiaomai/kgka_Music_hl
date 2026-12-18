@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/app_section.dart';
@@ -158,7 +159,10 @@ class _HomePageState extends State<HomePage> {
       _hasAutoPlayed = true;
       return;
     }
-    if (!widget.player.autoPlayOnStartupEnabled) return;
+    if (!widget.player.autoPlayOnStartupEnabled ||
+        !widget.player.canStartAutomatically) {
+      return;
+    }
     final songs = data.daily.songs;
     if (songs.isEmpty) {
       // 推荐歌单不可用（无网/无缓存）时的降级：预加载上次播放的歌曲。
@@ -178,14 +182,16 @@ class _HomePageState extends State<HomePage> {
     // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final delay = Platform.isWindows
+      final delay = !kIsWeb && Platform.isWindows
           ? const Duration(milliseconds: 300)
           : Duration.zero;
       Future<void>.delayed(delay, () {
         if (!mounted) return;
         // 二次校验：等待期间用户可能已手动开始播放或关闭开关。
         if (!widget.player.autoPlayOnStartupEnabled) return;
-        if (widget.player.isPlaying) return;
+        if (widget.player.isPlaying || !widget.player.canStartAutomatically) {
+          return;
+        }
         widget.player.playSong(
           songs.first,
           queue: List<Song>.of(songs),

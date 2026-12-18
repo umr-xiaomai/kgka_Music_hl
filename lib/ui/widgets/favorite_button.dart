@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/music_api.dart';
 import 'toast.dart';
 
 /// 收藏按钮的两种形态：
@@ -42,6 +43,8 @@ class FavoriteAction {
     }
     try {
       await auth.toggleLike(song);
+    } on PlaylistWriteUnconfirmed catch (error) {
+      if (context.mounted) Toast.info(error.message);
     } catch (_) {
       if (!context.mounted) return;
       Toast.error('操作失败，请稍后重试');

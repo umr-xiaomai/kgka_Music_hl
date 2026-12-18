@@ -13,15 +13,16 @@ typedef _Block = ({int type, Uint8List bytes});
 class FlacTagWriter {
   static Future<bool> injectMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     Uint8List? coverBytes,
     String? lyricsText,
   }) async {
     final temporary = File('$filePath.tag.tmp');
     try {
-      final format = await inspectAudioFile(filePath);
+      final format = await inspectAudioFile(sourcePath ?? filePath);
       if (format.format != AudioFileFormat.flac) return false;
-      final file = File(filePath);
+      final file = File(sourcePath ?? filePath);
       final reader = await file.open();
       final blocks = <_Block>[];
       late int audioOffset;

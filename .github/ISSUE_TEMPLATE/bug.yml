@@ -1,0 +1,39 @@
+name: 缺陷报告
+description: 记录能复现的问题、受影响的使用场景和预期结果
+body:
+  - type: markdown
+    attributes:
+      value: 请移除账号、验证码、令牌、私有链接和个人文件路径。涉及文件丢失时，请保留现场，避免在原文件上反复测试。
+  - type: input
+    id: environment
+    attributes:
+      label: 环境与版本
+      description: 设备、操作系统、应用版本和安装来源。升级后出现的问题请同时填写上一版本。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 从哪里进入，做了哪些操作
+      description: 说明起始状态和操作顺序。若偶发，请写最后一次出现时的条件。
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么
+      description: 可附脱敏截图、短录屏或日志片段。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      description: 应看到或听到什么，哪些数据应该保留？
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响范围和恢复办法
+      description: 出现频率、是否阻碍继续使用、有没有临时解决办法。

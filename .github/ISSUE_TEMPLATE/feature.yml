@@ -1,0 +1,22 @@
+name: 功能与交互建议
+description: 从使用场景描述希望解决的问题
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 想完成什么操作
+      description: 在什么设备和页面使用？现在在哪里遇到困难？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 怎样判断改进有效
+      description: 从一个具体例子描述操作前后的变化，以及哪些现有行为需要保留。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 已尝试的办法与限制
+      description: 可补充替代方案、离线或权限限制、手势冲突和脱敏示意图。

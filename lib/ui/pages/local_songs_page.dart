@@ -53,11 +53,16 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
   }
 
   Future<void> _requestPermission() async {
+    final downloads = widget.player.downloadController;
     final granted = await widget.localMusic.requestPermission();
-    if (granted) {
-      Toast.success('授权成功，正在扫描本地音乐');
-    } else {
+    if (granted) await downloads?.rescanDownloads();
+    if (!mounted) return;
+    if (!granted) {
       Toast.error('未授予音频访问权限');
+    } else if (widget.localMusic.scanFailed) {
+      Toast.error('已授权，但未能读取本地音乐');
+    } else {
+      Toast.success('扫描完成');
     }
   }
 
@@ -248,8 +253,13 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                       IconButton(
                         tooltip: '重新扫描',
                         onPressed: () async {
-                          await widget.localMusic.scanLocalMusic();
-                          Toast.success('扫描完成');
+                          final ok = await widget.localMusic.scanLocalMusic();
+                          if (!mounted) return;
+                          if (ok) {
+                            Toast.success('扫描完成');
+                          } else {
+                            Toast.error('扫描失败，请检查音频权限后重试');
+                          }
                         },
                         icon: const Icon(Icons.refresh_rounded),
                       ),

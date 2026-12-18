@@ -26,9 +26,13 @@ class _IdlePlayer extends Fake implements AudioPlayer {
   @override
   int? get androidAudioSessionId => null;
   @override
-  Duration get position => Duration.zero;
+  Duration position = Duration.zero;
   @override
   bool get playing => false;
+  @override
+  ProcessingState get processingState => ProcessingState.ready;
+  @override
+  Future<void> seek(Duration? position, {int? index}) async {}
   @override
   Future<void> setSpeed(double speed) async {}
   @override
@@ -45,6 +49,56 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  test('暂停时清空其他歌曲立即同步系统媒体队列下标', () async {
+    final engine = _IdlePlayer();
+    final handler = MusicAudioHandler(player: engine);
+    addTearDown(handler.close);
+    const other = Song(id: '2', hash: 'OTHER', title: '另一首', artist: '歌手');
+    await handler.setSongQueue(
+      queueSongs: [other, _song],
+      queueIndex: 1,
+      currentSong: _song,
+    );
+    expect(handler.playbackState.value.queueIndex, 1);
+    engine.position = const Duration(milliseconds: 1491);
+    await handler.setSongQueue(
+      queueSongs: [_song],
+      queueIndex: 0,
+      currentSong: _song,
+    );
+    expect(handler.queue.value.single.id, 'HASH');
+    expect(handler.playbackState.value.queueIndex, 0);
+    expect(handler.playbackState.value.updatePosition, engine.position);
+    expect(handler.playbackState.value.playing, isFalse);
+  });
+
+  test('暂停调整歌词补偿后车载标题立即跟随当前行', () async {
+    final handler = MusicAudioHandler(player: _IdlePlayer());
+    final controller = PlayerController(MusicApi(ApiClient()), handler);
+    await controller.settingsRestored;
+    addTearDown(controller.dispose);
+    await handler.setSongQueue(
+      queueSongs: [_song],
+      queueIndex: 0,
+      currentSong: _song,
+    );
+    controller.currentSong = _song;
+    controller.lyrics = const [
+      LyricLine(time: Duration.zero, text: '第一句'),
+      LyricLine(time: Duration(seconds: 3), text: '第二句'),
+    ];
+    controller.position = const Duration(milliseconds: 3100);
+    await controller.setBluetoothLyricsEnabled(true);
+    expect(handler.mediaItem.value!.title, '第二句');
+    await controller.setLyricOffsetMs(500);
+    expect(controller.activeLyricIndex, 0);
+    expect(handler.mediaItem.value!.title, '第一句');
+    expect(handler.mediaItem.value!.extras!['currentLyric'], '第一句');
+    await controller.seek(const Duration(seconds: 4));
+    expect(handler.mediaItem.value!.title, '第二句');
+    expect(controller.isPlaying, isFalse);
+  });
 
   test(
     'AVRCP title updates immediately and queue refresh keeps current lyric',

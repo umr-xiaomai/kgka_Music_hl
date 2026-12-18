@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../core/lyric_timeline.dart';
 import '../../models/music_models.dart';
 import '../../services/cover_service.dart';
 import '../../services/lyric_converter.dart';
@@ -200,17 +201,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _showQueue(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: PlayerQueueView(
-          player: widget.player,
-          auth: widget.auth,
-          onSongSelected: () => Navigator.of(context).pop(),
-        ),
-      ),
-    );
+    showPlayerQueue(context, player: widget.player, auth: widget.auth);
   }
 }
 
@@ -575,7 +566,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
     _lastSystemUiLandscape = landscape;
     // 仅在 Android 上保持沉浸式全屏；iOS 上重置 SystemUiMode 会污染状态栏前景色，
     // 由本页的 StatusBarOverlay（及全局 _SystemUiOverlay）负责状态栏样式。
-    if (Platform.isAndroid) {
+    if (!kIsWeb && Platform.isAndroid) {
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
           return;
@@ -1278,7 +1269,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     _loadLyricPreferences();
     _lyricController = LyricController();
     _lyricController.setOnTapLineCallback((position) {
-      widget.player.seek(position);
+      unawaited(widget.player.seek(widget.player.lyricSeekTarget(position)));
     });
     _lyricController.isSelectingNotifier.addListener(_onSelectingChanged);
     // 车机全屏布局下，歌词并非由父级 rebuild 传入（_PlayerPage 仅在
@@ -1702,16 +1693,6 @@ class _TopBar extends StatelessWidget {
               ),
             ),
         ],
-        SongSheetAction(
-          icon: Icons.queue_music_rounded,
-          title: '下一首',
-          isGrid: true,
-          onTap: () => addSongToQueueWithFeedback(
-            context: context,
-            player: player,
-            song: song,
-          ),
-        ),
         // List actions
         SongSheetAction(
           icon: Icons.info_outline_rounded,
@@ -1974,19 +1955,6 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
   }
 }
 
-int _activeLyricIndexFor(List<LyricLine> lyrics, Duration position) {
-  if (lyrics.isEmpty) return -1;
-  var index = 0;
-  for (var i = 0; i < lyrics.length; i++) {
-    if (position >= lyrics[i].time) {
-      index = i;
-    } else {
-      break;
-    }
-  }
-  return index;
-}
-
 class _PosterLyricPreview extends StatefulWidget {
   const _PosterLyricPreview({
     required this.player,
@@ -2017,7 +1985,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     _positionNotifier.value = widget.player.lyricPosition;
     _lastLyrics = widget.player.lyrics;
     _lastIsPreparing = widget.player.isPreparing;
-    _currentIndex = _activeLyricIndexFor(_lastLyrics, _positionNotifier.value);
+    _currentIndex = lyricIndexAt(_lastLyrics, _positionNotifier.value);
     _ticker = Ticker(_onTick);
     widget.player.addListener(_syncTicker);
     _syncTicker();
@@ -2051,7 +2019,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
       _lastLyrics = widget.player.lyrics;
       _lastIsPreparing = widget.player.isPreparing;
       _positionNotifier.value = widget.player.lyricPosition;
-      _currentIndex = _activeLyricIndexFor(
+      _currentIndex = lyricIndexAt(
         _lastLyrics,
         _positionNotifier.value,
       );
@@ -2086,7 +2054,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     if (lyrics.isEmpty) return;
     final newPos = widget.player.lyricPosition;
     _positionNotifier.value = newPos;
-    final newIndex = _activeLyricIndexFor(lyrics, newPos);
+    final newIndex = lyricIndexAt(lyrics, newPos);
     // 只有换行时才调用 setState 重建组件树，避免卡拉OK逐字进度每帧全量 rebuild
     if (newIndex != _currentIndex) {
       setState(() {
@@ -2118,7 +2086,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
 
     final index = _currentIndex >= 0 && _currentIndex < lyrics.length
         ? _currentIndex
-        : _activeLyricIndexFor(lyrics, _positionNotifier.value);
+        : lyricIndexAt(lyrics, _positionNotifier.value);
     final current = lyrics[index];
     final next = index + 1 < lyrics.length ? lyrics[index + 1] : null;
     final currentStyle = Theme.of(context).textTheme.titleLarge!.copyWith(
@@ -2609,13 +2577,8 @@ class _LyricViewportState extends State<_LyricViewport> {
     super.dispose();
   }
 
-  Duration _seekTarget(Duration time) {
-    final target = time + Duration(milliseconds: widget.player.lyricOffsetMs);
-    return target.isNegative ? Duration.zero : target;
-  }
-
   void _jumpToLine(Duration time) {
-    unawaited(widget.player.seek(_seekTarget(time)));
+    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
     _lyricController.stopSelection();
   }
 
@@ -2789,7 +2752,9 @@ class _LyricViewportState extends State<_LyricViewport> {
                   return const SizedBox.shrink();
                 }
                 final line = lyrics[index];
-                final time = formatDuration(_seekTarget(line.time));
+                final time = formatDuration(
+                  widget.player.lyricSeekTarget(line.time),
+                );
                 final anchorY =
                     _lyricController.anchorPositionNotifier.value > 0
                     ? _lyricController.anchorPositionNotifier.value
@@ -3236,14 +3201,14 @@ class _Controls extends StatefulWidget {
 
 class _ControlsState extends State<_Controls> {
   late bool _isPlaying;
-  late PlaybackMode _playbackMode;
+  late String _playbackModeLabel;
   late bool _isBuffering;
 
   @override
   void initState() {
     super.initState();
     _isPlaying = widget.player.isPlaying;
-    _playbackMode = widget.player.playbackMode;
+    _playbackModeLabel = widget.player.playbackModeLabel;
     _isBuffering = widget.player.isBuffering;
     widget.player.addListener(_onPlayerChanged);
   }
@@ -3254,7 +3219,7 @@ class _ControlsState extends State<_Controls> {
     if (oldWidget.player != widget.player) {
       oldWidget.player.removeListener(_onPlayerChanged);
       _isPlaying = widget.player.isPlaying;
-      _playbackMode = widget.player.playbackMode;
+      _playbackModeLabel = widget.player.playbackModeLabel;
       _isBuffering = widget.player.isBuffering;
       widget.player.addListener(_onPlayerChanged);
     }
@@ -3268,15 +3233,15 @@ class _ControlsState extends State<_Controls> {
 
   void _onPlayerChanged() {
     final newIsPlaying = widget.player.isPlaying;
-    final newPlaybackMode = widget.player.playbackMode;
+    final newPlaybackMode = widget.player.playbackModeLabel;
     final newIsBuffering = widget.player.isBuffering;
 
     if (newIsPlaying != _isPlaying ||
-        newPlaybackMode != _playbackMode ||
+        newPlaybackMode != _playbackModeLabel ||
         newIsBuffering != _isBuffering) {
       setState(() {
         _isPlaying = newIsPlaying;
-        _playbackMode = newPlaybackMode;
+        _playbackModeLabel = newPlaybackMode;
         _isBuffering = newIsBuffering;
       });
     }
@@ -3327,19 +3292,10 @@ class _ControlsState extends State<_Controls> {
           children: [
             SizedBox.square(
               dimension: edgeButtonSize,
-              child: IconButton(
-                tooltip: widget.player.playbackModeLabel,
+              child: PlaybackModeButton(
+                player: widget.player,
                 color: color,
                 iconSize: edgeIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  widget.player.cyclePlaybackMode();
-                  Toast.show(
-                    '已切换到${widget.player.playbackModeLabel}',
-                    duration: const Duration(milliseconds: 1100),
-                  );
-                },
-                icon: Icon(_playbackModeIcon(_playbackMode)),
               ),
             ),
             SizedBox(width: gap),
@@ -3410,14 +3366,6 @@ class _ControlsState extends State<_Controls> {
         );
       },
     );
-  }
-
-  IconData _playbackModeIcon(PlaybackMode mode) {
-    return switch (mode) {
-      PlaybackMode.playlistLoop => Icons.repeat_rounded,
-      PlaybackMode.shuffle => Icons.shuffle_rounded,
-      PlaybackMode.singleLoop => Icons.repeat_one_rounded,
-    };
   }
 }
 

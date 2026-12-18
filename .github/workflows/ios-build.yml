@@ -60,15 +60,15 @@ jobs:
           restore-keys: |
             pods-${{ runner.os }}-
 
-      - name: Install dependencies
-        run: flutter pub get
-
       # 重建 iOS 工程（保证 Xcode 工程与当前 Flutter 版本匹配），
       # 并补上“后台音频播放”权限（音乐类 App 必需）
       - name: Recreate iOS project
         run: |
-          rm -rf ios/
-          flutter create --platforms=ios .
+          # 在临时目录生成，防止示例测试和模板锁文件覆盖被验证的源码。
+          scaffold=$(mktemp -d)
+          flutter create --platforms=ios --no-pub "$scaffold/kgka_music_hl"
+          mv ios "$scaffold/ios-original"
+          mv "$scaffold/kgka_music_hl/ios" ios
           # Flutter 3.47.x 的 _missingDevelopmentTeam() 通过
           # buildSettings.containsKey('DEVELOPMENT_TEAM') 判断是否有 Team，
           # 而 flutter create 未指定 team 时该键根本不存在，会偶发误报
@@ -84,6 +84,9 @@ jobs:
           # 应用显示名称改为「KA Music」（iOS 工程每次都会重建，故在此设置）
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName KA Music" ios/Runner/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string KA Music" ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName KA Music" ios/Runner/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleName string KA Music" ios/Runner/Info.plist
+
+      - name: Check dependencies, analyze and test
+        run: bash tool/check.sh
 
       # 替换 AppIcon：用 lib/assets/logo.png（1024x1024）生成全部 iOS 图标尺寸。
       # flutter create 重建工程后 AppIcon 是 Flutter 默认图标，这里用 sips（macOS
@@ -128,7 +131,7 @@ jobs:
           export CODE_SIGNING_REQUIRED=NO
           export CODE_SIGN_IDENTITY=""
           export DEVELOPMENT_TEAM=""
-          flutter build ios --release --no-codesign
+          flutter build ios --release --no-codesign --no-pub
 
       # 将生成的 Runner.app 打包成未签名 .ipa（Payload 目录 + zip）
       - name: Package unsigned IPA
@@ -159,14 +162,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 自动清理：只保留最近 10 个 workflow run（含本次），删除更早的历史构建。
+      # 只清理 iOS 工作流本身的早期运行记录，保留其他平台的验证证据。
       # 每次构建完成后运行，避免手动清理。Release 附带的 IPA 不受影响。
       - name: Cleanup old workflow runs (keep latest 10)
         shell: bash
         run: |
           # 按时间倒序列出所有 run id（最新在前）
           RUN_IDS=$(gh api \
-            "repos/${{ github.repository }}/actions/runs?per_page=100&page=1" \
+            "repos/${{ github.repository }}/actions/workflows/ios-build.yml/runs?per_page=100&page=1" \
             --jq '.workflow_runs[].id' | sort -rn | head -100)
           COUNT=0
           for ID in $RUN_IDS; do

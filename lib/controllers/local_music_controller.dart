@@ -52,7 +52,7 @@ class LocalMusicController extends ChangeNotifier {
 
   Future<void> _init() async {
     await _loadExcludedFolders();
-    await _checkPermission();
+    await refreshPermission();
   }
 
   Future<void> _loadExcludedFolders() async {
@@ -107,40 +107,44 @@ class LocalMusicController extends ChangeNotifier {
     _songs = FolderFilter.filterSongs(_rawSongs, _excludedFolders);
   }
 
-  Future<void> _checkPermission() async {
-    if (!Platform.isAndroid) return;
+  bool _requesting = false;
+  bool _scanFailed = false;
+  bool get scanFailed => _scanFailed;
+
+  /// 从系统设置返回时只处理权限变化，避免每次切回前台都扫描媒体库。
+  Future<bool> refreshPermission() async {
+    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
     try {
       final granted = await _channel.invokeMethod<bool>('hasPermission') ?? false;
+      if (_requesting || granted == _hasPermission) return false;
       _hasPermission = granted;
       notifyListeners();
-      if (_hasPermission) {
-        await scanLocalMusic();
-      }
+      if (granted) await scanLocalMusic();
+      return true;
     } catch (e) {
       debugPrint('Error checking audio permission: $e');
-    }
-  }
-
-  Future<bool> requestPermission() async {
-    if (!Platform.isAndroid) return false;
-    try {
-      final granted = await _channel.invokeMethod<bool>('requestPermission') ?? false;
-      _hasPermission = granted;
-      notifyListeners();
-      if (_hasPermission) {
-        await scanLocalMusic();
-      }
-      return granted;
-    } catch (e) {
-      debugPrint('Error requesting audio permission: $e');
       return false;
     }
   }
 
-  Future<void> scanLocalMusic() async {
-    if (!Platform.isAndroid) return;
-    if (!_hasPermission) return;
+  Future<bool> requestPermission() async {
+    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
+    _requesting = true;
+    try {
+      _hasPermission = await _channel.invokeMethod<bool>('requestPermission') ?? false;
+      notifyListeners();
+      if (_hasPermission) await scanLocalMusic();
+      return _hasPermission;
+    } catch (e) {
+      debugPrint('Error requesting audio permission: $e');
+      return false;
+    } finally {
+      _requesting = false;
+    }
+  }
 
+  Future<bool> scanLocalMusic() async {
+    if (kIsWeb || !Platform.isAndroid || !_hasPermission || _isScanning) return false;
     _isScanning = true;
     notifyListeners();
 
@@ -172,12 +176,16 @@ class LocalMusicController extends ChangeNotifier {
 
       _rawSongs = list;
       _applyFolderFilter();
+      _scanFailed = false;
+      return true;
     } catch (e) {
+      _scanFailed = true;
       debugPrint('Error scanning local music: $e');
+      return false;
+    } finally {
+      _isScanning = false;
+      notifyListeners();
     }
-
-    _isScanning = false;
-    notifyListeners();
   }
 
   /// 记录文件父目录的原始大小写显示名（规范化路径作 key）。
@@ -194,7 +202,7 @@ class LocalMusicController extends ChangeNotifier {
 
   /// 获取本地歌曲的专辑封面字节数据（带缓存）。
   Future<Uint8List?> getAlbumArt(String albumId) async {
-    if (!Platform.isAndroid) return null;
+    if (kIsWeb || !Platform.isAndroid) return null;
     if (_albumArtCache.containsKey(albumId)) {
       return _albumArtCache[albumId];
     }

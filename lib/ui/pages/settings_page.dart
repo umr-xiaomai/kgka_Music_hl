@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../widgets/liquid_glass_ui.dart';
@@ -185,7 +186,7 @@ class SettingsPage extends StatelessWidget {
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
                           title: '增加听歌时长',
-                          subtitle: '每播放 30 分钟自动同步一次',
+                          subtitle: '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
@@ -281,13 +282,13 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        SettingsTile(
+                        if (!kIsWeb) SettingsTile(
                           icon: Icons.storage_rounded,
                           title: '缓存管理',
                           subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
                           onTap: () => _showCacheManagement(context),
                         ),
-                        const SettingsDivider(),
+                        if (!kIsWeb) const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.dns_rounded,
                           title: 'API 服务器地址',
@@ -300,7 +301,7 @@ class SettingsPage extends StatelessWidget {
                         SettingsTile(
                           icon: Icons.receipt_long_rounded,
                           title: '运行日志与诊断',
-                          subtitle: '查看实时日志、排查异常及导出日志文件',
+                          subtitle: kIsWeb ? '查看和复制当前运行日志' : '查看实时日志、排查异常及导出日志文件',
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => const LogViewerPage(),
@@ -531,7 +532,7 @@ class SettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '留空则使用默认地址',
+                '仅用于酷狗主站，留空使用默认地址。网易云使用独立代理。',
                 style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
                   color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
                 ),
@@ -642,6 +643,23 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
   void initState() {
     super.initState();
     _loadSizes();
+  }
+
+  Future<void> _changeDownloadDir(String? path) async {
+    final downloads = widget.downloads;
+    if (downloads == null) return;
+    try {
+      await downloads.setCustomDownloadDir(path);
+      await _loadSizes();
+      if (!mounted) return;
+      if (downloads.partialScan) {
+        Toast.info('目录已保存，部分文件无法读取');
+      } else {
+        Toast.success(path == null ? '已恢复默认下载目录' : '已更改下载目录');
+      }
+    } catch (_) {
+      if (mounted) Toast.error('未能保存下载目录');
+    }
   }
 
   Future<void> _loadSizes() async {
@@ -951,9 +969,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                       if (_customDownloadDir != null)
                         TextButton(
                           onPressed: () async {
-                            await widget.downloads?.setCustomDownloadDir(null);
-                            await _loadSizes();
-                            Toast.success('已恢复默认下载目录');
+                            await _changeDownloadDir(null);
                           },
                           child: const Text(
                             '恢复默认',
@@ -964,11 +980,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         onPressed: () async {
                           final selected = await FilePicker.getDirectoryPath();
                           if (selected != null && selected.isNotEmpty) {
-                            await widget.downloads?.setCustomDownloadDir(
-                              selected,
-                            );
-                            await _loadSizes();
-                            Toast.success('已更改下载目录');
+                            await _changeDownloadDir(selected);
                           }
                         },
                         child: const Text(

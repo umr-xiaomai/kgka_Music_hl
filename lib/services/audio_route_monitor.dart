@@ -24,6 +24,8 @@ bool isMediaOutput(AudioDevice device) {
   };
 }
 
+bool _isSco(AudioDevice device) => device.type == AudioDeviceType.bluetoothSco;
+
 /// 音频路由快照：某一时刻「媒体输出走哪里」的安全归类。
 ///
 /// 不直接暴露设备列表，只暴露闸门关心的三个信号：
@@ -42,27 +44,26 @@ class AudioRouteSnapshot {
     this.hasExternalOutput = false,
     this.hasCallOnlyBluetooth = false,
     this.externalDeviceIds = const {},
-  });
+  }) : _scoIds = const {};
 
   /// 无路由信息（平台不支持/查询失败）。闸门不做路由拦截。
-  const AudioRouteSnapshot.unknown()
-    : known = false,
-      hasExternalOutput = false,
-      hasCallOnlyBluetooth = false,
-      externalDeviceIds = const {};
+  const AudioRouteSnapshot.unknown() : this(known: false);
 
   /// 从 audio_session 报告的设备集合派生快照。
-  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) {
-    final external = devices.where(isMediaOutput).toSet();
-    final hasSco = devices.any((d) => d.type == AudioDeviceType.bluetoothSco);
-    return AudioRouteSnapshot(
-      known: true,
-      hasExternalOutput: external.isNotEmpty,
-      hasCallOnlyBluetooth: hasSco && external.isEmpty,
-      externalDeviceIds: external.map((d) => d.id).toSet(),
-    );
-  }
+  factory AudioRouteSnapshot.fromDevices(Set<AudioDevice> devices) =>
+      AudioRouteSnapshot._devices(
+        devices.where(isMediaOutput).map((d) => d.id).toSet(),
+        devices.where(_isSco).map((d) => d.id).toSet(),
+      );
 
+  // SCO 表示通话设备存在，不能据此推断通话开始或结束。媒体输出和
+  // 通话端点可能分别移除，即使两者共存也要保留各自的标识。
+  AudioRouteSnapshot._devices(this.externalDeviceIds, this._scoIds)
+    : known = true,
+      hasExternalOutput = externalDeviceIds.isNotEmpty,
+      hasCallOnlyBluetooth = externalDeviceIds.isEmpty && _scoIds.isNotEmpty;
+
+  final Set<String> _scoIds;
   final bool known;
   final bool hasExternalOutput;
   final bool hasCallOnlyBluetooth;
@@ -152,6 +153,9 @@ class AudioRouteMonitor {
   StreamSubscription<void>? _noisySub;
   StreamSubscription<AudioDevicesChangedEvent>? _devicesChangedSub;
   Timer? _removalDebounce;
+  final _pendingAdditions = <String>{};
+  final _pendingRemovals = <String>{};
+  int _querySerial = 0;
   Timer? _additionConfirm;
   AudioSession? _session;
   bool _disposed = false;
@@ -169,6 +173,15 @@ class AudioRouteMonitor {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  /// 播放会话已配置时先接入系统断连信号，不等待或依赖设备枚举。
+  /// 独立启动的路由监听器仍只在枚举成功后订阅。
+  void listenForDisconnect(AudioSession session) {
+    if (_disposed) return;
+    _noisySub ??= session.becomingNoisyEventStream.listen((_) {
+      _handleBecomingNoisy();
+    });
+  }
+
   /// 启动监听并获取初始快照。
   Future<void> start() async {
     if (_disposed || !_isSupportedPlatform) return;
@@ -176,10 +189,8 @@ class AudioRouteMonitor {
       final session = await _sessionProvider();
       if (_disposed) return;
 
-      // 设备枚举是本监听唯一的硬前提：Android API 23 以下 audio_session 的
-      // getDevices() 直接抛 `Requires API level 23`。枚举失败时**整体放弃**，
-      // 不订阅任何 stream —— 订阅后会走设备事件回调并在内部再次枚举，
-      // 在低版本上变成无法从应用层捕获的未处理异常，反复刷屏。
+      // 枚举失败时不新增订阅，避免设备事件反复触发失败查询。
+      final initialSerial = _querySerial;
       final AudioRouteSnapshot initial;
       try {
         initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
@@ -193,16 +204,15 @@ class AudioRouteMonitor {
       if (_disposed) return;
       // 枚举成功后才认定 session 可用：此后的 refresh() 才允许查询设备。
       _session = session;
-      _current = initial;
+      // 枚举期间收到断连通知时，迟到的初始快照不能恢复旧输出。
+      if (initialSerial == _querySerial) _current = initial;
       _changesController.add(AudioRouteChange(
         snapshot: _current,
         reason: AudioRouteChangeReason.snapshot,
         context: 'initial',
       ));
 
-      _noisySub = session.becomingNoisyEventStream.listen((_) {
-        _handleBecomingNoisy();
-      });
+      listenForDisconnect(session);
 
       _devicesChangedSub =
           session.devicesChangedEventStream.listen((event) {
@@ -223,7 +233,11 @@ class AudioRouteMonitor {
   void _handleBecomingNoisy() {
     if (_disposed) return;
     debugPrint('[KA Music][route] becomingNoisy received');
+    _querySerial++;
     _additionConfirm?.cancel();
+    _removalDebounce?.cancel();
+    _pendingRemovals.clear();
+    _pendingAdditions.clear();
     _emitAbandoned('becomingNoisy');
   }
 
@@ -235,30 +249,48 @@ class AudioRouteMonitor {
       'removed=${event.devicesRemoved.map((d) => d.type.name).join(',')}',
     );
     final removedExternal = event.devicesRemoved.any(isMediaOutput);
-    final addedOutput = event.devicesAdded.any((d) => d.isOutput);
-
+    final addedOutput = event.devicesAdded.any(isMediaOutput);
+    final scoChanged =
+        event.devicesAdded.any(_isSco) || event.devicesRemoved.any(_isSco);
+    if (scoChanged) {
+      // 设备增删事件先于系统枚举更新。仅更新限制，不发出暂停或恢复信号。
+      final ids = _current._scoIds.toSet()
+        ..removeAll(event.devicesRemoved.where(_isSco).map((d) => d.id))
+        ..addAll(event.devicesAdded.where(_isSco).map((d) => d.id));
+      _current = AudioRouteSnapshot._devices(_current.externalDeviceIds, ids);
+      _changesController.add(
+        AudioRouteChange(
+          snapshot: _current,
+          reason: AudioRouteChangeReason.snapshot,
+          context: 'sco-changed',
+        ),
+      );
+    }
+    // 仅通话端点变化不能打断正在进行的媒体断连检查或重连确认。
+    if (!removedExternal && !addedOutput) return;
+    _querySerial++;
+    _additionConfirm?.cancel();
     if (removedExternal) {
-      // 兜底通道：becomingNoisy 缺席时靠它暂停。
-      // 以设备事件为权威剔除被移除的外部输出（getDevices 与事件竞态时
-      // 不可靠）；短防抖合并同一断开动作产生的多条事件。
-      _additionConfirm?.cancel();
+      // 同一轮断开可能拆成多次回调。通话设备出现不能撤销媒体断连。
+      _pendingRemovals.addAll(
+        event.devicesRemoved.where(isMediaOutput).map((d) => d.id),
+      );
+      _pendingAdditions.removeAll(_pendingRemovals);
       _removalDebounce?.cancel();
       _removalDebounce = Timer(const Duration(milliseconds: 60), () {
         if (_disposed) return;
-        _applyRemoval(
-          event.devicesRemoved.where(isMediaOutput).map((d) => d.id).toSet(),
-        );
+        _applyRemoval(_pendingRemovals);
+        _pendingRemovals.clear();
       });
-      return;
     }
 
-    if (addedOutput) {
-      // 设备出现 ≠ 路由生效：防抖后再查询并确认。
-      _removalDebounce?.cancel();
-      _additionConfirm?.cancel();
+    _pendingAdditions.addAll(
+      event.devicesAdded.where(isMediaOutput).map((d) => d.id),
+    );
+    if (_pendingAdditions.isNotEmpty) {
       _additionConfirm = Timer(confirmationDelay, () {
         if (_disposed) return;
-        unawaited(_confirmAddition());
+        unawaited(_refreshSnapshot(additions: _pendingAdditions.toSet()));
       });
     }
   }
@@ -273,13 +305,7 @@ class AudioRouteMonitor {
       '[KA Music][route] applyRemoval removed=${removedIds.join(',')} '
       'remaining=${remaining.length}',
     );
-    final snapshot = AudioRouteSnapshot(
-      known: true,
-      hasExternalOutput: remaining.isNotEmpty,
-      hasCallOnlyBluetooth:
-          remaining.isNotEmpty ? false : _current.hasCallOnlyBluetooth,
-      externalDeviceIds: remaining,
-    );
+    final snapshot = AudioRouteSnapshot._devices(remaining, _current._scoIds);
     _current = snapshot;
     _changesController.add(AudioRouteChange(
       snapshot: snapshot,
@@ -290,30 +316,10 @@ class AudioRouteMonitor {
     ));
   }
 
-  Future<void> _confirmAddition() async {
-    final snapshot = await _refreshSnapshot(
-      reason: AudioRouteChangeReason.snapshot,
-    );
-    if (_disposed) return;
-    debugPrint(
-      '[KA Music][route] addition confirmed -> ${snapshot.short}',
-    );
-    if (snapshot.known && snapshot.hasExternalOutput) {
-      _changesController.add(AudioRouteChange(
-        snapshot: snapshot,
-        reason: AudioRouteChangeReason.ready,
-        context: 'addition-confirmed',
-      ));
-    }
-  }
-
   void _emitAbandoned(String context) {
-    final snapshot = AudioRouteSnapshot(
-      known: _current.known,
-      hasExternalOutput: false,
-      hasCallOnlyBluetooth: _current.hasCallOnlyBluetooth,
-      externalDeviceIds: const {},
-    );
+    final snapshot = _current.known
+        ? AudioRouteSnapshot._devices(const {}, _current._scoIds)
+        : const AudioRouteSnapshot.unknown();
     _current = snapshot;
     _changesController.add(AudioRouteChange(
       snapshot: snapshot,
@@ -322,33 +328,52 @@ class AudioRouteMonitor {
     ));
   }
 
-  Future<AudioRouteSnapshot> _refreshSnapshot(
-      {required AudioRouteChangeReason reason}) async {
+  Future<AudioRouteSnapshot> _refreshSnapshot({Set<String>? additions}) async {
     final session = _session;
-    if (session == null) return _current;
+    if (session == null || _disposed) return _current;
+    final serial = ++_querySerial;
+    final before = _current;
     try {
-      final snapshot = AudioRouteSnapshot.fromDevices(
-        await session.getDevices(),
-      );
-      if (_disposed) return _current;
-      debugPrint('[KA Music][route] refresh -> ${snapshot.short}');
+      final devices = await session.getDevices();
+      if (_disposed || serial != _querySerial) return _current;
+      // 媒体重连只确认已知或刚加入的设备。查询期间如有 SCO 事件，
+      // 采用事件更新后的通话端点，仍使用查询结果判断媒体输出是否丢失。
+      final reported = AudioRouteSnapshot.fromDevices(devices);
+      final mediaIds = additions == null
+          ? reported.externalDeviceIds
+          : reported.externalDeviceIds.intersection({
+              ..._current.externalDeviceIds,
+              ...additions,
+            });
+      final snapshot = additions == null && identical(before, _current)
+          ? reported
+          : AudioRouteSnapshot._devices(mediaIds, _current._scoIds);
       _current = snapshot;
-      _changesController.add(AudioRouteChange(
-        snapshot: snapshot,
-        reason: reason,
-        context: 'refresh',
-      ));
+      final ready =
+          additions != null &&
+          snapshot.externalDeviceIds.any(additions.contains);
+      _changesController.add(
+        AudioRouteChange(
+          snapshot: snapshot,
+          reason: ready
+              ? AudioRouteChangeReason.ready
+              : AudioRouteChangeReason.snapshot,
+          context: ready ? 'addition-confirmed' : 'refresh',
+        ),
+      );
       return snapshot;
     } catch (error) {
       debugPrint('[KA Music][route] refresh failed: $error');
       return _current;
+    } finally {
+      if (additions != null && serial == _querySerial) {
+        _pendingAdditions.clear();
+      }
     }
   }
 
   /// 手动触发一次快照刷新（前台切换/播放前校验用）。
-  Future<AudioRouteSnapshot> refresh() => _refreshSnapshot(
-        reason: AudioRouteChangeReason.snapshot,
-      );
+  Future<AudioRouteSnapshot> refresh() => _refreshSnapshot();
 
   void dispose() {
     _disposed = true;

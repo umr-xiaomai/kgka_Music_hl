@@ -58,6 +58,8 @@ class ImportApi extends MusicApi {
   List<Song> candidates = [candidate];
   final added = <Song>[];
   bool failAdd = false;
+  bool unknown = false;
+  int writes = 0;
   final requestedListIds = <String>[];
   Future<List<Song>>? delayedSearch;
   @override
@@ -68,6 +70,8 @@ class ImportApi extends MusicApi {
   }) async => delayedSearch ?? candidates;
   @override
   Future<void> addSongsToPlaylist(String listId, List<Song> songs) async {
+    writes++;
+    if (unknown) throw PlaylistWriteUnconfirmed();
     if (failAdd) throw StateError('write failed');
     requestedListIds.add(listId);
     added.addAll(songs);
@@ -335,6 +339,21 @@ void main() {
       expect(result.processed, 2);
     },
   );
+
+  test('写入结果不确定时，同一批的重复曲目不再发请求', () async {
+    final api = ImportApi()..unknown = true;
+    final result = await PlaylistImportService(api).import(
+      listId: '1',
+      tracks: [sourceTrack, sourceTrack],
+      existingHashes: {},
+      onProgress: (_) {},
+      shouldCancel: () => false,
+    );
+    expect(api.writes, 1);
+    expect(result.unconfirmed, hasLength(2));
+    expect(result.failed, isEmpty);
+    expect(result.added, 0);
+  });
 
   test('cancel while searching prevents a subsequent write', () async {
     final search = Completer<List<Song>>();

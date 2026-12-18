@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -444,7 +445,7 @@ class _LogViewerPageState extends State<LogViewerPage> {
                             icon: const Icon(Icons.copy_rounded, size: 16),
                             label: const Text('复制日志'),
                           ),
-                          FilledButton.icon(
+                          if (!kIsWeb) FilledButton.icon(
                             onPressed: _isExporting
                                 ? null
                                 : _handleExportToFile,

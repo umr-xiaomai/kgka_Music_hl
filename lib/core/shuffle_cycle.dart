@@ -40,6 +40,31 @@ class ShuffleCycle<T> {
     }
   }
 
+  /// 队列自己维护跨模式历史时，仅借用抽取轮次。预选不消费，
+  /// 以便加载失败、被中断或被更新请求取代后仍可重试。
+  T? preview({T? current}) {
+    if (_remaining.isNotEmpty) return _remaining.last;
+    final item = _drawFromRemaining(current: current);
+    if (item != null) _remaining.add(item);
+    return item;
+  }
+
+  Iterable<T> get remaining => _remaining;
+
+  void consume(T item) => _remaining.remove(item);
+
+  /// 补全、移除时保持原轮次，只有新增曲目参与补抽。
+  void reconcile(Iterable<T> items, {Iterable<T>? restored}) {
+    final updated = items.toSet();
+    final additions = updated.difference(_items.toSet()).toList()
+      ..shuffle(_random);
+    _remaining = [
+      if (restored == null) ...additions,
+      ...(restored ?? _remaining).where(updated.contains),
+    ];
+    _items = updated.toList();
+  }
+
   void markPlayed(T item) {
     _remaining.removeWhere((candidate) => candidate == item);
     if (_historyIndex >= 0 &&

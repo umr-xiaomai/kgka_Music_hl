@@ -52,3 +52,39 @@ Future<({AudioFileFormat format, int offset})> inspectAudioFile(
     await reader.close();
   }
 }
+
+/// 下载、目录恢复共用的内容检查。扩展名或 HTTP 200 本身不能证明是音频。
+Future<String?> audioExtension(File file) async {
+  final info = await inspectAudioFile(file.path);
+  final length = await file.length();
+  if (info.format == AudioFileFormat.mp3 && length - info.offset >= 24) {
+    return 'mp3';
+  }
+  if (info.format == AudioFileFormat.flac && length - info.offset > 42) {
+    return 'flac';
+  }
+  if (length < 16) return null;
+  final header = await file.open();
+  try {
+    final bytes = await header.read(16);
+    final signature = String.fromCharCodes(bytes);
+    if (signature.startsWith('RIFF') && signature.startsWith('WAVE', 8)) {
+      return 'wav';
+    }
+    if (signature.startsWith('OggS')) return 'ogg';
+    if (signature.startsWith('MAC ')) return 'ape';
+    if (signature.startsWith('ftyp', 4) &&
+        const [
+          'M4A ',
+          'M4B ',
+          'isom',
+          'mp42',
+        ].contains(signature.substring(8, 12))) {
+      return 'm4a';
+    }
+    if (bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0) return 'aac';
+    return null;
+  } finally {
+    await header.close();
+  }
+}

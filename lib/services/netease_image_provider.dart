@@ -39,6 +39,11 @@ class NeteaseImageProvider extends ImageProvider<NeteaseImageProvider> {
     NeteaseImageProvider key,
     ImageDecoderCallback decode,
   ) {
+    if (kIsWeb) {
+      // 浏览器自行管理 User-Agent 和 Referer。
+      final image = NetworkImage(key.url, scale: key.scale);
+      return image.loadImage(image, decode);
+    }
     return MultiFrameImageStreamCompleter(
       codec: _loadAsync(key, decode),
       scale: key.scale,
@@ -56,9 +61,7 @@ class NeteaseImageProvider extends ImageProvider<NeteaseImageProvider> {
     final Uri resolved = Uri.base.resolve(key.url);
     final HttpClientRequest request = await _httpClient.getUrl(resolved);
     // 关键：用 set 覆盖，不能用 add，否则会出现两个 User-Agent
-    request.headers.set(HttpHeaders.userAgentHeader, userAgent);
-    request.headers.set(HttpHeaders.refererHeader, 'https://music.163.com/');
-    request.headers.set(HttpHeaders.acceptHeader, 'image/*,*/*;q=0.8');
+    CoverService.imageHeaders.forEach(request.headers.set);
 
     final HttpClientResponse response = await request.close();
     if (response.statusCode != HttpStatus.ok) {

@@ -17,6 +17,7 @@ class _MonitorShim implements AudioSession {
   int noisySubscriptions = 0;
   int devicesChangedSubscriptions = 0;
   int getDevicesCalls = 0;
+  Completer<Set<AudioDevice>>? pendingDevices;
 
   /// 非 null 时 getDevices() 抛出该异常（模拟 API < 23）。
   Object? enumerationError;
@@ -29,6 +30,7 @@ class _MonitorShim implements AudioSession {
     getDevicesCalls++;
     final error = enumerationError;
     if (error != null) throw error;
+    if (pendingDevices != null) return pendingDevices!.future;
     return devices;
   }
 
@@ -156,6 +158,48 @@ void main() {
       session.close();
     });
 
+    test('两个设备连续移除，合并后只发送一次断连', () async {
+      final session = _MonitorShim()..devices = {_bt('a'), _wired};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      final events = <AudioRouteChange>[];
+      monitor.changes.listen(events.add);
+      for (final device in session.devices) {
+        session.devicesChanged.add(
+          AudioDevicesChangedEvent(
+            devicesAdded: const {},
+            devicesRemoved: {device},
+          ),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(monitor.current.externalDeviceIds, isEmpty);
+      expect(events.map((e) => e.reason), [AudioRouteChangeReason.abandoned]);
+    });
+
+    test('确认查询失败不能把旧设备当作重连证据', () async {
+      final session = _MonitorShim()..devices = {_wired};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      final events = <AudioRouteChange>[];
+      monitor.changes.listen(events.add);
+      session.enumerationError = StateError('设备暂不可用');
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_bt('a')},
+          devicesRemoved: const {},
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(session.getDevicesCalls, 2);
+      expect(
+        events.where((e) => e.reason == AudioRouteChangeReason.ready),
+        isEmpty,
+      );
+    });
+
     test('新输出设备出现后防抖确认为 ready（B5 修复）', () async {
       final session = _MonitorShim()..devices = {_speaker};
       final monitor = await _start(session);
@@ -184,6 +228,29 @@ void main() {
       session.close();
     });
 
+    test('断连后只加入 SCO，枚举仍报告旧媒体设备时不能当作重连', () async {
+      final session = _MonitorShim()..devices = {_bt('a')};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      final events = <AudioRouteChange>[];
+      monitor.changes.listen(events.add);
+      session.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_sco('s')},
+          devicesRemoved: const {},
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(monitor.current.hasExternalOutput, isFalse);
+      expect(
+        events.where((e) => e.reason == AudioRouteChangeReason.ready),
+        isEmpty,
+      );
+    });
+
     test('仅 SCO（通话通道）设备出现不产生 ready（B5 修复）', () async {
       final session = _MonitorShim()..devices = {_speaker};
       final monitor = await _start(session);
@@ -205,6 +272,88 @@ void main() {
       expect(monitor.current.isAmbiguous, isTrue);
       monitor.dispose();
       session.close();
+    });
+
+    test('初始枚举期间断连，迟到的设备列表不能恢复旧耳机', () async {
+      final session = _MonitorShim()
+        ..pendingDevices = Completer<Set<AudioDevice>>();
+      final monitor = AudioRouteMonitor(sessionProvider: () async => session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      monitor.listenForDisconnect(session);
+      final started = monitor.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(session.getDevicesCalls, 1);
+      session.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      session.pendingDevices!.complete({_bt('old')});
+      await started;
+      expect(monitor.current.hasExternalOutput, isFalse);
+    });
+
+    test('查询媒体输出期间移除 SCO，仍能识别媒体断连且不恢复旧通话端点', () async {
+      final session = _MonitorShim()..devices = {_bt('music'), _sco('call')};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      session.pendingDevices = Completer<Set<AudioDevice>>();
+      final result = monitor.refresh();
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: const {},
+          devicesRemoved: {_sco('call')},
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      session.pendingDevices!.complete({_speaker, _sco('call')});
+      final current = await result;
+      expect(current.hasExternalOutput, isFalse);
+      expect(current.isAmbiguous, isFalse);
+    });
+
+    test('多个通话端点依次移除，最后一个离开才解除限制且不发重连信号', () async {
+      final session = _MonitorShim()
+        ..devices = {_speaker, _sco('a'), _sco('b')};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      final events = <AudioRouteChange>[];
+      monitor.changes.listen(events.add);
+      for (final id in ['a', 'b']) {
+        // 模拟系统设备枚举滞后于移除事件。
+        session.devicesChanged.add(
+          AudioDevicesChangedEvent(
+            devicesAdded: const {},
+            devicesRemoved: {_sco(id)},
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        expect(monitor.current.isAmbiguous, id == 'a');
+        expect(monitor.current.hasExternalOutput, isFalse);
+      }
+      expect(events, isNotEmpty);
+      expect(
+        events.map((e) => e.reason),
+        everyElement(AudioRouteChangeReason.snapshot),
+      );
+    });
+
+    test('媒体蓝牙离开后只剩通话通道，保持外放保护', () async {
+      final session = _MonitorShim()
+        ..devices = {_speaker, _bt('music'), _sco('call')};
+      final monitor = await _start(session);
+      addTearDown(session.close);
+      addTearDown(monitor.dispose);
+      session.devices = {_speaker, _sco('call')};
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: const {},
+          devicesRemoved: {_bt('music')},
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(monitor.current.hasExternalOutput, isFalse);
+      expect(monitor.current.isAmbiguous, isTrue);
     });
 
     test('快照分类：SCO-only 为 ambiguous，A2DP 为外部输出', () {

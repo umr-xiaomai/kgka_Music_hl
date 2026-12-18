@@ -220,6 +220,11 @@ class CacheService {
     }
   }
 
+  static bool _isDataCache(String key) =>
+      key.startsWith('cache_') ||
+      key == 'ka_music_cached_playlists' ||
+      key.startsWith('ka_music_cached_playlists_');
+
   /// 获取所有数据缓存的总大小（字节）。
   ///
   /// 统计文件缓存的实际占用，并叠加首选项中尚未迁移的旧缓存体积。
@@ -228,8 +233,7 @@ class CacheService {
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys()) {
-        if (key.startsWith('cache_') ||
-            key.startsWith('ka_music_cached_playlists')) {
+        if (_isDataCache(key)) {
           final value = prefs.getString(key);
           if (value != null) {
             total += value.length * 2; // UTF-16 每字符约 2 字节
@@ -245,19 +249,19 @@ class CacheService {
     var n = await _canUseFileStore() ? await _store.count() : 0;
     try {
       final prefs = await SharedPreferences.getInstance();
-      n += prefs.getKeys().where((key) => key.startsWith('cache_')).length;
+      n += prefs.getKeys().where(_isDataCache).length;
     } catch (_) {}
     return n;
   }
 
-  /// 清除所有数据缓存（保留用户歌单索引等必要数据）。
+  /// 清除数据缓存和旧版歌单镜像，保留凭据、队列和音频。
   Future<void> clearAllCache() async {
     if (await _canUseFileStore()) await _store.clear();
     try {
       final prefs = await SharedPreferences.getInstance();
       final keys = prefs.getKeys().toList();
       for (final key in keys) {
-        if (key.startsWith('cache_')) {
+        if (_isDataCache(key)) {
           await prefs.remove(key);
         }
       }

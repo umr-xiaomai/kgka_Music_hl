@@ -1,0 +1,194 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/core/api_client.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _OfflineApi extends MusicApi {
+  _OfflineApi() : super(ApiClient());
+  @override
+  Future<PlayUrl> songUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+    bool hashOnly = false,
+  }) async => throw const SocketException('offline');
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const key = 'ka_music_downloads_index';
+  const track = Song(
+    id: '1',
+    title: '歌曲',
+    artist: '歌手',
+    hash: '0123456789abcdef0123456789abcdef',
+  );
+  const other = Song(
+    id: '2',
+    title: '歌曲',
+    artist: '歌手',
+    hash: '222222222222222222222289abcdef',
+  );
+  const quality = AudioQuality.standard;
+  late Directory root;
+  late Directory dir;
+  late SharedPreferences prefs;
+  late DownloadService service;
+  late DownloadController controller;
+  Future<File> seed(String name) =>
+      File('test/fixtures/lyrics.mp3').copy('${dir.path}/$name');
+  Map<String, dynamic> row(Song song, File file) => {
+    'song': song.toCache(),
+    'filePath': file.path,
+    'quality': quality.apiValue,
+  };
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('ka_library_');
+    dir = await Directory('${root.path}/KA Music').create();
+    SharedPreferences.setMockInitialValues({
+      'settings.custom_download_dir': dir.path,
+    });
+    prefs = await SharedPreferences.getInstance();
+    service = DownloadService();
+    controller = DownloadController(service, _OfflineApi());
+  });
+  tearDown(() async {
+    service.dispose();
+    await root.delete(recursive: true);
+  });
+  test('空索引恢复旧文件，可离线播放，重复扫描不重复，清空不删旧歌', () async {
+    final old = await seed('歌手-歌曲.mp3');
+    await seed(service.fileNameFor(track, quality));
+    await seed('bad.mp3.part');
+    await File('${dir.path}/error.mp3').writeAsString('not music');
+    await File('${dir.path}/old.lrc').writeAsString('lyrics');
+    await controller.initialize();
+    expect(controller.downloadedSongs, hasLength(2));
+    await controller.setCustomDownloadDir(dir.path);
+    expect(controller.downloadedSongs, hasLength(2));
+    final song = controller.downloadedSongs.firstWhere((s) => s.id == old.path);
+    expect(song.source, SongSource.local);
+    expect(await controller.localPathFor(song, quality), old.path);
+    expect(controller.isDownloaded(other), isFalse);
+    await controller.deleteDownload(song);
+    await controller.clearAllDownloads();
+    expect(old.existsSync(), isTrue);
+    expect(controller.downloadedSongs, hasLength(2));
+  });
+  test('旧索引首次观察后同路径换歌，重启不能恢复错误绑定，重新下载不跳过', () async {
+    final file = await seed('legacy.mp3');
+    await prefs.setString(key, jsonEncode([row(track, file)]));
+    await controller.initialize();
+    expect(await controller.localPathFor(track, quality), file.path);
+    await File('test/fixtures/lyrics.flac').copy(file.path);
+    await controller.rescanDownloads();
+    expect(controller.isDownloaded(track), isFalse);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(jsonDecode(prefs.getString(key)!).single['ownership'], isNull);
+    final next = DownloadController(service, _OfflineApi());
+    await next.initialize();
+    expect(await next.localPathFor(track, quality), isNull);
+    expect(next.downloadEntries.single.discovered, isTrue);
+    expect((await next.enqueueBatch([track], quality)).failed, 1);
+    expect(await file.exists(), isTrue);
+  });
+
+  for (final clear in [false, true]) {
+    test('旧索引${clear ? "清空" : "单删"}只移除记录，重扫和重启后保留音频与自有歌词', () async {
+      final audio = await seed('legacy.mp3');
+      final lrc = await File('${dir.path}/legacy.lrc').writeAsString('我的歌词');
+      await prefs.setString(key, jsonEncode([row(track, audio)]));
+      await controller.initialize();
+      expect(controller.isDownloaded(track), isTrue);
+      final replaced = await File('test/fixtures/lyrics.flac').copy(audio.path);
+      final bytes = await replaced.readAsBytes();
+      if (clear) {
+        await controller.clearAllDownloads();
+      } else {
+        await controller.deleteDownload(track);
+      }
+      expect(await audio.readAsBytes(), bytes);
+      expect(await lrc.readAsString(), '我的歌词');
+      expect(jsonDecode(prefs.getString(key)!), isEmpty);
+      expect(controller.isDownloaded(track), isFalse);
+      expect(controller.downloadEntries.single.discovered, isTrue);
+      final restarted = DownloadController(service, _OfflineApi());
+      await restarted.initialize();
+      expect(restarted.downloadEntries.single.discovered, isTrue);
+      expect(restarted.downloadedSongs.single.id, audio.path);
+      await restarted.clearAllDownloads();
+      expect(await audio.readAsBytes(), bytes);
+    });
+  }
+  test('索引损坏只跳过异常项，切换路径不漏算旧文件', () async {
+    final a = await seed('a.mp3'), b = await seed('b.mp3');
+    await prefs.setString(
+      key,
+      jsonEncode([
+        row(track, a),
+        {'song': null},
+        row(other, b),
+      ]),
+    );
+    await controller.initialize();
+    expect(controller.isDownloaded(other), isTrue);
+    expect(controller.downloadedSongs, hasLength(2));
+    final next = await Directory('${root.path}/next').create();
+    await controller.setCustomDownloadDir(next.path);
+    expect(
+      await controller.getDownloadDirSize(),
+      await a.length() + await b.length(),
+    );
+    await controller.deleteDownload(track);
+    expect(jsonDecode(prefs.getString(key)!), hasLength(1));
+    expect(b.existsSync(), isTrue);
+  });
+  test('目录暂不可用后恢复原始歌曲身份，文件移走后批量下载不误跳过', () async {
+    final a = await seed('a.mp3');
+    await prefs.setString(key, jsonEncode([row(track, a)]));
+    final away = await dir.rename('${root.path}/away');
+    await controller.initialize();
+    expect(await controller.localPathFor(track, quality), isNull);
+    expect(jsonDecode(prefs.getString(key)!), hasLength(1));
+    await away.rename(dir.path);
+    await controller.setCustomDownloadDir(dir.path);
+    expect(await controller.localPathFor(track, quality), a.path);
+    await a.rename('${dir.path}/renamed.mp3');
+    final result = await controller.enqueueBatch([track], quality);
+    expect(result.skipped, 0);
+    expect(result.failed, 1);
+    await controller.setCustomDownloadDir(dir.path);
+    expect(controller.downloadedSongs.single.source, SongSource.local);
+  });
+  test('原路径恢复后覆盖失败的重试，重新以原始身份离线播放', () async {
+    final song = await seed('return.mp3');
+    await prefs.setString(key, jsonEncode([row(track, song)]));
+    final away = await dir.rename('${root.path}/away');
+    await controller.initialize();
+    await controller.download(track, quality);
+    expect(controller.entryFor(track)?.status, DownloadStatus.failed);
+    await away.rename(dir.path);
+    await controller.rescanDownloads();
+    expect(await controller.localPathFor(track, quality), song.path);
+    expect(controller.downloadEntries, hasLength(1));
+    expect(controller.partialScan, isFalse);
+  });
+  test('未挂载的自定义目录不能提示扫描成功，目录恢复后清除警告', () async {
+    final away = await dir.rename('${root.path}/away');
+    await controller.initialize();
+    expect(controller.partialScan, isTrue);
+    await away.rename(dir.path);
+    final file = await seed('back.mp3');
+    await controller.rescanDownloads();
+    expect(controller.partialScan, isFalse);
+    expect(controller.downloadedSongs.single.id, file.path);
+    await file.rename('${dir.path}/moved.mp3');
+    await controller.rescanDownloads();
+    expect(controller.downloadedSongs.single.id, '${dir.path}/moved.mp3');
+  });
+}

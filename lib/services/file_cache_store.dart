@@ -76,6 +76,7 @@ class FileCacheStore {
   }
 
   Future<Directory?> _tryDirectory() async {
+    if (kIsWeb) return null;
     try {
       return await _ensureDirectory();
     } catch (error) {

@@ -9,6 +9,12 @@ import '../models/app_version.dart';
 import '../models/music_models.dart';
 import 'qq_playlist_service.dart';
 
+/// 写入可能已生效。界面不能提示直接重试或当作明确拒绝。
+class PlaylistWriteUnconfirmed extends ApiException {
+  PlaylistWriteUnconfirmed({super.statusCode})
+    : super('未能确认歌单操作结果，请先刷新歌单再决定是否重试');
+}
+
 class MusicApi {
   MusicApi(this._client);
 
@@ -21,9 +27,7 @@ class MusicApi {
 
   void setSession(LoginSession? session) {
     if (session == null) {
-      _client.token = null;
-      _client.t1 = null;
-      _client.sessionId = null;
+      _client.clearSession();
       return;
     }
     _client.token = session.token;
@@ -278,6 +282,7 @@ class MusicApi {
   }) async {
     final hasPlaybackFeedback =
         hash != null || songId != null || playtime != null;
+    final generation = _client.sessionGeneration;
     final raw = await _client.get('/personal/fm', {
       'mode': 'normal',
       'songPoolId': 0,
@@ -290,6 +295,7 @@ class MusicApi {
         'remainSongCnt': 0,
       },
     });
+    if (generation != _client.sessionGeneration) throw ApiException('会话已切换');
     final json = asMap(raw);
     final songs = <Song>[];
     final identities = <String>{};
@@ -498,12 +504,14 @@ class MusicApi {
 
   /// 获取服务端继续播放信息。
   Future<LatestListenResult> latestListenSongs({int pageSize = 30}) async {
+    final generation = _client.sessionGeneration;
     final json = asMap(
       await _client.post(
         '/lastest/songs/listen',
         query: {'pagesize': pageSize},
       ),
     );
+    if (generation != _client.sessionGeneration) throw ApiException('会话已切换');
     return LatestListenResult.fromJson(asMap(json['data']));
   }
   Future<VipReceiveHistory> vipReceiveHistory() async {
@@ -1151,31 +1159,31 @@ class MusicApi {
       await _client.post(
         '/playlist/external/parse',
         body: {'sourceText': sourceText},
+        timeout: const Duration(minutes: 2),
       ),
     );
     return ExternalPlaylistParseResult.fromJson(json);
   }
 
   Future<void> createPlaylist(String name, {bool private = false}) async {
-    final result = await _client.post(
+    await _writePlaylist(
       '/playlist/create',
       query: {'name': name, 'type': private ? 1 : 0},
     );
-    _checkPlaylistMutation(result);
   }
 
   Future<void> collectPlaylist({
     required String name,
     required String globalCollectionId,
   }) async {
-    await _client.post(
+    await _writePlaylist(
       '/playlist/add',
       query: {'name': name, 'list_create_gid': globalCollectionId},
     );
   }
 
   Future<void> deletePlaylist(String listId) async {
-    await _client.post('/playlist/del', query: {'listid': listId});
+    await _writePlaylist('/playlist/del', query: {'listid': listId});
   }
 
   Future<void> addToPlaylist(String listId, Song song) async {
@@ -1184,21 +1192,59 @@ class MusicApi {
 
   Future<void> addSongsToPlaylist(String listId, List<Song> songs) async {
     if (songs.isEmpty) return;
-    final result = await _client.post(
+    await _writePlaylist(
       '/playlist/tracks/add',
       body: {'listId': listId, 'songs': songs.map(_songAddPayload).toList()},
     );
-    _checkPlaylistMutation(result);
   }
 
-  void _checkPlaylistMutation(dynamic result) {
-    final json = asMap(result);
-    if (asInt(json['status']) == 0 ||
-        json['success'] == false ||
-        (asInt(json['error_code']) ?? 0) != 0 ||
-        (json['code'] != null && ![0, 200].contains(asInt(json['code'])))) {
-      throw ApiException('歌单操作失败${_failureSuffix(json)}');
+  // 写入可能已落库，网络中断或 5xx 时不能自动重放。
+  Future<void> _writePlaylist(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) async {
+    final dynamic result;
+    try {
+      result = await _client.postEnvelope(
+        path,
+        query: query,
+        body: body,
+        retry: false,
+      );
+    } on http.ClientException {
+      throw PlaylistWriteUnconfirmed();
+    } on ApiException catch (error) {
+      if ((error.statusCode ?? 0) < 500) rethrow;
+      throw PlaylistWriteUnconfirmed(statusCode: error.statusCode);
     }
+
+    // 代理与音源可能各自返回状态。外层成功不代表内层也接受了写入。
+    var confirmed = false;
+    for (final value in [result, asMap(result)['data']]) {
+      if (value == false) throw ApiException('歌单操作失败');
+      if (value == true) confirmed = true;
+      if (value is! Map) continue;
+      final json = asMap(value);
+      final status = asInt(json['status']);
+      final code = asInt(json['code']);
+      final errorCode = asInt(json['error_code'] ?? json['errorCode']);
+      if ((json['status'] != null && status != 1) ||
+          json['success'] == false ||
+          (errorCode != null && errorCode != 0) ||
+          (json['code'] != null && code != 0 && code != 200)) {
+        throw ApiException('歌单操作失败${_failureSuffix(json)}');
+      }
+      if (status == 1 ||
+          json['success'] == true ||
+          errorCode == 0 ||
+          code == 0 ||
+          code == 200 ||
+          asString(json['listid']) != null) {
+        confirmed = true;
+      }
+    }
+    if (!confirmed) throw PlaylistWriteUnconfirmed();
   }
 
   Future<void> removeFromPlaylist(String listId, Song song) async {
@@ -1206,16 +1252,15 @@ class MusicApi {
   }
 
   Future<void> removeSongsFromPlaylist(String listId, List<Song> songs) async {
-    final fileIds = songs
-        .map((song) => song.id)
-        .where((id) => id.isNotEmpty)
-        .join(',');
-    if (fileIds.isEmpty) return;
-    final result = await _client.post(
+    if (songs.isEmpty) return;
+    if (songs.any((song) => song.id.trim().isEmpty)) {
+      throw ApiException('缺少歌单曲目标识，请刷新歌单');
+    }
+    final fileIds = songs.map((song) => song.id).join(',');
+    await _writePlaylist(
       '/playlist/tracks/del',
       query: {'listid': listId, 'fileids': fileIds},
     );
-    _checkPlaylistMutation(result);
   }
 
   Map<String, Object?> _songAddPayload(Song song) {
@@ -1326,35 +1371,47 @@ class MusicApi {
     return result;
   }
 
+  // 两个音源都可能用 HTTP 200 返回失败。先核对响应状态，再读取列表，
+  // 避免将拒绝、错误页或缺失字段当成正常的零命中。
+  List<dynamic> _searchItems(Object? response, String type) {
+    final data = unwrapData(response);
+    final nested = asMap(data)['result'];
+    final result = nested is Map ? nested : data;
+    for (final value in {response, data, result}) {
+      if (value is! Map) continue;
+      final status = asInt(value['status']);
+      final code = asInt(value['code']);
+      final error = asInt(
+        value['error_code'] ?? value['errorCode'] ?? value['errcode'],
+      );
+      if (status == 0 ||
+          (status ?? 0) >= 400 ||
+          (code ?? 0) >= 300 ||
+          (error ?? 0) != 0 ||
+          value['success'] == false) {
+        throw ApiException('搜索服务暂时不可用');
+      }
+    }
+    if (result is List) return result;
+    final json = asMap(result);
+    final items = json['${type}s'] ?? json[type] ?? json['lists'];
+    if (items is List) return items;
+    if (asInt(json['${type}Count'] ?? json['total']) == 0) return const [];
+    throw const FormatException('缺少搜索结果列表');
+  }
+
   Future<List<Song>> searchSongs(
     String keywords, {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final raw = await _client.get('/search', {
+    final raw = await _client.getEnvelope('/search', {
       'keywords': keywords,
       'page': page,
       'pagesize': pageSize,
       'type': 'song',
     });
-    if (kDebugMode) {
-      debugPrint('[KA Music][search] keywords="$keywords"');
-      debugPrint('[KA Music][search] raw type: ${raw.runtimeType}');
-      if (raw is List) {
-        debugPrint('[KA Music][search] list length: ${raw.length}');
-      } else if (raw is Map) {
-        debugPrint('[KA Music][search] map keys: ${raw.keys.toList()}');
-      }
-    }
-    // API returns either a plain array or { songs: [...] }
-    final List songs;
-    if (raw is List) {
-      songs = raw;
-    } else {
-      final json = asMap(raw);
-      songs = asList(json['songs'] ?? json['song'] ?? json['lists']);
-    }
-    return songs
+    return _searchItems(raw, 'song')
         .whereType<Map<String, dynamic>>()
         .map(Song.fromSearch)
         .where((song) => song.hash.isNotEmpty)
@@ -1369,21 +1426,13 @@ class MusicApi {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final raw = await _client.get('/search', {
+    final raw = await _client.getEnvelope('/search', {
       'keywords': keywords,
       'page': page,
       'pagesize': pageSize,
       'type': 'album',
     });
-    // API returns either a plain array or { albums: [...] }
-    final List albums;
-    if (raw is List) {
-      albums = raw;
-    } else {
-      final json = asMap(raw);
-      albums = asList(json['albums'] ?? json['album'] ?? json['lists']);
-    }
-    return albums
+    return _searchItems(raw, 'album')
         .whereType<Map<String, dynamic>>()
         .map(ArtistAlbum.fromJson)
         .where((album) => album.id.isNotEmpty)
@@ -1434,7 +1483,7 @@ class MusicApi {
 
     final dynamic raw;
     try {
-      final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
+      final uri = AppConfig.neteaseApi.replace(
         queryParameters: {'id': songId, 'br': '$br'},
         path: '/song/url',
       );
@@ -1584,7 +1633,7 @@ class MusicApi {
     int limit = 30,
     int offset = 0,
   }) async {
-    final baseUri = Uri.parse('https://wyy.music.api.hoilai.cn');
+    final baseUri = AppConfig.neteaseApi;
 
     // 1. 搜索获取歌曲 ID
     final searchUri = baseUri.replace(
@@ -1596,33 +1645,31 @@ class MusicApi {
         'type': '1',
       },
     );
-    final searchResponse = await _client.getRaw(searchUri);
-    final searchJson = asMap(searchResponse);
-    final rawSongs = asList(searchJson['result'] is Map
-        ? asMap(searchJson['result'])['songs']
-        : searchJson['songs']);
-    final ids = rawSongs
+    final searchResponse = await _client.getRawEnvelope(searchUri);
+    final matches = _searchItems(searchResponse, 'song');
+    if (matches.isEmpty) return const [];
+    final ids = matches
         .whereType<Map>()
         .map((item) => asInt(asMap(item)['id']))
         .whereType<int>()
         .where((id) => id > 0)
         .toList();
-    if (ids.isEmpty) return const [];
+    if (ids.isEmpty) throw const FormatException('缺少网易云歌曲 ID');
 
     // 2. 批量获取歌曲详情
     final detailUri = baseUri.replace(
       path: '/song/detail',
       queryParameters: {'ids': ids.join(',')},
     );
-    final detailResponse = await _client.getRaw(detailUri);
-    final detailJson = asMap(detailResponse);
-    final songsList = asList(detailJson['songs']);
-
-    return songsList
+    final detailResponse = await _client.getRawEnvelope(detailUri);
+    final songs = _searchItems(detailResponse, 'song')
         .whereType<Map<String, dynamic>>()
-        .map((item) => NetEaseSong.fromJson(item).toSong())
-        .where((song) => song.hash.isNotEmpty)
+        .map(NetEaseSong.fromJson)
+        .where((song) => song.id > 0)
+        .map((song) => song.toSong())
         .toList();
+    if (songs.isEmpty) throw const FormatException('缺少网易云歌曲详情');
+    return songs;
   }
 
   Future<List<LyricLine>> lyrics(Song song) async {
@@ -1657,7 +1704,7 @@ class MusicApi {
         : song.hash.replaceFirst('ne_', '');
     if (neteaseId.isEmpty) return const [];
     try {
-      final uri = Uri.parse('https://wyy.music.api.hoilai.cn').replace(
+      final uri = AppConfig.neteaseApi.replace(
         path: '/lyric',
         queryParameters: {'id': neteaseId},
       );

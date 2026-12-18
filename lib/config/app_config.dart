@@ -8,6 +8,8 @@ class AppConfig {
   static const appVersionCode = '400';
 
   static const _defaultApiBaseUrl = 'https://music.api.hoilai.cn';
+  // 网易云的路由和鉴权独立，不能沿用酷狗主站的服务器设置或会话。
+  static final neteaseApi = Uri.parse('https://wyy.music.api.hoilai.cn');
   static const _customBaseUrlKey = 'settings.custom_api_base_url';
 
   static const apiBaseUrl = String.fromEnvironment(

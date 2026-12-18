@@ -10,7 +10,7 @@ import '../../../controllers/player_controller.dart';
 import '../../widgets/artwork.dart';
 import 'rhythm_beat_engine.dart';
 
-/// 炫酷赛博朋克音游主页面（支持随时中途无缝进入、真实 24 频段 FFT 频谱、Fever 暴走、长键 Hold、金币 Bonus）
+/// 炫酷赛博朋克音游主页面（支持随时中途无缝进入、24 频段模拟频谱、Fever 暴走、长键 Hold、金币 Bonus）
 class RhythmGamePage extends StatefulWidget {
   const RhythmGamePage({
     super.key,
@@ -41,6 +41,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
   // 当前正在持握的长键
   BeatNode? _activeHoldNode;
+  int? _holdPointer;
 
   int _score = 0;
   int _combo = 0;
@@ -160,9 +161,9 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
 
     // 2. 长键 (Hold Note) 持续按压得分逻辑
-    if (_activeHoldNode != null) {
+    if (_activeHoldNode != null && widget.player.isPlaying) {
       final holdNode = _activeHoldNode!;
-      if (currentMsInt <= holdNode.endMs) {
+      if (currentMsInt < holdNode.endMs) {
         final multiplier = _isFeverActive ? 2 : 1;
         _score += 8 * multiplier;
         _addFeverEnergy(0.003);
@@ -171,17 +172,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
         final nodeX = MediaQuery.of(context).size.width * holdNode.xRatio;
         _spawnParticles(Offset(nodeX, hitLineY), count: 2, isSuper: _isFeverActive);
       } else {
-        holdNode.holdFinished = true;
-        _activeHoldNode = null;
-        final multiplier = _isFeverActive ? 2 : 1;
-        _score += 300 * multiplier;
-        _combo++;
-        if (_combo > _maxCombo) _maxCombo = _combo;
-        _addFeverEnergy(0.05);
-        _lastJudgment = '完成!';
-        _lastJudgmentColor = const Color(0xFF00FFCC);
-        _judgmentScale = 1.3;
-        HapticFeedback.mediumImpact();
+        _finishHold(holdNode);
       }
     }
 
@@ -232,9 +223,9 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     _lastJudgmentColor = const Color(0xFFFF3366);
     _judgmentScale = 1.35;
     _triggerShake(6.0);
-    if (_activeHoldNode != null) {
-      _activeHoldNode = null;
-    }
+    _activeHoldNode?.holdFinished = true;
+    _activeHoldNode = null;
+    _holdPointer = null;
   }
 
   void _triggerShake(double intensity) {
@@ -265,8 +256,35 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
   }
 
-  void _handleTap(TapDownDetails details) {
-    if (_isPaused || _isGameOver) return;
+  void _finishHold(BeatNode node) {
+    node.holdFinished = true;
+    _activeHoldNode = null;
+    _holdPointer = null;
+    _score += 300 * (_isFeverActive ? 2 : 1);
+    _combo++;
+    if (_combo > _maxCombo) _maxCombo = _combo;
+    _addFeverEnergy(0.05);
+    _lastJudgment = '完成!';
+    _lastJudgmentColor = const Color(0xFF00FFCC);
+    _judgmentScale = 1.3;
+    HapticFeedback.mediumImpact();
+  }
+
+  void _releaseHold(PointerEvent event) {
+    final node = _activeHoldNode;
+    if (node == null || event.pointer != _holdPointer || _isGameOver) return;
+    if (_gameTimeMs.round() >= node.endMs) {
+      _finishHold(node);
+    } else {
+      _onMiss();
+    }
+  }
+
+  void _handleTap(PointerDownEvent details) {
+    if (_isPaused || _isGameOver || _activeHoldNode != null ||
+        !widget.player.isPlaying) {
+      return;
+    }
 
     final currentMs = _gameTimeMs.round();
     final tapPos = details.localPosition;
@@ -319,6 +337,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
     if (closestNode.noteType == NoteType.hold) {
       _activeHoldNode = closestNode;
+      _holdPointer = details.pointer;
       _score += 300 * multiplier;
       _combo++;
       if (_combo > _maxCombo) _maxCombo = _combo;
@@ -446,24 +465,27 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       backgroundColor: const Color(0xFF06070C),
       body: Transform.translate(
         offset: _shakeOffset,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: _handleTap,
-          child: Stack(
+        child: Stack(
             children: [
-              // 1. 全粒子与 3D 跑道 Canvas 画布 (传入真实 24 频段音频 FFT 频谱数组)
+              // 画布接收按下、松开与取消，顶栏按钮不参与击打判定。
               Positioned.fill(
-                child: CustomPaint(
-                  painter: _RhythmGamePainter(
-                    beats: _beats,
-                    spectrumFrames: _spectrumFrames,
-                    gameTimeMs: _gameTimeMs,
-                    speedPxPerMs: _speedPxPerMs,
-                    stars: _stars,
-                    shockwaves: _shockwaves,
-                    particles: _particles,
-                    combo: _combo,
-                    isFeverActive: _isFeverActive,
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: _handleTap,
+                  onPointerUp: _releaseHold,
+                  onPointerCancel: _releaseHold,
+                  child: CustomPaint(
+                    painter: _RhythmGamePainter(
+                      beats: _beats,
+                      spectrumFrames: _spectrumFrames,
+                      gameTimeMs: _gameTimeMs,
+                      speedPxPerMs: _speedPxPerMs,
+                      stars: _stars,
+                      shockwaves: _shockwaves,
+                      particles: _particles,
+                      combo: _combo,
+                      isFeverActive: _isFeverActive,
+                    ),
                   ),
                 ),
               ),
@@ -839,6 +861,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
                                     _isFeverActive = false;
                                     _feverTimeMs = 0.0;
                                     _activeHoldNode = null;
+                                    _holdPointer = null;
                                     _isPaused = false;
                                     _isGameOver = false;
                                     _gameTimeMs = initialMs.toDouble();
@@ -863,14 +886,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
                   ),
                 ),
             ],
-          ),
         ),
       ),
     );
   }
 }
 
-/// 炫酷赛博朋克 Canvas 渲染器 (对齐真实 24 频段音频 FFT 频谱能量、长键 Hold 拖尾、金币 Bonus 星芒)
+/// 炫酷赛博朋克 Canvas 渲染器 (对齐24 频段模拟频谱能量、长键 Hold 拖尾、金币 Bonus 星芒)
 class _RhythmGamePainter extends CustomPainter {
   _RhythmGamePainter({
     required this.beats,

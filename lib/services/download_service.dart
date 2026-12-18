@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'download_metadata_writer.dart';
+import 'download_recovery.dart';
 import 'audio_file_format.dart';
 
 import '../config/app_config.dart';
@@ -27,6 +30,7 @@ class _PendingTask {
     this.onProgress,
   });
 
+  final cancelToken = CancelToken();
   final DownloadTaskKind kind;
   final Song song;
   final AudioQuality quality;
@@ -42,14 +46,42 @@ class _PendingTask {
 class DownloadService {
   DownloadService();
 
-  final Dio _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 15),
-    receiveTimeout: const Duration(minutes: 10),
-  ));
-  final Map<String, CancelToken> _cancelTokens = {};
+  final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(minutes: 10),
+    ),
+  );
+  final _active = <_PendingTask>{};
+  final _writing = <String>{};
+  final _activeDownloadPaths = <String, int>{};
+  final _activeCachePaths = <String, int>{};
   final int _maxConcurrent = AppConfig.maxConcurrentDownloads;
   int _running = 0;
   final List<_PendingTask> _queue = [];
+
+  /// 当前正在落盘或刚交付的手动下载路径，防止缓存清理误删。
+  Set<String> get activeDownloadPaths => _activeDownloadPaths.isEmpty
+      ? const {}
+      : Set.unmodifiable(_activeDownloadPaths.keys);
+
+  /// 当前正在落盘或刚交付的播放缓存路径，防止迟到旧任务误删新任务文件。
+  Set<String> get activeCachePaths => _activeCachePaths.isEmpty
+      ? const {}
+      : Set.unmodifiable(_activeCachePaths.keys);
+
+  void _retainActivePath(Map<String, int> targets, String path) {
+    targets[path] = (targets[path] ?? 0) + 1;
+  }
+
+  void _releaseActivePath(Map<String, int> targets, String path) {
+    final count = targets[path];
+    if (count == null || count <= 1) {
+      targets.remove(path);
+    } else {
+      targets[path] = count - 1;
+    }
+  }
 
   static const _customDownloadDirKey = 'settings.custom_download_dir';
 
@@ -65,14 +97,51 @@ class DownloadService {
 
   /// 设置自定义下载目录（传 null 或空重置为系统默认）。
   Future<void> setCustomDownloadDir(String? path) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = path == null || path.trim().isEmpty
+        ? await prefs.remove(_customDownloadDirKey)
+        : await prefs.setString(_customDownloadDirKey, path.trim());
+    if (!saved) throw StateError('无法保存下载目录');
+  }
+
+  static const _publicRoot =
+      '/storage/emulated/0/Download/${AppConfig.downloadDirName}';
+
+  /// 只读扫描不走 downloadDir()，避免在启动时弹出写入授权或创建目录。
+  Future<DownloadScan> discover(Set<String> known) async {
+    final custom = (await getCustomDownloadDir())?.trim();
+    final roots = <String>{
+      if (custom != null && custom.isNotEmpty)
+        Directory(custom).absolute.uri.normalizePath().toFilePath(),
+      if (Platform.isAndroid) _publicRoot,
+    };
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (path == null || path.isEmpty) {
-        await prefs.remove(_customDownloadDirKey);
-      } else {
-        await prefs.setString(_customDownloadDirKey, path);
-      }
-    } catch (_) {}
+      final docs = await getApplicationDocumentsDirectory();
+      roots.add('${docs.path}/${AppConfig.downloadDirName}');
+    } on Exception catch (error) {
+      debugPrint('[Download] 无法读取应用目录: $error');
+    }
+    if (roots.isEmpty) return (songs: <Song>[], partial: true);
+    final result = await scanDownloadFiles(roots, known);
+    if (custom != null &&
+        custom.isNotEmpty &&
+        !await Directory(custom).exists()) {
+      return (songs: result.songs, partial: true);
+    }
+    return result;
+  }
+
+  /// 设置页只显示当前可用的路径，只有实际下载才申请写权限。
+  Future<String> configuredDownloadPath() async {
+    final custom = (await getCustomDownloadDir())?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    if (Platform.isAndroid &&
+        (await Permission.manageExternalStorage.isGranted ||
+            await Permission.storage.isGranted)) {
+      return _publicRoot;
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    return '${docs.path}/${AppConfig.downloadDirName}';
   }
 
   /// 持久下载目录。
@@ -99,7 +168,7 @@ class DownloadService {
         // Android 10 及以下需要 WRITE_EXTERNAL_STORAGE
         final hasPermission = await _requestStoragePermission();
         if (hasPermission) {
-          final dir = Directory('/storage/emulated/0/Download/${AppConfig.downloadDirName}');
+          final dir = Directory(_publicRoot);
           if (!dir.existsSync()) {
             await dir.create(recursive: true);
           }
@@ -177,8 +246,10 @@ class DownloadService {
       AudioQuality.standard => '标准',
     };
     // 稳定歌曲标识：hash 唯一（网易云为 ne_<id>）；截取尾部避免文件名过长。
-    final identity = (song.hash.isNotEmpty ? song.hash : song.id)
-        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final identity = (song.hash.isNotEmpty ? song.hash : song.id).replaceAll(
+      RegExp(r'[^a-zA-Z0-9_-]'),
+      '',
+    );
     final shortId = identity.length > 10
         ? identity.substring(identity.length - 10)
         : identity;
@@ -247,8 +318,9 @@ class DownloadService {
     // 用户下载优先：插入队列头部之后（在其它下载任务之后、播放缓存之前）
     if (task.kind == DownloadTaskKind.download) {
       // 插入到第一个 playCache 任务之前
-      final firstPlayCache = _queue
-          .indexWhere((t) => t.kind == DownloadTaskKind.playCache);
+      final firstPlayCache = _queue.indexWhere(
+        (t) => t.kind == DownloadTaskKind.playCache,
+      );
       if (firstPlayCache >= 0) {
         _queue.insert(firstPlayCache, task);
       } else {
@@ -266,76 +338,205 @@ class DownloadService {
 
     final task = _queue.removeAt(0);
     _running++;
+    _active.add(task);
 
     try {
       final path = await _executeTask(task);
-      task.completer.complete(path);
+      final targets = task.kind == DownloadTaskKind.download
+          ? _activeDownloadPaths
+          : _activeCachePaths;
+      try {
+        task.completer.complete(path);
+      } finally {
+        // completer.complete 会先调度调用方续体接管路径，下一个微任务再释放保护。
+        scheduleMicrotask(() => _releaseActivePath(targets, path));
+      }
     } catch (error) {
       task.completer.completeError(error);
     } finally {
+      _active.remove(task);
       _running--;
       _processQueue();
     }
   }
 
   Future<String> _executeTask(_PendingTask task) async {
-    final key = cacheKeyFor(task.song, task.quality);
-    final fileName = fileNameFor(task.song, task.quality);
     final dir = task.kind == DownloadTaskKind.download
         ? await downloadDir()
         : await playCacheDir();
-    final targetPath = '${dir.path}/$fileName';
-    final partPath = '$targetPath.part';
-    final cancelToken = CancelToken();
-    _cancelTokens[key] = cancelToken;
-
+    if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
+    final target = '${dir.path}/${fileNameFor(task.song, task.quality)}';
+    final part = File('$target.part');
+    if (!_writing.add(part.path)) throw StateError('同名文件正在下载');
+    final validator = File('${part.path}.etag');
     try {
-      // 断点续传：检查已有 .part 文件大小
-      int startOffset = 0;
-      final partFile = File(partPath);
-      if (partFile.existsSync()) {
-        startOffset = await partFile.length();
+      await _receive(task, part, validator);
+      final ext = await audioExtension(part);
+      if (ext == null) {
+        await part.delete();
+        throw const FormatException('下载内容不是可识别的音频');
       }
-
-      final headers = <String, dynamic>{};
-      if (startOffset > 0) {
-        headers[HttpHeaders.rangeHeader] = 'bytes=$startOffset-';
+      final stem = target.substring(0, target.lastIndexOf('.'));
+      final activeTargets = task.kind == DownloadTaskKind.download
+          ? _activeDownloadPaths
+          : _activeCachePaths;
+      // 独占创建占位文件，只替换本次创建的路径。旧包下载和同名 LRC 均保留。
+      for (var i = 0; ; i++) {
+        final name = i == 0 ? stem : '$stem ($i)';
+        final file = File('$name.$ext');
+        if (await File('$name.lrc').exists()) continue;
+        _retainActivePath(activeTargets, file.path);
+        try {
+          await file.create(exclusive: true);
+        } on PathExistsException {
+          _releaseActivePath(activeTargets, file.path);
+          continue;
+        } catch (_) {
+          _releaseActivePath(activeTargets, file.path);
+          rethrow;
+        }
+        try {
+          if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
+          await part.rename(file.path);
+          return file.path;
+        } catch (_) {
+          try {
+            await file.delete();
+          } finally {
+            _releaseActivePath(activeTargets, file.path);
+          }
+          rethrow;
+        }
       }
-
-      await _dio.download(
-        task.url,
-        partPath,
-        onReceiveProgress: (received, total) {
-          final actualTotal = startOffset + total;
-          final actualReceived = startOffset + received;
-          task.onProgress?.call(actualReceived, actualTotal);
-        },
-        options: Options(headers: headers),
-        cancelToken: cancelToken,
-        deleteOnError: false,
-      );
-
-      // 下载完成，重命名 .part 为最终文件
-      if (partFile.existsSync()) {
-        await partFile.rename(targetPath);
-      }
-
-      // A server may downgrade the requested quality. Match the extension to
-      // the actual codec so other players choose the correct metadata parser.
-      final format = await inspectAudioFile(targetPath);
-      final extension = switch (format.format) {
-        AudioFileFormat.mp3 => '.mp3',
-        AudioFileFormat.flac => '.flac',
-        AudioFileFormat.unsupported => null,
-      };
-      if (extension != null && !targetPath.endsWith(extension)) {
-        final corrected = targetPath.substring(0, targetPath.lastIndexOf('.')) + extension;
-        await File(targetPath).rename(corrected);
-        return corrected;
-      }
-      return targetPath;
     } finally {
-      _cancelTokens.remove(key);
+      try {
+        if (task.cancelToken.isCancelled && await part.exists()) {
+          await part.delete();
+        }
+        if (!await part.exists() && await validator.exists()) {
+          await validator.delete();
+        }
+      } on FileSystemException catch (error) {
+        debugPrint('[Download] 无法清理临时文件: $error');
+      } finally {
+        _writing.remove(part.path);
+      }
+    }
+  }
+
+  // 只接受强 ETag。断点必须属于同一首歌、音质和请求资源，不在磁盘保存签名 URL。
+  static final _strongTag = RegExp(r'^"[!#-~]*"$');
+
+  Future<void> _receive(_PendingTask task, File part, File validator) async {
+    final identity = jsonEncode([
+      task.song.source.name,
+      task.song.hash,
+      task.quality.apiValue,
+      task.url,
+    ]);
+    final resource = sha256.convert(utf8.encode(identity)).toString();
+    String? tag;
+    var offset = 0;
+    if (await part.exists() &&
+        await validator.exists() &&
+        await validator.length() <= 4096) {
+      try {
+        final lines = await validator.readAsLines();
+        if (lines.length == 2 &&
+            lines.first == resource &&
+            _strongTag.hasMatch(lines.last)) {
+          tag = lines.last;
+          offset = await part.length();
+        }
+      } on FileSystemException {
+        // 旧断点或损坏的版本标识不能证明资源一致，从头请求。
+      }
+    }
+    Future<Response<ResponseBody>> request() => _dio.get<ResponseBody>(
+      task.url,
+      cancelToken: task.cancelToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: {
+          HttpHeaders.acceptEncodingHeader: 'identity',
+          if (offset > 0) HttpHeaders.rangeHeader: 'bytes=$offset-',
+          if (offset > 0) HttpHeaders.ifRangeHeader: tag,
+        },
+      ),
+    );
+    late Response<ResponseBody> response;
+    try {
+      response = await request();
+    } on DioException catch (e) {
+      if (offset == 0 || e.response?.statusCode != 416) rethrow;
+      // 已过期的断点只重试一次整文件下载。
+      offset = 0;
+      response = await request();
+    }
+    // 某些 CDN 忽略 If-Range，仍返回 206。未确认版本时不能拼接。
+    if (offset > 0 &&
+        response.statusCode == 206 &&
+        response.headers.value(HttpHeaders.etagHeader) != tag) {
+      await response.data!.stream.listen(null).cancel();
+      offset = 0;
+      response = await request();
+    }
+    final stream = response.data!.stream;
+    final type =
+        response.headers.value(HttpHeaders.contentTypeHeader)?.toLowerCase() ??
+        '';
+    if (type.startsWith('application/json') || type.startsWith('text/html')) {
+      await stream.listen(null).cancel();
+      throw const FormatException('服务器返回错误页面');
+    }
+    var total = response.data!.contentLength;
+    if (response.statusCode == 206) {
+      final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(
+        response.headers.value(HttpHeaders.contentRangeHeader) ?? '',
+      );
+      if (range == null ||
+          int.parse(range[1]!) != offset ||
+          int.parse(range[2]!) + 1 != int.parse(range[3]!) ||
+          int.parse(range[3]!) <= offset ||
+          (total >= 0 && offset + total != int.parse(range[3]!))) {
+        await stream.listen(null).cancel();
+        throw const FormatException('续传区间与本地文件不一致');
+      }
+      total = int.parse(range[3]!);
+    } else if (response.statusCode == 200) {
+      offset = 0; // 服务端忽略 Range，必须从头写入。
+    } else {
+      await stream.listen(null).cancel();
+      throw const FormatException('下载响应异常');
+    }
+    final output = await part.open(
+      mode: offset > 0 ? FileMode.append : FileMode.write,
+    );
+    var received = offset;
+    try {
+      if (offset == 0) {
+        // 先截断旧文件再更新版本标识，进程中断也不会把旧内容当成新版本。
+        final next = response.headers.value(HttpHeaders.etagHeader);
+        if (next != null && _strongTag.hasMatch(next)) {
+          await validator.writeAsString('$resource\n$next', flush: true);
+        } else if (await validator.exists()) {
+          await validator.delete();
+        }
+      }
+      await for (final chunk in stream) {
+        if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
+        await output.writeFrom(chunk);
+        received += chunk.length;
+        task.onProgress?.call(received, total);
+      }
+      if (received == offset || (total >= 0 && received != total)) {
+        throw const FormatException('下载长度不完整');
+      }
+    } on FormatException {
+      await output.truncate(offset);
+      rethrow;
+    } finally {
+      await output.close();
     }
   }
 
@@ -343,87 +544,104 @@ class DownloadService {
   /// Playback cache files remain untouched and do not fetch metadata or lyrics.
   Future<DownloadMetadataResult> writeDownloadMetadata({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
   }) => DownloadMetadataWriter.write(
     filePath: filePath,
+    sourcePath: sourcePath,
     song: song,
     lyricsText: lyricsText,
     saveLyricsFile: saveLyricsFile,
   );
 
-  /// 取消下载/缓存任务。
-  Future<void> cancel(String cacheKey) async {
-    final token = _cancelTokens[cacheKey];
-    if (token != null && !token.isCancelled) {
-      token.cancel();
+  Future<void> cancel(String cacheKey) async =>
+      _cancel(cacheKey, DownloadTaskKind.download);
+
+  void cancelCache(String cacheKey) =>
+      _cancel(cacheKey, DownloadTaskKind.playCache);
+
+  void _cancel(String key, DownloadTaskKind kind) {
+    bool matches(_PendingTask task) =>
+        task.kind == kind && cacheKeyFor(task.song, task.quality) == key;
+    for (final task in _queue.where(matches).toList()) {
+      _queue.remove(task);
+      task.completer.completeError(StateError('下载已取消'));
+    }
+    for (final task in _active.where(matches)) {
+      task.cancelToken.cancel();
     }
   }
 
   /// 删除文件（若存在）。
   Future<void> deleteFile(String path) async {
     final file = File(path);
-    if (file.existsSync()) {
+    if (await file.exists()) {
       await file.delete();
     }
-    final sidecar = File(DownloadMetadataWriter.lyricsFilePath(path));
-    if (await sidecar.exists()) await sidecar.delete();
+  }
+
+  /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
+  Future<String?> downloadStamp(String path) async {
+    final stat = await File(path).stat();
+    if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
+    return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
+        '${stat.changed.microsecondsSinceEpoch}';
   }
 
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
-    final file = File(path);
-    if (file.existsSync()) {
-      return await file.length();
-    }
-    return 0;
+    final stat = await FileStat.stat(path);
+    return stat.type == FileSystemEntityType.file ? stat.size : 0;
   }
 
-  /// 获取下载目录的总大小（字节）。
-  Future<int> getDownloadDirSize() async {
-    try {
-      final dir = await downloadDir();
-      if (!dir.existsSync()) return 0;
-      var total = 0;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          total += entity.lengthSync();
-        }
+  static const _cacheIoConcurrency = 8;
+
+  Future<void> _forEachCacheIo<T>(
+    List<T> items,
+    Future<void> Function(T item) action,
+  ) async {
+    if (items.isEmpty) return;
+    final workers = items.length < _cacheIoConcurrency
+        ? items.length
+        : _cacheIoConcurrency;
+    var cursor = 0;
+    Future<void> run() async {
+      while (cursor < items.length) {
+        await action(items[cursor++]);
       }
-      return total;
-    } catch (_) {
-      return 0;
     }
+
+    await Future.wait([for (var i = 0; i < workers; i++) run()]);
   }
 
-  /// 获取播放缓存目录的总大小（字节）。
-  Future<int> getPlayCacheDirSize() async {
-    try {
-      final dir = await playCacheDir();
-      if (!dir.existsSync()) return 0;
-      var total = 0;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          total += entity.lengthSync();
-        }
-      }
-      return total;
-    } catch (_) {
-      return 0;
+  /// 只删除缓存索引指定的直属文件，不遍历同目录的下载和用户文件。
+  Future<void> deleteCacheFile(
+    String path, {
+    FutureOr<bool> Function(String path)? isProtected,
+    Future<String> Function()? resolveCacheDirPath,
+  }) async {
+    if (_activeDownloadPaths.containsKey(path)) return;
+    final before = isProtected?.call(path);
+    if (before is Future<bool> ? await before : (before ?? false)) return;
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return;
     }
-  }
-
-  /// 清空整个播放缓存目录。
-  Future<void> clearPlayCacheDir() async {
-    final dir = await playCacheDir();
-    if (dir.existsSync()) {
-      await for (final entity in dir.list()) {
-        if (entity is File) {
-          await entity.delete();
-        }
-      }
+    final dirPath = resolveCacheDirPath != null
+        ? await resolveCacheDirPath()
+        : (await playCacheDir()).path;
+    final parent = File(path).parent.path;
+    if (parent != dirPath &&
+        !await FileSystemEntity.identical(dirPath, parent)) {
+      return;
     }
+    if (_activeDownloadPaths.containsKey(path)) return;
+    final after = isProtected?.call(path);
+    if (after is Future<bool> ? await after : (after ?? false)) return;
+    if (_activeDownloadPaths.containsKey(path)) return;
+    await deleteFile(path);
   }
 
   /// LRU 清理播放缓存至 [maxBytes]（默认 [AppConfig.playCacheMaxBytes]）以下。
@@ -434,14 +652,21 @@ class DownloadService {
     List<({String cacheKey, String filePath, DateTime cachedAt})> entries, {
     int? maxBytes,
     Set<String> excludePaths = const {},
+    FutureOr<bool> Function(String path)? isProtected,
   }) async {
     int totalSize = 0;
     final fileSizes = <String, int>{};
-    for (final entry in entries) {
+    await _forEachCacheIo(entries, (entry) async {
+      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      final before = isProtected?.call(entry.filePath);
+      if (before is Future<bool> ? await before : (before ?? false)) return;
       final size = await fileSize(entry.filePath);
+      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      final after = isProtected?.call(entry.filePath);
+      if (after is Future<bool> ? await after : (after ?? false)) return;
       fileSizes[entry.filePath] = size;
       totalSize += size;
-    }
+    });
 
     final limit = maxBytes ?? AppConfig.playCacheMaxBytes;
     if (limit < 0) return; // 小于 0 代表无限制
@@ -451,11 +676,29 @@ class DownloadService {
     final sorted = List.of(entries)
       ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
+    Future<String>? cacheDirFuture;
+    Future<String> resolveCacheDir() =>
+        cacheDirFuture ??= playCacheDir().then((d) => d.path);
+
     for (final entry in sorted) {
       if (totalSize <= limit) break;
       if (excludePaths.contains(entry.filePath)) continue;
-      final size = fileSizes[entry.filePath] ?? 0;
-      await deleteFile(entry.filePath);
+      final size = fileSizes[entry.filePath];
+      if (size == null) continue;
+      if (_activeDownloadPaths.containsKey(entry.filePath)) {
+        totalSize -= size;
+        continue;
+      }
+      final protected = isProtected?.call(entry.filePath);
+      if (protected is Future<bool> ? await protected : (protected ?? false)) {
+        totalSize -= size;
+        continue;
+      }
+      await deleteCacheFile(
+        entry.filePath,
+        isProtected: isProtected,
+        resolveCacheDirPath: resolveCacheDir,
+      );
       totalSize -= size;
     }
   }

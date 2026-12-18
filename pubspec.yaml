@@ -27,6 +27,9 @@ dependencies:
   permission_handler: ^13.0.1
   lpinyin: ^2.0.3
   liquid_glass_easy: ^4.2.0
+  just_audio_media_kit: ^2.1.0
+  media_kit_libs_linux: ^1.2.1
+  audio_service_mpris: ^0.2.1
 
 dev_dependencies:
   flutter_test:

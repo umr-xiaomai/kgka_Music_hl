@@ -3,11 +3,12 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 import '../models/music_models.dart';
 import 'audio_file_format.dart';
+import 'cover_service.dart';
 import 'flac_tag_writer.dart';
 import 'id3_tag_writer.dart';
 
@@ -16,39 +17,38 @@ class DownloadMetadataResult {
     required this.tagsWritten,
     required this.lyricsEmbedded,
     required this.sidecarWritten,
+    this.lyricsSha256,
   });
 
   final bool tagsWritten;
   final bool lyricsEmbedded;
   final bool sidecarWritten;
+  final String? lyricsSha256;
 }
 
 /// Finalize user downloads before publishing them in the download index.
 class DownloadMetadataWriter {
+  /// [sourcePath] 指定只读输入，省略时保留原地更新行为。
+  /// 独立输出位于任务专属目录，只有成功写入标签才生成音频成品。
   static Future<DownloadMetadataResult> write({
     required String filePath,
+    String? sourcePath,
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
     Uint8List? coverBytes,
   }) async {
+    final input = sourcePath ?? filePath;
     var tagsWritten = false;
     var effectiveSong = song;
     var effectiveLyrics = lyricsText;
     Uint8List? cover = coverBytes;
     try {
-      final format = await inspectAudioFile(filePath);
+      final format = await inspectAudioFile(input);
       if (format.format != AudioFileFormat.unsupported &&
           cover == null &&
           song.coverUrl?.isNotEmpty == true) {
-        try {
-          final response = await http
-              .get(Uri.parse(song.coverUrl!))
-              .timeout(const Duration(seconds: 4));
-          if (response.statusCode == 200) cover = response.bodyBytes;
-        } catch (_) {
-          // Cover availability must not suppress tags or lyrics.
-        }
+        cover = await CoverService.instance.downloadCover(song.coverUrl!);
       }
       if (cover != null && !_isCoverImage(cover)) cover = null;
       // Keep useful tags supplied in the audio file when enrichment is offline.
@@ -58,7 +58,7 @@ class DownloadMetadataWriter {
           effectiveSong.albumName?.isNotEmpty != true) {
         try {
           final original = await Isolate.run(() {
-            final tags = readMetadata(File(filePath), getImage: true);
+            final tags = readMetadata(File(input), getImage: true);
             return (
               album: tags.album,
               lyrics: tags.lyrics,
@@ -97,6 +97,7 @@ class DownloadMetadataWriter {
         case AudioFileFormat.mp3:
           tagsWritten = await Id3TagWriter.injectMetadata(
             filePath: filePath,
+            sourcePath: input,
             song: effectiveSong,
             coverBytes: cover,
             lyricsText: effectiveLyrics,
@@ -105,6 +106,7 @@ class DownloadMetadataWriter {
         case AudioFileFormat.flac:
           tagsWritten = await FlacTagWriter.injectMetadata(
             filePath: filePath,
+            sourcePath: input,
             song: effectiveSong,
             coverBytes: cover,
             lyricsText: effectiveLyrics,
@@ -118,30 +120,40 @@ class DownloadMetadataWriter {
     }
 
     final hasLyrics = effectiveLyrics?.trim().isNotEmpty == true;
-    var sidecarWritten = false;
+    String? lyricsSha256;
     if (hasLyrics && (saveLyricsFile || !tagsWritten)) {
       final sidecar = File(lyricsFilePath(filePath));
       final temporary = File('${sidecar.path}.tmp');
+      var reserved = false;
+      var created = false;
       try {
-        await temporary.writeAsString(
-          effectiveLyrics!,
-          encoding: utf8,
-          flush: true,
-        );
+        // 标签写入期间用户可能已经保存了自己的歌词。只替换本次占用的空文件。
+        await temporary.create(exclusive: true);
+        created = true;
+        final bytes = utf8.encode(effectiveLyrics!);
+        await temporary.writeAsBytes(bytes, flush: true);
+        await sidecar.create(exclusive: true);
+        reserved = true;
         await temporary.rename(sidecar.path);
-        sidecarWritten = true;
+        reserved = false;
+        created = false;
+        lyricsSha256 = sha256.convert(bytes).toString();
       } catch (error) {
         debugPrint('[Download] Could not save LRC: $error');
       } finally {
         try {
-          if (await temporary.exists()) await temporary.delete();
-        } catch (_) {}
+          if (created) await temporary.delete();
+          if (reserved) await sidecar.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[Download] Could not remove LRC temporary file: $error');
+        }
       }
     }
     return DownloadMetadataResult(
       tagsWritten: tagsWritten,
       lyricsEmbedded: hasLyrics && tagsWritten,
-      sidecarWritten: sidecarWritten,
+      sidecarWritten: lyricsSha256 != null,
+      lyricsSha256: lyricsSha256,
     );
   }
 

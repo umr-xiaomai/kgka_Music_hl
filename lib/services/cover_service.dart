@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../config/app_config.dart';
 import '../models/music_models.dart';
 
 /// 封面获取服务：补取缺失的封面，并给网易云图片补上必要的请求头 / 尺寸。
@@ -32,21 +34,49 @@ class CoverService {
   final _cache = <String, String?>{};
   final _inflight = <String, Future<String?>>{};
 
-  static const _neteaseDetail = 'https://wyy.music.api.hoilai.cn/song/detail';
   static const _timeout = Duration(seconds: 10);
 
   /// 网易云接口请求用的浏览器 UA。
   ///
-  /// 图片请求不在这里处理：图片必须用 [NeteaseImageProvider] 在 HttpClient
-  /// 层覆盖 UA，因为 `NetworkImage(headers:)` 是追加语义，会产生两个
-  /// User-Agent，网易云 CDN 会因此返回 403。
+  /// 原生端展示和下载共用请求头。两处必须覆盖默认 UA，避免重复 UA 导致 403。
   static const imageUserAgent =
       'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
   /// 是否为网易云图片 CDN 的地址。
-  static bool isNeteaseImage(String? url) =>
-      url != null && url.contains('music.126.net');
+  static bool isNeteaseImage(String? url) {
+    if (url == null || !url.contains('music.126.net')) return false;
+    final host = Uri.tryParse(url)?.host;
+    return host == 'music.126.net' || host?.endsWith('.music.126.net') == true;
+  }
+
+  static const imageHeaders = {
+    'User-Agent': imageUserAgent,
+    'Referer': 'https://music.163.com/',
+    'Accept': 'image/*,*/*;q=0.8',
+  };
+
+  /// http.IOClient 使用 headers.set，覆盖 Dart 默认 UA。保留原图参数。
+  Future<Uint8List?> downloadCover(String url) async {
+    try {
+      final uri = Uri.parse(url);
+      final netease = isNeteaseImage(url);
+      final response = await _client
+          .get(
+            netease && uri.scheme == 'http'
+                ? uri.replace(scheme: 'https')
+                : uri,
+            headers: netease ? imageHeaders : null,
+          )
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        return response.bodyBytes;
+      }
+    } catch (_) {
+      // 封面获取失败不阻止写入音频和歌词。
+    }
+    return null;
+  }
 
   /// 把图片地址改写成适合当前显示尺寸的版本。
   ///
@@ -57,7 +87,7 @@ class CoverService {
   /// 保证重复调用是幂等的。
   static String? sized(String? url, double size) {
     if (url == null || url.isEmpty) return null;
-    if (!url.contains('music.126.net')) return url;
+    if (!isNeteaseImage(url)) return url;
 
     final normalized = url.startsWith('http://')
         ? 'https://${url.substring(7)}'
@@ -83,9 +113,11 @@ class CoverService {
     // 用 containsKey 而不是 null 判断，否则失败过的歌曲每次都会重新请求。
     if (_cache.containsKey(songId)) return _cache[songId];
 
-    final future = _inflight[songId] ??= _fetchNeteaseCover(
-      songId,
-    ).whenComplete(() => _inflight.remove(songId));
+    final future = _inflight[songId] ??= _fetchNeteaseCover(songId)
+        .whenComplete(() {
+          // remove 返回本次 Future。不能将它返回给 whenComplete，否则会等待自身。
+          _inflight.remove(songId);
+        });
     final fetched = await future;
     _cache[songId] = fetched;
     return fetched;
@@ -104,11 +136,17 @@ class CoverService {
 
   Future<String?> _fetchNeteaseCover(String songId) async {
     try {
-      final uri = Uri.parse('$_neteaseDetail?ids=$songId');
+      final uri = AppConfig.neteaseApi.replace(
+        path: '/song/detail',
+        queryParameters: {'ids': songId},
+      );
       final response = await _client
           .get(
             uri,
-            headers: {'User-Agent': imageUserAgent, 'Accept': 'application/json'},
+            headers: {
+              'User-Agent': imageUserAgent,
+              'Accept': 'application/json',
+            },
           )
           .timeout(_timeout);
       if (response.statusCode != 200) return null;

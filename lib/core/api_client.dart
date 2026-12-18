@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -15,16 +16,60 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
-  ApiClient({http.Client? client}) : _client = client ?? http.Client();
+  ApiClient({
+    http.Client? client,
+    this.requestTimeout = const Duration(seconds: 15),
+  }) : _client = client ?? http.Client();
+
+  final Duration requestTimeout;
 
   final http.Client _client;
   String? token;
   String? t1;
   String? sessionId;
+  int _sessionGeneration = 0;
+  int get sessionGeneration => _sessionGeneration;
+
+  void clearSession() {
+    _sessionGeneration++;
+    token = null;
+    t1 = null;
+    sessionId = null;
+  }
+
+  // 覆盖连接和读取响应体。到期后中止底层传输，晚到的响应也不能更新会话。
+  Future<http.Response> _request(
+    String method,
+    Uri uri, {
+    required Map<String, String> headers,
+    Map<String, Object?>? body,
+    Duration? timeout,
+  }) {
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      uri,
+      abortTrigger: abort.future,
+    )..headers.addAll(headers);
+    if (body != null) request.body = jsonEncode(body);
+    return _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(
+          timeout ?? requestTimeout,
+          onTimeout: () {
+            abort.complete();
+            throw ApiException('请求超时，请检查网络后重试');
+          },
+        );
+  }
+
+  Future<http.Response> _get(Uri uri, {required Map<String, String> headers}) =>
+      _request('GET', uri, headers: headers);
 
   Future<dynamic> get(String path, [Map<String, Object?> query = const {}]) {
     return _sendWithRetry(
-      () => _client.get(AppConfig.apiUri(path, query), headers: _headers),
+      () => _get(AppConfig.apiUri(path, query), headers: _headers),
     );
   }
 
@@ -32,10 +77,7 @@ class ApiClient {
   /// 用于跨平台 API 调用（如网易云 API、酷狗搜索提示）。
   Future<dynamic> getRaw(Uri uri, {Map<String, String>? headers}) {
     return _sendWithRetry(
-      () => _client.get(uri, headers: {
-        'Accept': 'application/json',
-        ...?headers,
-      }),
+      () => _get(uri, headers: {'Accept': 'application/json', ...?headers}),
       updateSession: false,
     );
   }
@@ -46,10 +88,7 @@ class ApiClient {
   /// 的 `code` 与 `data`）。不附带酷狗 session 头，不会影响本应用登录态。
   Future<dynamic> getRawEnvelope(Uri uri, {Map<String, String>? headers}) {
     return _sendWithRetry(
-      () => _client.get(uri, headers: {
-        'Accept': 'application/json',
-        ...?headers,
-      }),
+      () => _get(uri, headers: {'Accept': 'application/json', ...?headers}),
       unwrap: false,
       updateSession: false,
     );
@@ -64,7 +103,7 @@ class ApiClient {
     Map<String, Object?> query = const {},
   ]) {
     return _sendWithRetry(
-      () => _client.get(AppConfig.apiUri(path, query), headers: _headers),
+      () => _get(AppConfig.apiUri(path, query), headers: _headers),
       unwrap: false,
     );
   }
@@ -73,12 +112,15 @@ class ApiClient {
     String path, {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
+    Duration? timeout,
   }) {
     return _sendWithRetry(
-      () => _client.post(
+      () => _request(
+        'POST',
         AppConfig.apiUri(path, query),
         headers: _headers,
-        body: body == null ? null : jsonEncode(body),
+        body: body,
+        timeout: timeout,
       ),
     );
   }
@@ -90,14 +132,24 @@ class ApiClient {
     String path, {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
+    bool retry = true,
   }) {
     return _sendWithRetry(
-      () => _client.post(
-        AppConfig.apiUri(path, query),
-        headers: _headers,
-        body: body == null ? null : jsonEncode(body),
-      ),
+      // 歌单写入没有幂等键，保持一次提交并等待服务端结果。
+      () => retry
+          ? _request(
+              'POST',
+              AppConfig.apiUri(path, query),
+              headers: _headers,
+              body: body,
+            )
+          : _client.post(
+              AppConfig.apiUri(path, query),
+              headers: _headers,
+              body: body == null ? null : jsonEncode(body),
+            ),
       unwrap: false,
+      maxRetries: retry ? 2 : 0,
     );
   }
 
@@ -122,7 +174,7 @@ class ApiClient {
 
   /// 带自动重试的请求发送。
   ///
-  /// 对连接超时、5xx 服务器错误自动重试，指数退避（500ms、1s）。
+  /// 对连接异常、5xx 服务器错误自动重试，指数退避（500ms、1s）。
   /// 其他错误（如 4xx、格式异常）不重试，直接抛出。
   Future<dynamic> _sendWithRetry(
     Future<http.Response> Function() request, {
@@ -130,7 +182,11 @@ class ApiClient {
     bool unwrap = true,
     bool updateSession = true,
   }) async {
+    final generation = _sessionGeneration;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      if (updateSession && generation != _sessionGeneration) {
+        throw ApiException('会话已切换');
+      }
       try {
         final response = await request();
         // 5xx 服务器错误可重试
@@ -141,7 +197,7 @@ class ApiClient {
         return await _processResponse(
           response,
           unwrap: unwrap,
-          updateSession: updateSession,
+          updateSession: updateSession && generation == _sessionGeneration,
         );
       } on http.ClientException {
         // 网络连接异常（连接超时、断网等），重试

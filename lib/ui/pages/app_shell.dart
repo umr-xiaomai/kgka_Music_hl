@@ -72,6 +72,9 @@ class _AppShellState extends State<AppShell>
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
+    AppEvents.pendingSearch.addListener(_onSearchRequest);
+    widget.auth.addListener(_onSearchRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSearchRequest());
     AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
     // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
     if (AppEvents.consumePendingOpenPlayer()) {
@@ -79,6 +82,28 @@ class _AppShellState extends State<AppShell>
         if (mounted) _openPlayer();
       });
     }
+  }
+
+  void _onSearchRequest() {
+    final keyword = AppEvents.pendingSearch.value;
+    if (!mounted ||
+        keyword == null ||
+        widget.auth.isRestoring ||
+        !widget.auth.isLoggedIn) {
+      return;
+    }
+    // 车机使用内层导航，普通手机与平板使用 MaterialApp 的导航器。
+    final navigator = _navigatorKey.currentState ?? Navigator.of(context);
+    AppEvents.pendingSearch.value = null;
+    _closePlayer();
+    navigator.push(MaterialPageRoute<void>(
+      builder: (_) => SearchPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+        initialKeyword: keyword,
+      ),
+    ));
   }
 
   void _onOpenPlayerRequest() {
@@ -89,6 +114,8 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
+    widget.auth.removeListener(_onSearchRequest);
+    AppEvents.pendingSearch.removeListener(_onSearchRequest);
     AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
     _playerController.dispose();
     super.dispose();

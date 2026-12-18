@@ -15,6 +15,7 @@ import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/status_bar_overlay.dart';
+import '../widgets/toast.dart';
 
 /// 已下载歌曲与播放缓存管理页。
 class DownloadedSongsPage extends StatefulWidget {
@@ -51,6 +52,34 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
     super.dispose();
   }
 
+  bool _requesting = false;
+
+  Future<void> _rescan() async {
+    final local = widget.player.localMusic;
+    final downloads = widget.downloads;
+    setState(() => _requesting = true);
+    try {
+      final denied =
+          Platform.isAndroid &&
+          local != null &&
+          !local.hasPermission &&
+          !await local.requestPermission();
+      await downloads.rescanDownloads();
+      if (!mounted) return;
+      if (denied) {
+        Toast.info('未授予音频权限，部分旧歌可能不可见');
+      } else if (downloads.hasReplacedDownloads) {
+        Toast.info('部分文件已变更，可在「目录中的音乐」中只读播放');
+      } else if (downloads.partialScan) {
+        Toast.info('部分文件无法读取，请检查目录和权限');
+      } else {
+        Toast.success('扫描完成，共 ${downloads.downloadedSongs.length} 首');
+      }
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return StatusBarOverlay(
@@ -62,6 +91,25 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             title: const Text('已下载'),
+            actions: [
+              AnimatedBuilder(
+                animation: Listenable.merge([_tabController, widget.downloads]),
+                builder: (context, _) {
+                  if (_tabController.index != 0) return const SizedBox.shrink();
+                  final busy = _requesting || widget.downloads.scanning;
+                  return IconButton(
+                    tooltip: '重新扫描下载目录',
+                    onPressed: busy ? null : _rescan,
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                  );
+                },
+              ),
+            ],
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(58),
               child: Padding(
@@ -86,6 +134,7 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
               controller: _tabController,
               children: [
                 _DownloadedList(
+                  onRescan: _requesting ? null : _rescan,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -110,7 +159,10 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 
 /// 已下载列表。
 class _DownloadedList extends StatelessWidget {
+  final VoidCallback? onRescan;
+
   const _DownloadedList({
+    required this.onRescan,
     required this.api,
     required this.auth,
     required this.player,
@@ -130,8 +182,11 @@ class _DownloadedList extends StatelessWidget {
         final colorScheme = Theme.of(context).colorScheme;
         final entries = downloads.downloadEntries;
         final completed = entries
-            .where((e) => e.status == DownloadStatus.downloaded)
+            .where(
+              (e) => !e.discovered && e.status == DownloadStatus.downloaded,
+            )
             .toList();
+        final found = entries.where((e) => e.discovered).toList();
         final downloading = entries
             .where((e) => e.status == DownloadStatus.downloading)
             .toList();
@@ -140,11 +195,32 @@ class _DownloadedList extends StatelessWidget {
             .toList();
 
         if (entries.isEmpty) {
-          return _emptyState(context, '还没有已下载歌曲', '下载歌曲后可离线播放');
+          if (downloads.scanning) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return _emptyState(
+            context,
+            '还没有已下载歌曲',
+            Platform.isAndroid && player.localMusic?.hasPermission == false
+                ? '点右上角授权访问音乐，找回旧下载'
+                : downloads.partialScan
+                ? '部分文件无法读取，请检查目录和权限后重新扫描'
+                : '已有旧歌曲？点右上角重新扫描下载目录',
+          );
         }
 
         return ListView(
           children: [
+            if (downloads.partialScan)
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('扫描不完整，部分歌曲可能未显示'),
+                subtitle: const Text('请检查下载目录和音频权限'),
+                trailing: TextButton(
+                  onPressed: downloads.scanning ? null : onRescan,
+                  child: const Text('重新扫描'),
+                ),
+              ),
             if (completed.isNotEmpty) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
@@ -153,13 +229,14 @@ class _DownloadedList extends StatelessWidget {
                   subtitle: '${completed.length} 首',
                   action: TextButton(
                     onPressed: () => _confirmClearAll(context),
-                    child: const Text('清空全部'),
+                    child: const Text('清空下载'),
                   ),
                 ),
               ),
               for (var index = 0; index < completed.length; index++) ...[
                 _DownloadedSongRow(
                   entry: completed[index],
+                  group: completed,
                   api: api,
                   auth: auth,
                   player: player,
@@ -183,7 +260,10 @@ class _DownloadedList extends StatelessWidget {
                 ),
               ),
               for (var index = 0; index < downloading.length; index++) ...[
-                _DownloadingRow(entry: downloading[index]),
+                _DownloadingRow(
+                  entry: downloading[index],
+                  downloads: downloads,
+                ),
                 if (index != downloading.length - 1)
                   Divider(
                     height: 1,
@@ -212,6 +292,24 @@ class _DownloadedList extends StatelessWidget {
                   ),
               ],
             ],
+            if (found.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                child: AppSectionHeader(
+                  title: '目录中的音乐',
+                  subtitle: '${found.length} 首 · 只读，清空下载时保留',
+                ),
+              ),
+              for (final entry in found)
+                _DownloadedSongRow(
+                  entry: entry,
+                  group: found,
+                  api: api,
+                  auth: auth,
+                  player: player,
+                  downloads: downloads,
+                ),
+            ],
           ],
         );
       },
@@ -222,17 +320,24 @@ class _DownloadedList extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清空全部下载'),
-        content: const Text('确定要删除所有已下载的歌曲吗？此操作不可撤销。'),
+        title: const Text('清空下载'),
+        content: const Text(
+          '旧版下载只移除记录，保留文件。新版下载会删除经核对未改动的音频和歌词，删除后无法撤销。只读音乐和进行中的任务不受影响。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              downloads.clearAllDownloads();
+              try {
+                final retained = await downloads.clearAllDownloads();
+                if (retained > 0) Toast.info('已清空下载记录，保留 $retained 首本地音乐');
+              } catch (_) {
+                Toast.error('未能清空所有下载，请检查文件权限后重试');
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('清空'),
@@ -247,6 +352,7 @@ class _DownloadedList extends StatelessWidget {
 class _DownloadedSongRow extends StatelessWidget {
   const _DownloadedSongRow({
     required this.entry,
+    required this.group,
     required this.api,
     required this.auth,
     required this.player,
@@ -254,6 +360,7 @@ class _DownloadedSongRow extends StatelessWidget {
   });
 
   final DownloadEntry entry;
+  final List<DownloadEntry> group;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
@@ -262,6 +369,23 @@ class _DownloadedSongRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final song = entry.song;
+    Future<void> play() async {
+      final pending = player.playSong(
+        song,
+        queue: group.map((item) => item.song).toList(),
+      );
+      final request = player.playRequestSerial;
+      await pending;
+      if (!context.mounted || request != player.playRequestSerial ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          player.errorMessage?.isNotEmpty != true) {
+        return;
+      }
+      Toast.error(song.source == SongSource.local
+          ? '播放失败，请检查文件和音频权限后重新扫描'
+          : '播放失败，请检查下载文件或网络连接');
+    }
+
     final isCurrent = player.currentSong?.hash == song.hash;
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -289,9 +413,7 @@ class _DownloadedSongRow extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.play_circle_fill_rounded),
             color: colorScheme.primary,
-            onPressed: () {
-              player.playSong(song);
-            },
+            onPressed: play,
           ),
           IconButton(
             icon: const Icon(Icons.more_vert_rounded),
@@ -299,7 +421,7 @@ class _DownloadedSongRow extends StatelessWidget {
           ),
         ],
       ),
-      onTap: () => player.playSong(song),
+      onTap: play,
     );
   }
 
@@ -312,14 +434,26 @@ class _DownloadedSongRow extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.delete_outline_rounded),
-              title: const Text('删除下载'),
-              onTap: () {
-                Navigator.pop(ctx);
-                downloads.deleteDownload(song);
-              },
-            ),
+            if (!entry.discovered)
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded),
+                title: Text(entry.ownership == null ? '移除下载记录' : '删除下载'),
+                subtitle: entry.ownership == null
+                    ? const Text('保留音频和歌词，重扫后可在目录中播放')
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  try {
+                    final deleted = await downloads.deleteDownload(
+                      song,
+                      expected: entry,
+                    );
+                    if (!deleted) Toast.info('已保留本地文件');
+                  } catch (_) {
+                    Toast.error('删除失败，请检查文件权限后重试');
+                  }
+                },
+              ),
             if (filePath != null && filePath.isNotEmpty) ...[
               ListTile(
                 leading: const Icon(Icons.folder_open_rounded),
@@ -381,7 +515,9 @@ class _DownloadedSongRow extends StatelessWidget {
 
 /// 下载中行（显示进度）。
 class _DownloadingRow extends StatelessWidget {
-  const _DownloadingRow({required this.entry});
+  const _DownloadingRow({required this.entry, required this.downloads});
+
+  final DownloadController downloads;
 
   final DownloadEntry entry;
 
@@ -399,23 +535,33 @@ class _DownloadingRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.bodySmall,
       ),
-      trailing: SizedBox(
-        width: 28,
-        height: 28,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            CircularProgressIndicator(
-              value: entry.progress > 0 ? entry.progress : null,
-              strokeWidth: 2.5,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                CircularProgressIndicator(
+                  value: entry.progress > 0 ? entry.progress : null,
+                  strokeWidth: 2.5,
+                ),
+                if (entry.progress > 0)
+                  Text(
+                    '${(entry.progress * 100).round()}',
+                    style: const TextStyle(fontSize: 9),
+                  ),
+              ],
             ),
-            if (entry.progress > 0)
-              Text(
-                '${(entry.progress * 100).round()}',
-                style: const TextStyle(fontSize: 9),
-              ),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: '取消下载',
+            onPressed: () => downloads.cancelDownload(song),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
       ),
     );
   }
@@ -519,10 +665,16 @@ class _PlayCacheList extends StatelessWidget {
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: () => downloads.deletePlayCache(
-                    entries[index].song,
-                    entries[index].quality,
-                  ),
+                  onPressed: () async {
+                    try {
+                      await downloads.deletePlayCache(
+                        entries[index].song,
+                        entries[index].quality,
+                      );
+                    } catch (_) {
+                      Toast.error('未能删除播放缓存');
+                    }
+                  },
                 ),
               ),
               if (index != entries.length - 1)
@@ -553,9 +705,13 @@ class _PlayCacheList extends StatelessWidget {
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              downloads.clearPlayCache();
+              try {
+                await downloads.clearPlayCache();
+              } catch (_) {
+                Toast.error('未能清空播放缓存');
+              }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('清空'),

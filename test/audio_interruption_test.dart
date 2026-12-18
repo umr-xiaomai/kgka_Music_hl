@@ -43,12 +43,20 @@ class _Session extends Fake implements AudioSession {
 
   /// 模拟权威路由查询耗时，用于验证「查询期间开始新播放」的竞态。
   Duration getDevicesDelay = Duration.zero;
+  bool failEnumeration = false;
+  Completer<Set<AudioDevice>>? pendingQuery;
+  final queried = Completer<void>();
 
   @override
   Future<Set<AudioDevice>> getDevices({
     bool includeInputs = true,
     bool includeOutputs = true,
   }) async {
+    if (pendingQuery != null) {
+      if (!queried.isCompleted) queried.complete();
+      return pendingQuery!.future;
+    }
+    if (failEnumeration) throw StateError('无法枚举设备');
     if (getDevicesDelay > Duration.zero) {
       await Future<void>.delayed(getDevicesDelay);
     }
@@ -97,10 +105,20 @@ class _Session extends Fake implements AudioSession {
       type: AudioDeviceType.bluetoothSco,
     );
     currentDevices = {...currentDevices, device};
-    devicesChanged.add(AudioDevicesChangedEvent(
-      devicesAdded: {device},
-      devicesRemoved: const {},
-    ));
+    devicesChanged.add(
+      AudioDevicesChangedEvent(
+        devicesAdded: {device},
+        devicesRemoved: const {},
+      ),
+    );
+  }
+
+  void removeScoOnlyDevice() {
+    final removed = currentDevices.where((d) => d.id == 'bt-sco').toSet();
+    currentDevices = currentDevices.difference(removed);
+    devicesChanged.add(
+      AudioDevicesChangedEvent(devicesAdded: const {}, devicesRemoved: removed),
+    );
   }
 
   static bool _isMediaOutputDevice(AudioDevice d) {
@@ -160,6 +178,18 @@ class _Player extends Fake implements AudioPlayer {
   }
 
   @override
+  Stream<PlaybackEvent> get playbackEventStream => const Stream.empty();
+  @override
+  Future<void> play() async => setPlaying(true);
+  @override
+  Future<void> pause() async => setPlaying(false);
+  @override
+  Future<void> dispose() async {
+    await states.close();
+    await processing.close();
+  }
+
+  @override
   Stream<PlayerState> get playerStateStream => states.stream;
   @override
   Stream<Duration> get positionStream => const Stream.empty();
@@ -184,7 +214,9 @@ class _Handler extends Fake implements MusicAudioHandler {
   final _Player audioPlayer = _Player();
   void Function()? _onPause;
   void Function()? _onPlay;
+  void Function()? _onSystemPlayStarted;
   int automaticPlays = 0;
+  int pauseCalls = 0;
   Completer<void>? sourceLoad;
   Completer<void>? pendingSeek;
   Completer<void>? pendingPlay;
@@ -227,10 +259,22 @@ class _Handler extends Fake implements MusicAudioHandler {
     required Future<void> Function() onPrevious,
     void Function()? onPause,
     void Function()? onPlay,
+    void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
   }) {
+    skip = onNext;
     _onPause = onPause;
     _onPlay = onPlay;
+    _onSystemPlayStarted = onSystemPlayStarted;
   }
+
+  late Future<void> Function() skip;
+  @override
+  Future<void> setSongQueue({
+    required List<Song> queueSongs,
+    required int queueIndex,
+    Song? currentSong,
+  }) async {}
 
   @override
   void detachTransportControls() {}
@@ -245,6 +289,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   }) {}
   @override
   Future<void> pause({bool userInitiated = true}) async {
+    pauseCalls++;
     if (userInitiated) _onPause?.call();
     audioPlayer.setPlaying(false);
   }
@@ -264,6 +309,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     }
     audioPlayer.setPlaying(true);
     await pendingPlay?.future;
+    if (origin == PlayOrigin.systemMedia && audioPlayer.playing) {
+      _onSystemPlayStarted?.call();
+    }
   }
 
   /// controller 内部起播：过闸门、计数，但不触发 transport 回调。
@@ -298,6 +346,8 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
   Future<void> get settingsRestored async {}
   @override
   bool get autoPlayOnStartupEnabled => true;
+  @override
+  bool get canStartAutomatically => true;
   @override
   bool get isPlaying => false;
   @override
@@ -437,6 +487,59 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  test('被拒绝或起播期间又暂停的系统请求不应确认恢复', () async {
+    final engine = _Player();
+    final transport = MusicAudioHandler(player: engine);
+    addTearDown(transport.close);
+    var confirmations = 0;
+    transport.attachTransportControls(
+      onNext: () async {},
+      onPrevious: () async {},
+      onSystemPlayStarted: () => confirmations++,
+    );
+    transport.attachPlaybackGate((_) => PlayDecision.deny);
+    await transport.play();
+    expect(engine.playing, isFalse);
+    expect(confirmations, 0);
+
+    transport.attachPlaybackGate((_) => PlayDecision.allow);
+    final starting = engine.playerStateStream.firstWhere((s) => s.playing);
+    final pending = transport.play();
+    await starting;
+    // 先让同步测试流分发完起播事件，再模拟下一次用户操作。
+    await Future<void>.delayed(Duration.zero);
+    await transport.pause();
+    await pending;
+    expect(engine.playing, isFalse);
+    expect(confirmations, 0);
+  });
+
+  test('系统媒体键恢复成功后，下一次来电结束可以继续播放', () async {
+    final engine = _Player();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      api,
+      transport,
+      audioSessionProvider: () async => calls,
+    )..currentSong = player.currentSong;
+    addTearDown(calls.close);
+    addTearDown(transport.close);
+    addTearDown(controller.dispose);
+    await controller.settingsRestored;
+    engine.setPlaying(true);
+    await transport.pause();
+    expect(engine.playing, isFalse);
+    await transport.play();
+    expect(engine.playing, isTrue);
+    calls.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(engine.playing, isFalse);
+    calls.interrupt(false);
+    await Future<void>.delayed(const Duration(milliseconds: 1150));
+    expect(engine.playing, isTrue);
+  });
+
   test('a call does not start a song that was already paused', () async {
     await Future<void>.delayed(Duration.zero);
     session.interrupt(true);
@@ -461,6 +564,19 @@ void main() {
     session.interrupt(false);
     await Future<void>.delayed(const Duration(seconds: 1));
     expect(handler.automaticPlays, 1);
+  });
+
+  test('来电结束后在等待期关闭自动恢复，不能再自动起播', () async {
+    await Future<void>.delayed(Duration.zero);
+    handler.audioPlayer.setPlaying(true);
+    session.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    session.interrupt(false);
+    await Future<void>.delayed(Duration.zero);
+    await player.setAutoResumeAfterInterruption(false);
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    expect(handler.automaticPlays, 0);
+    expect(handler.audioPlayer.playing, isFalse);
   });
 
   test('auto-resume disabled keeps interrupted playback paused', () async {
@@ -665,6 +781,72 @@ void main() {
     hash: 'LOCAL_C',
     source: SongSource.netease,
   );
+
+  test('断连时系统跳曲和外部控制都不能清除挂起或消耗点播', () async {
+    await player.playSong(localA, queue: [localA, localB]);
+    await player.addToQueue(localC);
+    session.noisy.add(null);
+    await Future<void>.delayed(Duration.zero);
+    await handler.skip();
+    await player.externalSkip();
+    await player.externalSkip(back: true);
+    await player.playSong(
+      localB,
+      queue: [localB],
+      playOrigin: PlayOrigin.externalLink,
+    );
+    expect(player.currentSong, localA);
+    expect(handler.audioPlayer.playing, isFalse);
+    expect(player.pendingSongs, [localC]);
+    await player.next();
+    expect(handler.loadedSong, localC);
+  });
+
+  test('单曲循环先兑现点播，打断加载后只在恢复成功时消费', () async {
+    await player.playSong(localA, queue: [localA, localB]);
+    player.playbackMode = PlaybackMode.singleLoop;
+    await player.addToQueue(localB);
+    handler.sourceLoad = Completer<void>();
+    handler.audioPlayer.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(player.currentSong, localB);
+    session.noisy.add(null);
+    await Future<void>.delayed(Duration.zero);
+    handler.sourceLoad!.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(player.pendingSongs, [localB]);
+    expect(handler.audioPlayer.playing, isFalse);
+    await player.play();
+    expect(player.pendingSongs, isEmpty);
+    expect(handler.loadedSong, localB);
+    await player.next();
+    expect(handler.loadedSong, localA);
+  });
+
+  test('播完当前首停止优先于待播与私人 FM 续杯', () async {
+    await player.startPersonalFm(initialSongs: [localA]);
+    await player.addToQueue(localB);
+    player.setSleepTimerFinishSong(Duration.zero);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    handler.audioPlayer.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(handler.audioPlayer.playing, isFalse);
+    expect(handler.loadedSong, localA);
+    expect(player.pendingSongs, [localB]);
+  });
+
+  test('FM 续杯中新增点播优先，随后恢复推荐', () async {
+    await player.startPersonalFm(initialSongs: [localA]);
+    api.recommendations = Completer<List<Song>>();
+    final refill = player.next();
+    await player.addToQueue(localC);
+    api.recommendations!.complete([localB]);
+    await refill;
+    expect(handler.loadedSong, localC);
+    await player.next();
+    expect(handler.loadedSong, localB);
+    expect(player.isPersonalFmActive, isTrue);
+  });
 
   test(
     'a newer cutover restores the volume muted by an older request',
@@ -1043,6 +1225,37 @@ void main() {
     },
   );
 
+  test('来电结束后关闭自动恢复，迟到的音源不能自行起播', () async {
+    await Future<void>.delayed(Duration.zero);
+    handler.sourceLoad = Completer<void>();
+    final pending = player.playSong(localA);
+    await Future<void>.delayed(Duration.zero);
+    session.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    session.interrupt(false);
+    await Future<void>.delayed(Duration.zero);
+    await player.setAutoResumeAfterInterruption(false);
+    handler.sourceLoad!.complete();
+    await pending;
+    expect(handler.audioPlayer.playing, isFalse);
+    expect(handler.automaticPlays, 0);
+    await player.togglePlay();
+    expect(handler.audioPlayer.playing, isTrue);
+  });
+
+  test('永久焦点丢失后手动恢复，曲终可以自动切到下一首', () async {
+    await player.playSong(localA, queue: [localA, localB]);
+    session.interrupt(true, AudioInterruptionType.unknown);
+    await Future<void>.delayed(Duration.zero);
+    expect(handler.audioPlayer.playing, isFalse);
+    await player.togglePlay();
+    expect(handler.audioPlayer.playing, isTrue);
+    handler.audioPlayer.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(handler.loadedSong, same(localB));
+    expect(handler.audioPlayer.playing, isTrue);
+  });
+
   test('unknown end revokes a source that is still loading', () async {
     await Future<void>.delayed(Duration.zero);
     handler.sourceLoad = Completer<void>();
@@ -1092,6 +1305,53 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       routePlayer.dispose();
       await routeSession.close();
+    });
+
+    test('断连后迟到的设备查询不能触发自动恢复', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.pendingQuery = Completer<Set<AudioDevice>>();
+      routeSession.addBluetoothMediaDevice();
+      final old = routeSession.currentDevices;
+      await routeSession.queried.future.timeout(const Duration(seconds: 2));
+      routeSession.currentDevices = {};
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      routeSession.pendingQuery!.complete(old);
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+      expect(routeHandler.automaticPlays, 0);
+    });
+
+    test('断连后紧接着加入通话蓝牙仍然暂停', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeSession.addBluetoothMediaDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.removeExternalDevices();
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      routeSession.addScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(routeHandler.audioPlayer.playing, isFalse);
+    });
+
+    test('一条系统断连信号只暂停一次', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.pauseCalls, 1);
+    });
+
+    test('设备枚举不可用时，仍处理系统断连信号', () async {
+      routeSession.failEnumeration = true;
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.noisy.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.pauseCalls, 1);
     });
 
     test('设备移除且无 becomingNoisy 时兜底暂停（B2）', () async {
@@ -1150,6 +1410,42 @@ void main() {
       // 耳机回连：被推迟的恢复唤醒。
       routeSession.addBluetoothMediaDevice();
       await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+      expect(routeHandler.automaticPlays, 1);
+    });
+
+    test('无来电时移除通话蓝牙不触发起播，手动播放后能自动切歌', () async {
+      await Future<void>.delayed(Duration.zero);
+      routePlayer.autoPlayOnDeviceConnected = true;
+      routeSession.addScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      routeSession.removeScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(routeHandler.automaticPlays, 0);
+
+      await routePlayer.playSong(localA, queue: [localA, localB]);
+      expect(routeHandler.audioPlayer.playing, isTrue);
+      routeHandler.audioPlayer.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(routeHandler.loadedSong, same(localB));
+      expect(routeHandler.audioPlayer.playing, isTrue);
+    });
+
+    test('扬声器播放被来电打断，通话蓝牙移除后仍等焦点归还才恢复一次', () async {
+      await Future<void>.delayed(Duration.zero);
+      routeHandler.audioPlayer.setPlaying(true);
+      routeSession.interrupt(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      routeSession.addScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      routeSession.removeScoOnlyDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(routeHandler.audioPlayer.playing, isFalse);
+      expect(routeHandler.automaticPlays, 0);
+
+      routeSession.interrupt(false);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(routeHandler.audioPlayer.playing, isTrue);
       expect(routeHandler.automaticPlays, 1);
     });

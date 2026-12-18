@@ -339,7 +339,8 @@ Future<void> showAddToPlaylistSheet({
   try {
     await auth.addSongToPlaylist(picked, song);
     if (auth.errorMessage != null) {
-      throw Exception(auth.errorMessage);
+      Toast.error(auth.errorMessage!);
+      return;
     }
     Toast.success('已添加到 ${picked.title}');
   } catch (error) {
@@ -353,8 +354,14 @@ Future<void> addSongToQueueWithFeedback({
   required Song song,
 }) async {
   try {
+    final wasEmpty = player.currentSong == null;
+    final alreadyQueued = player.isQueuedNext(song);
     final added = await player.addToQueue(song);
-    Toast.show(added ? '已设为下一首播放' : '当前歌曲已在播放中');
+    if (!added) {
+      Toast.info(alreadyQueued ? '已在待播列表中' : '已是当前歌曲');
+    } else {
+      Toast.success(wasEmpty ? '已加入播放队列，点击播放即可收听' : '已加入待播列表');
+    }
   } catch (error) {
     Toast.error('添加失败：$error');
   }

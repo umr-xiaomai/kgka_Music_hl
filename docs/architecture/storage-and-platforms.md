@@ -1,0 +1,100 @@
+# 本地存储、原生通道与多平台能力矩阵
+
+本文档补充[架构与变更边界](overview.md)和[下载文件归属决策](decisions/0001-download-ownership.md)，汇总全应用的持久化键值、各类清理操作的作用范围、原生 MethodChannel 契约以及六大平台的实际支持状态。
+
+接口与外部依赖见[接口契约](../api/contracts.md)；交互规则见[播放与下载规则](../product/music-flows.md)和[其他业务域规则](../product/domain-rules.md)。
+
+## 1. 清理入口与作用范围总览
+
+修改存储键或新增清理按钮时，对照下表确认是否会影响用户账号、播放队列或本地音乐文件：
+
+| 清理动作 | 代码入口 | 实际清理范围 | 刻意保留的数据 |
+| --- | --- | --- | --- |
+| 退出登录 | [SettingsPage](../../lib/ui/pages/settings_page.dart) → [AuthController.logout](../../lib/controllers/auth_controller.dart) | 会话凭据、喜欢列表缓存、当前账号歌单兼容缓存与空计数、`CacheService` 用户前缀（`cache_user_`、`cache_vip_`、`cache_playlist_`、`cache_album_`、`cache_artist_`） | 播放队列与进度、播放历史与统计、搜索历史、歌词缓存、下载与播放缓存、主题与播放设置 |
+| 清除数据缓存 | 设置 → 缓存管理 → [CacheService.clearAllCache](../../lib/services/cache_service.dart) | `<AppSupport>/kv_cache/cache/` 目录、旧版 `ka_music_cached_playlists` 及其分账号镜像、所有 `cache_` 前缀偏好键（含首页、歌单、专辑、用户、VIP、在线与本地歌词缓存） | 播放队列与进度（独立命名空间 `playback_state`）、搜索/播放历史、播放统计、下载与播放缓存、所有设置项 |
+| 清除播放缓存 | 设置 / 已下载页 → [DownloadController.clearPlayCache](../../lib/controllers/download_controller.dart) | 取消在途播放缓存任务，仅删除 `ka_music_play_cache_index` 登记且位于 `<Temp>/ka_music_play_cache/` 下、未被下载占用的直属普通文件，并清空缓存索引 | 手动下载文件与索引、目录发现只读文件、未登记残留文件 |
+| 清空下载 | [DownloadedSongsPage](../../lib/ui/pages/downloaded_songs_page.dart) → [DownloadController.clearAllDownloads](../../lib/controllers/download_controller.dart) | 仅处理状态为 `downloaded` 的记录；仅当 `ownership`（SHA-256）存在且与当前文件匹配时连带删除音频及本次写入的 LRC，随后移除记录并重扫 | 进行中任务、暂不可用记录、目录发现只读文件、无指纹旧下载及已被外部修改的文件 |
+| 专用清理入口 | 各业务页独立触发 | 搜索历史（[SearchPage](../../lib/ui/pages/search_page.dart)）、播放历史（[PlaybackHistoryPage](../../lib/ui/pages/playback_history_page.dart)）、播放统计（[PlaybackStatsPage](../../lib/ui/pages/playback_stats_page.dart)）、运行日志（[LogViewerPage](../../lib/ui/pages/log_viewer_page.dart)）、背景图（[PersonalizationSettingsPage](../../lib/ui/pages/personalization_settings_page.dart)）、本地排除目录（[LocalSongsPage](../../lib/ui/pages/local_songs_page.dart)）、启动自动清播放别名（[main.dart](../../lib/main.dart)） | 仅清理对应单类数据 |
+
+账号不匹配时与主动退出共用清理逻辑，先记住原账号的歌单键，再移除会话（含 `ka_music_session_id`）与该账号的镜像。退出后旧刷新结果不能恢复凭据，见[会话清理回归](../../test/session_cleanup_test.dart)。[数据缓存回归](../../test/file_cache_store_test.dart)核对统计与清除范围一致。
+
+---
+
+## 2. 持久化键值与文件目录清单
+
+### 2.1 `SharedPreferences` — 账号、偏好与业务数据
+
+| 分类 | 键名 / 前缀 | 持有模块 | 内容与约束 |
+| --- | --- | --- | --- |
+| 账号会话 | `ka_music_token`、`ka_music_t1`、`ka_music_session_id`、`ka_music_user_id` | [AuthController](../../lib/controllers/auth_controller.dart) | 登录凭据与用户 ID；退出登录清除 |
+| 账号歌单兼容 | `ka_music_liked_hashes`、`ka_music_cached_playlists_<uid>`、`ka_music_playlist_empty_count_<uid>` | [AuthController](../../lib/controllers/auth_controller.dart) | 喜欢 hash 列表、歌单摘要双写镜像、连续空响应防闪空计数 |
+| VIP 签到 | `settings.auto_claim_vip_enabled`、`settings.auto_claim_vip_last_run_key`、`settings.auto_claim_vip_last_{message,status,time}` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) | 自动签到开关（默认 `true`）及单日幂等记录（退出登录不清除） |
+| 服务与主题 | `settings.custom_api_base_url`；`theme.{seed_color,bg_enabled,bg_image_path,bg_opacity,landscape_enabled,car_mode_enabled,font_scale,mode,liquid_glass_enabled,car_mode_scale}` | [AppConfig](../../lib/config/app_config.dart)、[ThemeController](../../lib/controllers/theme_controller.dart) | 自定义 API 地址、外观与车机缩放配置 |
+| 搜索 / 历史 / 统计 | `search_history`（上限 20）、`playback_history`（上限 500）、`playback_stats` | [SearchHistoryService](../../lib/services/search_history_service.dart)、[PlaybackHistoryService](../../lib/services/playback_history_service.dart)、[PlaybackStatsService](../../lib/services/playback_stats_service.dart) | 均不随退出登录或清数据缓存清除，各自有独立清除入口。旧键 `settings.show_hot_search` 启动时自动移除 |
+| 播放与音频设置 | `settings.{audio_quality,smart_quality_enabled,playback_speed,add_listening_time_enabled,pending_listen_time_ms,auto_play_on_startup,resume_last_playlist_on_startup,auto_play_on_device_connected,auto_pause_on_device_disconnect,audio_interruption_enabled,auto_resume_after_interruption,keep_screen_on,lyric_blur_enabled,player_game_enabled,lyric_offset_ms,mini_player_favorite_enabled}`、`playback.paused_by_disconnect` | [PlayerController](../../lib/controllers/player_controller.dart) | 播放引擎、打断恢复与断连保护标志（`smart_quality_enabled` 与 `mini_player_favorite_enabled` 启动时强制为 `true`） |
+| 音效与歌词设置 | `settings.{equalizer_enabled,equalizer_levels,equalizer_preset,bass_boost_enabled,bass_boost_strength,volume_normalization_enabled,desktop_lyrics_enabled,desktop_lyrics_settings,bluetooth_lyrics_enabled,bluetooth_lyrics_title_sync_enabled}`、`settings.{lyric_scale,lyric_display_mode}` | [PlayerController](../../lib/controllers/player_controller.dart)、[PlayerPage](../../lib/ui/pages/player_page.dart) | 均衡器/音效参数、桌面与蓝牙歌词设置、应用内歌词字号（`0.7~1.6`）与模式 |
+| 下载与本地音乐 | `settings.{play_cache_limit,download_name_title_first,download_save_lyrics_file,custom_download_dir,local_music_excluded_folders}`、`ka_music_downloads_index`、`ka_music_play_cache_index` | [DownloadController](../../lib/controllers/download_controller.dart)、[DownloadIndex](../../lib/services/download_index.dart)、[DownloadService](../../lib/services/download_service.dart)、[LocalMusicController](../../lib/controllers/local_music_controller.dart) | 播放缓存上限默认 300MB（`-1` 无限制）；下载索引含可选 `ownership` 与 `playbackStamp` |
+
+### 2.2 `FileCacheStore` 与独立文件目录
+
+| 存储路径 / 命名空间 | 持有模块 | 键值或文件格式 | TTL / 容量与清理 |
+| --- | --- | --- | --- |
+| `<AppSupport>/kv_cache/cache/`（命名空间 `cache`，写失败回退 SP） | [CacheService](../../lib/services/cache_service.dart)、[FileCacheStore](../../lib/services/file_cache_store.dart) | `c_<fnv1a8>_<key>.cache`，包络 `{savedAt, payload}`；键包括 `cache_home`（30m）、`cache_playlist_<id>` / `_full`（24h）、`cache_album_<id>` / `_full`（24h）、`cache_user_<uid>` / `cache_user_playlists_<uid>` / `cache_vip_<uid>`（24h）、`cache_lyric_<hash>`（30d）、`cache_local_lyric_v1_<path>`（按文件签名失效）；`cache_artist_` 为预留前缀 | 退出登录清用户相关前缀；清除数据缓存清空全目录 |
+| `<AppSupport>/kv_cache/playback_state/`（命名空间 `playback_state`） | [PlaybackStateStore](../../lib/services/playback_state_store.dart) | `playback.state_snapshot`（来源队列/当前曲/模式/来源/navigation/fallbackId）与 `playback.current_position`（每 5s 写盘）；兼容读取旧 SP 键 `playback.{queue,current_song,mode}` 及迁移标记 `playback.legacy_cleanup_done` | 与数据缓存隔离，清数据缓存与退出登录均保留 |
+| `<Temp>/ka_music_play_cache/` | [DownloadService](../../lib/services/download_service.dart) | 播放缓存音频及临时 `.part` / `.etag` | 按 `settings.play_cache_limit` LRU 裁剪；清除播放缓存按索引清理 |
+| 自定义下载目录 / Android `/storage/emulated/0/Download/KA Music` / `<AppDocs>/KA Music` | [DownloadService](../../lib/services/download_service.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) | 用户下载音频、伴随 `.lrc`、临时 `.part` / `.etag` / 隔离基线目录 `.ka_pending_*` | 受[文件归属决策](decisions/0001-download-ownership.md)保护 |
+| `<AppSupport>/logs/`（回退 `<AppDocs>/logs/`） | [LogService](../../lib/services/log_service.dart) | `app_YYYYMMDD.log`（超 5MB 滚动） | 启动自动删除 7 天前日志；日志页可清空；导出副本位于系统下载目录 `KA Music/logs` 或 `KA Music Logs` |
+| `<Temp>/ka_music_play_alias/` | [LocalPlaybackPath](../../lib/services/local_playback_path.dart) | Windows 非 ASCII 路径播放符号链接/副本 | 每次启动自动清空 |
+| `<Temp>/kamusic_widget_cover_<key>.jpg` | [WidgetSyncService](../../lib/services/widget_sync_service.dart) | Android 桌面小部件当前曲封面 | 切歌时删除上一曲临时封面 |
+| `<AppDocs>/bg_custom.<ext>` | [ThemeController](../../lib/controllers/theme_controller.dart) | 自定义全局背景图片 | 清除背景图时删除（注意更换不同扩展名图片时会遗留旧扩展名文件） |
+| Android 原生 `kamusic_widget_state`、`lyrics_overlay_prefs` | `WidgetStateStore.kt`、`LyricsOverlayService.kt` | 小部件显示快照、桌面歌词位置与样式 | 不由 Flutter 清理流程删除（登出时通过小部件同步覆写 `loggedIn=false`） |
+
+队列快照的可选 `navigation` 保存待播歌曲、历史步骤与游标、当前选择、随机剩余顺序和 FM 标志。普通步骤用来源下标，临时步骤另存歌曲及返回位置。旧快照按原列表和当前歌曲恢复，无法倒推旧列表中哪些歌来自点播。文件与偏好备用记录共用此结构，`fallbackId` 接替规则及独立进度格式不变。
+
+---
+
+## 3. 原生 MethodChannel 契约表
+
+当前仓库共定义 **12 条**自定义 `MethodChannel`（无 `EventChannel` / `BasicMessageChannel`）：10 条活跃 Android 通道、1 条未调用的 Android 遗留通道、1 条 Windows 通道；iOS / macOS / Linux / Web 无自定义通道。
+
+| 通道名 | 方向 | 方法与关键参数 / 返回值 | Dart 侧 | 原生侧 | 支持平台 |
+| --- | --- | --- | --- | --- | --- |
+| `kgka_music_hl/download_digest` | Dart → Native（后台队列） | `sha256(path)` → `Uint8List`（32B） | [file_sha256_io.dart](../../lib/services/file_sha256_io.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android（Apple 走 FFI `CommonCrypto`，Windows / Linux 走 Dart Isolate） |
+| `kgka_music_hl/deep_link` | 双向 | Dart→Native: `getInitialLink()` → `String?`<br>Native→Dart: `onDeepLink(uri)` | [deep_link_service.dart](../../lib/services/deep_link_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt)（`kgka://`） | 仅 Android |
+| `kgka_music_hl/widget` | Dart → Native | `update({hasSong, title, artist, album, playing, positionMs, durationMs, coverPath, liked, loggedIn})` | [widget_sync_service.dart](../../lib/services/widget_sync_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) → `MusicWidgetProvider.kt` | 仅 Android |
+| `kgka_music_hl/screen` | Dart → Native | `setKeepScreenOn(bool)` | [player_page.dart](../../lib/ui/pages/player_page.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
+| `kgka_music_hl/device` | Dart → Native | `isAutomotive()` → `bool` | [device_info_service.dart](../../lib/services/device_info_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
+| `kgka_music_hl/audio_effects` | Dart → Native | `getEqualizerConfig({audioSessionId})`；`configureEqualizer({audioSessionId, enabled, levels})`；`configureBassBoost({audioSessionId, enabled, strength})`；`configureVolumeNormalization({audioSessionId, enabled})`（API 28+） | [audio_effects_service.dart](../../lib/services/audio_effects_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
+| `kgka_music_hl/local_music` | Dart → Native | `hasPermission()`、`requestPermission()`、`getLocalSongs()`、`getAlbumArt({albumId})` | [local_music_controller.dart](../../lib/controllers/local_music_controller.dart)、[artwork.dart](../../lib/ui/widgets/artwork.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
+| `kgka_music_hl/desktop_lyrics` | 双向 | Dart→Native: `checkPermission`、`requestPermission`、`show`、`hide`、`updateLyrics`、`updatePlayState`、`isVisible`、`updateKaraokeProgress`、`updateSettings`、`setAppForeground`<br>Native→Dart: `onVisibilityChanged({visible, userClosed})` | [desktop_lyrics_service.dart](../../lib/services/desktop_lyrics_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) ↔ `LyricsOverlayService.kt` | 仅 Android（注：原生广播 `LYRICS_SETTINGS_CHANGED` 当前无接收端） |
+| `kgka_music_hl/super_lyric` | Dart → Native | `isAvailable`、`registerPublisher`、`unregisterPublisher`、`sendLyric(...)`、`sendStop`、`debugState` | [super_lyric_service.dart](../../lib/services/super_lyric_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt)（`SuperLyricApi:3.4`） | 仅 Android |
+| `kgka_music_hl/bluetooth_lyrics` | Dart → Native | `broadcastMetaChanged(...)`（5 类广播）、`broadcastPlayStateChanged(...)`（3 类广播） | [bluetooth_lyrics_service.dart](../../lib/services/bluetooth_lyrics_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
+| `kgka_music_hl/short_path` | Dart → Native | `getShortPath({path})` → `{path}`（Win32 `GetShortPathNameW`） | [local_playback_path.dart](../../lib/services/local_playback_path.dart) | [short_path.cpp](../../windows/runner/short_path.cpp) | 仅 Windows |
+| `kgka_music_hl/update`（**未调用**） | Dart → Native | `downloadAndInstallApk({url, fileName?})` | 无 Dart 调用方（现改用 `url_launcher`） | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android 原生遗留代码 |
+
+- **补充回调机制**：Android 小部件收藏按钮通过 `WidgetFavoriteReceiver.kt` 连接 `AudioService` 发送 `MediaSession` 自定义动作 `"toggleFavorite"`，由 [MusicAudioHandler.customAction](../../lib/services/music_audio_handler.dart) 转发回 [main.dart](../../lib/main.dart) 切换喜欢。
+
+---
+
+## 4. 六平台能力与 CI 支持矩阵
+
+以下状态均按当前依赖配置、原生实现与 CI 工作流核验，不以跨平台声明推断可用性：
+
+| 能力项 | Android | iOS | Windows | macOS | Linux | Web |
+| --- | --- | --- | --- | --- | --- | --- |
+| 播放与后台保活 | 完整（`just_audio` + `audio_service` 前台服务） | 完整（`UIBackgroundModes: audio`） | 仅前台（`just_audio_windows`，无 `audio_service` 原生实现） | Debug/Profile 与 Release 均声明沙盒出站联网，待实机验证 | 已接入 `just_audio_media_kit` 和 `audio_service_mpris`，待 Linux 实机验证 | 可构建并启动，在线功能依赖跨域策略，未验证后台播放 |
+| 音频焦点与路由监听 | 完整（焦点 + `becomingNoisy` + 路由监控 + 断连保护） | 完整（`audio_session` + 路由监控） | 不支持（无 `audio_session` 实现） | 部分（有 `audio_session`，但 `AudioRouteMonitor` 未启用） | 不支持 | 不支持 |
+| 音效 / 均衡器 / 音量均衡 | 完整（API 28+ 音量均衡） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| 系统本地音乐扫描 | 完整（MediaStore + 排除目录） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| 下载与目录恢复 | 完整（公共下载目录 + 应用目录 + 自定义目录） | 沙盒目录支持（不支持打开所在文件夹） | 完整（含落盘后二次 SHA-256 校验与资源管理器打开） | 沙盒目录支持 | 文件 IO，播放依赖 libmpv | 不支持 |
+| 桌面歌词 / 蓝牙歌词 / SuperLyric | 完整 | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| 桌面小部件 / Deep Link / 应用更新 | 完整 | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| SHA-256 摘要加速 | Java `MessageDigest`（失败回退 Dart） | Apple `CommonCrypto` FFI | Dart Isolate | Apple `CommonCrypto` FFI | Dart Isolate | 隔离 FFI，不提供本机文件校验 |
+| 非 ASCII 路径播放适配 | 原生支持 | 原生支持 | 8.3 短路径 + 临时别名目录两级回退 | 原生支持 | 原生支持 | N/A |
+| CI 自动化构建 | [flutter-ci.yml](../../.github/workflows/flutter-ci.yml)（全量检查 + APK 验签） | [ios-build.yml](../../.github/workflows/ios-build.yml)（临时重建 `ios/` + 未签名 IPA） | [windows-build.yml](../../.github/workflows/windows-build.yml)（分析 + 3 组测试 + x64 ZIP） | 无 CI | 无 CI | 无 CI |
+
+### 平台验收条件
+
+- macOS 检查 [Release](../../macos/Runner/Release.entitlements) 和 [Debug/Profile](../../macos/Runner/DebugProfile.entitlements) 的 `com.apple.security.network.client`，用签名应用复验登录、搜索与播放。
+- Linux 在安装 libmpv 且有会话 D-Bus 的桌面运行。确认前台播放、暂停、切歌、系统 MPRIS 控件和本地文件。仅 Linux 注册 [just_audio_media_kit](https://pub.dev/packages/just_audio_media_kit)，Windows 仍使用原后端。
+- Web 运行 `flutter build web --no-wasm-dry-run`，通过 HTTP 服务打开构建目录。浏览器只使用在线播放入口，队列和数据缓存回退到偏好存储。隐藏依赖本机路径的音乐库、下载、自定义背景和日志文件导出。联网部署要求见[接口边界](../api/contracts.md)。

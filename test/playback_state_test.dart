@@ -229,6 +229,18 @@ void main() {
       expect(merged.map((s) => s.hash), ['A', 'B']);
     });
 
+    test('重建来源末尾已有的点播曲仍应优先', () {
+      final a = song('A');
+      final x = song('X');
+      final merged = mergeRebuiltQueue(
+        originalQueue: [a],
+        currentQueue: [a, x],
+        rebuilt: [a, song('B'), x],
+        currentSong: a,
+      );
+      expect(merged.map((s) => s.hash), ['A', 'X', 'B']);
+    });
+
     test('没有插入歌曲时直接返回补全结果', () {
       final a = song('A');
       final b = song('B');

@@ -9,7 +9,6 @@ import 'artwork.dart';
 import 'favorite_button.dart';
 import 'marquee_text.dart';
 import 'player_queue_view.dart';
-import 'toast.dart';
 
 class CarLeftPlayerPanel extends StatelessWidget {
   const CarLeftPlayerPanel({
@@ -288,18 +287,14 @@ class CarLeftPlayerPanel extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             // Loop mode
-                            IconButton(
-                              padding: EdgeInsets.zero,
+                            PlaybackModeButton(
+                              player: player,
+                              color: colorScheme.onSurface,
+                              iconSize: isSmallScreen ? 24 : 28,
                               constraints: BoxConstraints(
                                 minWidth: buttonMinWidth,
                                 minHeight: buttonMinWidth,
                               ),
-                              icon: Icon(
-                                _getPlaybackModeIcon(player.playbackMode),
-                                size: isSmallScreen ? 24 : 28,
-                                color: colorScheme.onSurface,
-                              ),
-                              onPressed: player.cyclePlaybackMode,
                             ),
                             // Prev
                             IconButton(
@@ -418,33 +413,8 @@ class CarLeftPlayerPanel extends StatelessWidget {
     );
   }
 
-  IconData _getPlaybackModeIcon(PlaybackMode mode) {
-    return switch (mode) {
-      PlaybackMode.playlistLoop => Icons.repeat_rounded,
-      PlaybackMode.shuffle => Icons.shuffle_rounded,
-      PlaybackMode.singleLoop => Icons.repeat_one_rounded,
-    };
-  }
-
   void _showQueue(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: PlayerQueueView(
-          player: player,
-          auth: auth,
-          onSongSelected: () => Navigator.of(sheetContext).pop(),
-          onClear: () {
-            final current = player.currentSong;
-            if (current == null) return;
-            Navigator.of(sheetContext).pop();
-            player.playSong(current, queue: [current]);
-            Toast.success('已清空播放队列');
-          },
-        ),
-      ),
-    );
+    showPlayerQueue(context, player: player, auth: auth);
   }
 
   String _formatDuration(Duration d) {

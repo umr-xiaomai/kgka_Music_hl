@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:flutter/services.dart';
 
 import 'config/app_config.dart';
@@ -32,6 +34,10 @@ import 'ui/widgets/toast.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 只在 Linux 注册 libmpv，Windows 沿用 just_audio_windows。
+  if (!kIsWeb && Platform.isLinux) {
+    JustAudioMediaKit.ensureInitialized(windows: false);
+  }
   await LogService.instance.init();
   await AppConfig.loadCustomBaseUrl();
 
@@ -105,13 +111,13 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _auth = AuthController(_api, _cacheService);
     _localMusic = LocalMusicController();
     _player = PlayerController(_api, widget.audioHandler)
-      ..downloadController = _downloads
+      ..downloadController = kIsWeb ? null : _downloads
       ..cacheService = _cacheService
       ..localMusic = _localMusic;
     _theme = widget.themeController;
     _wireSystemMediaFavorite();
     _auth.restore();
-    _downloads.initialize();
+    if (!kIsWeb) _downloads.initialize();
     // 先清理上次的播放别名缓存，再恢复播放：clearCache 会整目录删除别名，
     // 若与恢复播放并发，可能把恢复过程中刚建好的别名删掉导致首次播放失败。
     // 别名只是符号链接/副本，删掉不影响源文件。
@@ -125,9 +131,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       api: _api,
       auth: _auth,
       onOpenPlayer: AppEvents.requestOpenPlayer,
+      onOpenSearch: AppEvents.requestSearch,
     );
     _widgetSync = WidgetSyncService(player: _player, auth: _auth);
-    _widgetSync.start();
+    if (!kIsWeb) _widgetSync.start();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -173,6 +180,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     }
     try {
       await _auth.toggleLike(song);
+    } on PlaylistWriteUnconfirmed catch (error) {
+      Toast.info(error.message);
     } catch (_) {
       Toast.error('操作失败，请稍后重试');
     }
@@ -193,7 +202,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 不会走到上述分支）。本地无记录则尝试服务端「继续播放」。
     if (await PlayerController.isResumeLastPlaylistOnStartup()) {
       if (restoredSong != null) {
-        if (!identical(_player.currentSong, restoredSong)) return;
+        if (!identical(_player.currentSong, restoredSong) ||
+            !_player.canStartAutomatically) {
+          return;
+        }
         unawaited(
           _player.prepareRestoredSong(
             autoPlay: true,
@@ -206,7 +218,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       if (_player.currentSong != null) return;
       try {
         final latest = await _api.latestListenSongs();
-        if (_player.currentSong != null || latest.songs.isEmpty) return;
+        if (!_player.canStartAutomatically ||
+            _player.currentSong != null ||
+            latest.songs.isEmpty) {
+          return;
+        }
         _player.restoreFromServerQueue(latest.songs);
         final serverRestoredSong = _player.currentSong;
         if (serverRestoredSong != null) {
@@ -232,7 +248,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 本地无播放记录时，尝试用服务端「继续播放」信息恢复。
     try {
       final latest = await _api.latestListenSongs();
-      if (_player.currentSong != null || latest.songs.isEmpty) return;
+      if (!_player.canStartAutomatically ||
+          _player.currentSong != null ||
+          latest.songs.isEmpty) {
+        return;
+      }
       _player.restoreFromServerQueue(latest.songs);
       final serverRestoredSong = _player.currentSong;
       if (serverRestoredSong != null) {
@@ -263,12 +283,19 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Future<void> _refreshAudioAccess() async {
+    if (await _localMusic.refreshPermission() && mounted) {
+      await _downloads.rescanDownloads();
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
         _player.setAppForeground(true);
+        unawaited(_refreshAudioAccess());
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:

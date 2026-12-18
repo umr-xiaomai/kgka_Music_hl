@@ -44,6 +44,8 @@ class MusicAudioHandler extends BaseAudioHandler
   Future<void> Function()? _onPrevious;
   void Function()? _onPause;
   void Function()? _onPlay;
+  void Function()? _onSystemPlayStarted;
+  Future<void>? Function()? _prepareSystemPlay;
   int _queueIndex = 0;
   Song? _currentSong;
   Song? _sourceSong;
@@ -77,11 +79,15 @@ class MusicAudioHandler extends BaseAudioHandler
     required Future<void> Function() onPrevious,
     void Function()? onPause,
     void Function()? onPlay,
+    void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
   }) {
     _onNext = onNext;
     _onPrevious = onPrevious;
     _onPause = onPause;
     _onPlay = onPlay;
+    _onSystemPlayStarted = onSystemPlayStarted;
+    _prepareSystemPlay = prepareSystemPlay;
   }
 
   void detachTransportControls() {
@@ -89,6 +95,8 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPrevious = null;
     _onPause = null;
     _onPlay = null;
+    _onSystemPlayStarted = null;
+    _prepareSystemPlay = null;
     _gateDecide = null;
     _gateReady = null;
   }
@@ -368,6 +376,16 @@ class MusicAudioHandler extends BaseAudioHandler
     if (currentSong != null) _currentSong = currentSong;
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
     queue.add(queueSongs.map(_mediaItemFor).toList(growable: false));
+    // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
+    final state = playbackState.value;
+    if (state.queueIndex != _queueIndex) {
+      playbackState.add(
+        state.copyWith(
+          queueIndex: _queueIndex,
+          updatePosition: audioPlayer.position,
+        ),
+      );
+    }
     if (currentSong != null) {
       final previous = mediaItem.value;
       final sameSong =
@@ -491,6 +509,11 @@ class MusicAudioHandler extends BaseAudioHandler
         return;
       }
     }
+    // 未载入的首曲或失败后重试交给控制器重新取源，不能启动上一首。
+    if (!internal && origin == PlayOrigin.systemMedia) {
+      final preparation = _prepareSystemPlay?.call();
+      if (preparation != null) return preparation;
+    }
     if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
     final sessionId = ++_playSessionId;
     Object? lastError;
@@ -544,6 +567,11 @@ class MusicAudioHandler extends BaseAudioHandler
         if (sessionId != _playSessionId) return;
 
         if (audioPlayer.playing) {
+          // 系统请求必须先通过路由和焦点检查。只有本次播放稳定且未被
+          // 暂停或新请求取代后，才通知控制器结束上一次的暂停状态。
+          if (!internal && origin == PlayOrigin.systemMedia) {
+            _onSystemPlayStarted?.call();
+          }
           debugPrint(
             '[KA Music][playback] start-attempt=${attempt + 1} stable',
           );

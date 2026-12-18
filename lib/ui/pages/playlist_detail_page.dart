@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_section.dart';
 import '../widgets/app_feedback.dart';
@@ -63,6 +64,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
   final _songs = <Song>[];
+  // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
+  final _removedSongIds = <String>{};
   final _cache = CacheService();
 
   PlaylistSummary? _info;
@@ -178,8 +181,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 当前页面歌曲列表对应的队列来源，供重启后重建队列使用。
   QueueOrigin? get _currentQueueOrigin {
-    // 静态歌单（如搜索结果、最近播放）没有稳定的远端来源，不记录
-    if (_isStaticCollection) return null;
+    // 远端只能按原顺序重建整个列表，不能把单首筛选结果扩展为整单。
+    if (_isStaticCollection ||
+        _searchQuery.isNotEmpty ||
+        _sortMode != _SongSortMode.defaultOrder) {
+      return null;
+    }
     final title = _info?.title ?? widget.playlist.title;
     if (_isAlbum) {
       final albumId = widget.playlist.albumId ?? widget.playlist.id;
@@ -230,14 +237,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         .catchError((_) {});
   }
 
-  List<Song> get _filteredSongs => _filterAndSortSongs(_songs);
+  List<Song> get _filteredSongs =>
+      _filterAndSortSongs(_songs, _searchQuery, _sortMode);
 
-  List<Song> _filterAndSortSongs(Iterable<Song> songs) {
+  List<Song> _filterAndSortSongs(
+    Iterable<Song> songs,
+    String query,
+    _SongSortMode sortMode,
+  ) {
     List<Song> list;
-    if (_searchQuery.isEmpty) {
+    if (query.isEmpty) {
       list = List<Song>.of(songs);
     } else {
-      final q = _searchQuery.toLowerCase();
+      final q = query.toLowerCase();
       list = songs.where((song) {
         return song.title.toLowerCase().contains(q) ||
             song.artist.toLowerCase().contains(q) ||
@@ -245,7 +257,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }).toList();
     }
 
-    switch (_sortMode) {
+    switch (sortMode) {
       case _SongSortMode.byTitle:
         list.sort((a, b) => PinyinUtils.comparePinyin(a.title, b.title));
         break;
@@ -280,6 +292,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Future<void>? _initialLoadFuture;
   Future<void>? _allSongsFuture;
   Future<List<Song>>? _entrySongsRefreshFuture;
+
+  List<Song> _retainedSongs(List<Song> songs) => _removedSongIds.isEmpty
+      ? songs
+      : songs.where((song) => !_removedSongIds.contains(song.id)).toList();
 
   String get _fullSongsCacheKey => _isAlbum
       ? 'cache_album_${widget.playlist.albumId ?? widget.playlist.id}$_fullSongsCacheSuffix'
@@ -344,7 +360,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               .where((song) => song.hash.isNotEmpty),
         );
       } else {
-        allSongs = await _refreshSongsOnEntry();
+        allSongs = _retainedSongs(await _refreshSongsOnEntry());
         // 写入完整歌单缓存，后续播放可直接复用
         await _cache.write(_fullSongsCacheKey, {
           'songs': allSongs.map((s) => s.toCache()).toList(),
@@ -353,10 +369,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
       if (!mounted) return;
       setState(() {
+        _isLoadingAllSongs = false;
+        if (_allSongsLoaded) return;
         // 增量追加：保留已有歌曲，仅追加尚未加载的歌曲，
         // 避免先清空再重建列表导致滚动位置被强制重置。
         final existingHashes = _songs.map((s) => s.hash).toSet();
-        for (final song in allSongs) {
+        for (final song in _retainedSongs(allSongs)) {
           if (song.hash.isNotEmpty && !existingHashes.contains(song.hash)) {
             _songs.add(song);
             existingHashes.add(song.hash);
@@ -364,7 +382,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         }
         _allSongsLoaded = true;
         _hasMore = false;
-        _isLoadingAllSongs = false;
       });
     } catch (_) {
       if (mounted) setState(() => _isLoadingAllSongs = false);
@@ -443,11 +460,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 把选中的歌曲批量加入下载队列。
   Future<void> _downloadSelected() async {
-    final downloads = widget.player.downloadController;
-    if (downloads == null) {
-      Toast.error('下载功能不可用');
-      return;
-    }
     if (_batchDownloading) return;
     final selected = _songs
         .where((s) => _selectedHashes.contains(s.hash))
@@ -456,44 +468,26 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       Toast.info('请先选择歌曲');
       return;
     }
-
-    setState(() => _batchDownloading = true);
-    try {
-      final result = await downloads.enqueueBatch(
-        selected,
-        widget.player.audioQuality,
-      );
-      final parts = <String>['已加入下载队列 ${result.enqueued} 首'];
-      if (result.skipped > 0) {
-        parts.add('已跳过 ${result.skipped} 首（已下载/下载中）');
-      }
-      if (result.failed > 0) {
-        parts.add('失败 ${result.failed} 首');
-      }
-      Toast.success(parts.join('，'));
-    } catch (_) {
-      Toast.error('加入下载队列失败');
-    } finally {
-      if (mounted) {
-        setState(() => _batchDownloading = false);
-      }
-    }
-    if (mounted) {
-      _exitSelectionMode();
-    }
+    await _enqueueDownloads(selected, exitSelection: true);
   }
 
-  /// 下载当前歌单全部歌曲（顶部「下载」圆形入口）。
   Future<void> _downloadAll() async {
-    final downloads = widget.player.downloadController;
-    if (downloads == null) {
-      Toast.error('下载功能不可用');
-      return;
-    }
     if (_batchDownloading) return;
     final songs = List<Song>.of(_filteredSongs);
     if (songs.isEmpty) {
       Toast.info('歌单暂无可下载歌曲');
+      return;
+    }
+    await _enqueueDownloads(songs);
+  }
+
+  Future<void> _enqueueDownloads(
+    List<Song> songs, {
+    bool exitSelection = false,
+  }) async {
+    final downloads = widget.player.downloadController;
+    if (downloads == null) {
+      Toast.error('下载功能不可用');
       return;
     }
     setState(() => _batchDownloading = true);
@@ -502,19 +496,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         songs,
         widget.player.audioQuality,
       );
-      final parts = <String>['已加入下载队列 ${result.enqueued} 首'];
-      if (result.skipped > 0) {
-        parts.add('已跳过 ${result.skipped} 首（已下载/下载中）');
+      final message = [
+        if (result.enqueued > 0) '已加入下载队列 ${result.enqueued} 首',
+        if (result.skipped > 0) '已跳过 ${result.skipped} 首',
+        if (result.cancelled > 0) '已取消 ${result.cancelled} 首',
+        if (result.failed > 0) '入队失败 ${result.failed} 首',
+      ].join('，');
+      if (result.failed > 0 && result.enqueued == 0) {
+        Toast.error(message);
+      } else if (result.enqueued == result.total) {
+        Toast.success(message);
+      } else {
+        Toast.info(message);
       }
-      if (result.failed > 0) {
-        parts.add('失败 ${result.failed} 首');
-      }
-      Toast.success(parts.join('，'));
     } catch (_) {
       Toast.error('加入下载队列失败');
     } finally {
       if (mounted) {
         setState(() => _batchDownloading = false);
+        if (exitSelection) _exitSelectionMode();
       }
     }
   }
@@ -534,32 +534,45 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _playFromVisibleQueue(Song song, List<Song> startedQueue) async {
-    await widget.player.playSong(
+    final pending = widget.player.playSong(
       song,
       queue: startedQueue,
       origin: _currentQueueOrigin,
     );
-    if (!mounted) return;
-    _showPlaybackErrorIfNeeded();
-
-    // 播放动作不再触发网络刷新。如果进入页面时发起的唯一一次刷新仍在
-    // 进行，仅等待并用其结果补齐当前队列。
+    final request = widget.player.playRequestSerial;
+    // 只补全点击时尚在刷新的列表，后续浏览、筛选和切歌不改变点歌顺序。
     final entryRefresh = _entrySongsRefreshFuture;
-    if (entryRefresh != null && !_isStaticCollection) {
-      unawaited(_syncPlayingQueueAfterEntryRefresh(startedQueue, entryRefresh));
+    if (_initialLoadFuture != null && entryRefresh != null) {
+      unawaited(
+        _syncPlayingQueueAfterEntryRefresh(
+          startedQueue,
+          entryRefresh,
+          _searchQuery,
+          _sortMode,
+        ),
+      );
     }
+    await pending;
+    if (!mounted || request != widget.player.playRequestSerial) return;
+    _showPlaybackErrorIfNeeded();
   }
 
   Future<void> _syncPlayingQueueAfterEntryRefresh(
     List<Song> startedQueue,
     Future<List<Song>> entryRefresh,
+    String query,
+    _SongSortMode sortMode,
   ) async {
     try {
       final refreshedSongs = await entryRefresh;
       if (!mounted || refreshedSongs.isEmpty) return;
       await widget.player.replaceQueueIfMatches(
         expectedQueue: startedQueue,
-        newQueue: _filterAndSortSongs(refreshedSongs),
+        newQueue: _filterAndSortSongs(
+          _retainedSongs(refreshedSongs),
+          query,
+          sortMode,
+        ),
       );
     } catch (_) {
       // 进入页面时的刷新失败不影响已经建立的本地播放队列。
@@ -705,7 +718,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         if (!mounted) return;
 
         final info = results[0] as PlaylistSummary;
-        final songs = results[1] as List<Song>;
+        final songs = _retainedSongs(results[1] as List<Song>);
         setState(() {
           _info = info;
           // 增量替换：仅当网络数据与当前列表不同时才更新，
@@ -804,10 +817,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       if (!mounted) return;
 
       setState(() {
+        _isLoadingMore = false;
+        if (_allSongsLoaded) return;
         final existingHashes = _songs
             .map((song) => song.hash.toLowerCase())
             .toSet();
-        final songs = songPage.songs.where(
+        final songs = _retainedSongs(songPage.songs).where(
           (song) => existingHashes.add(song.hash.toLowerCase()),
         );
         _songs.addAll(songs);
@@ -815,7 +830,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _hasMore =
             songPage.rawItemCount == _pageSize &&
             _songs.length < (_currentPlaylist.songCount ?? 1 << 31);
-        _isLoadingMore = false;
       });
     } catch (error) {
       if (!mounted) return;
@@ -915,16 +929,21 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     final confirmed = await _confirm(title: title, message: message);
     if (confirmed != true) return;
 
-    await _runMutation(() => widget.auth.deleteOrUncollectPlaylist(target));
-    if (mounted) {
+    final removed = await _runMutation(
+      () => widget.auth.deleteOrUncollectPlaylist(target),
+    );
+    if (removed && mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }
 
   Future<void> _removeSong(Song song) async {
     final downloads = widget.player.downloadController;
+    final entry = downloads?.entryFor(song);
     final choice = await _confirmSongRemoval(
-      isDownloaded: downloads?.isDownloaded(song) == true,
+      isDownloaded: song.source != SongSource.local &&
+          downloads?.isDownloaded(song) == true,
+      keepFile: entry?.ownership == null,
     );
     if (choice == null) return;
 
@@ -935,13 +954,16 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     if (!removed) return;
 
     if (mounted) {
-      setState(() => _songs.removeWhere((item) => item.id == song.id));
+      setState(() {
+        _removedSongIds.add(song.id);
+        _songs.removeWhere((item) => item.id == song.id);
+      });
     }
 
     if (choice == _SongRemovalChoice.playlistAndDownload) {
       try {
-        await downloads!.deleteDownload(song);
-        Toast.success('已从歌单删除，并删除本地文件');
+        final deleted = await downloads!.deleteDownload(song, expected: entry);
+        Toast.success(deleted ? '已从歌单删除，并删除本地文件' : '已从歌单删除，保留本地文件');
       } catch (error) {
         Toast.error('已从歌单删除，但本地文件删除失败：$error');
       }
@@ -952,6 +974,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<_SongRemovalChoice?> _confirmSongRemoval({
     required bool isDownloaded,
+    required bool keepFile,
   }) {
     if (!isDownloaded) {
       return _confirm(title: '删除歌曲', message: '从当前歌单删除这首歌？').then(
@@ -966,7 +989,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
           title: const Text('删除歌曲'),
-          content: const Text('这首歌已下载到本地，是否同时删除本地文件？'),
+          content: Text(keepFile
+              ? '是否同时移除下载记录？音频和歌词会保留。'
+              : '这首歌已下载到本地，是否同时删除本地文件？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
@@ -986,7 +1011,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               onPressed: () => Navigator.of(
                 dialogContext,
               ).pop(_SongRemovalChoice.playlistAndDownload),
-              child: const Text('同时删除'),
+              child: Text(keepFile ? '同时移除记录' : '同时删除'),
             ),
           ],
         );
@@ -1243,8 +1268,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     setState(() => _isMutating = true);
     try {
       await action();
-      if (widget.auth.errorMessage != null) {
-        throw Exception(widget.auth.errorMessage);
+      if (widget.auth.errorMessage case final message?) {
+        Toast.error(message);
+        return false;
       }
       if (showSuccessToast) {
         Toast.success('操作完成');
@@ -1320,7 +1346,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 // "Failed to update ui::AXTree"）。在 Windows 上排除语义树消除提示，
                 // 移动端保留无障碍功能。
                 ExcludeSemantics(
-                  excluding: !Platform.isWindows,
+                  excluding: kIsWeb || !Platform.isWindows,
                   child: CustomScrollView(
                     controller: _scrollController,
                     slivers: [
@@ -1957,13 +1983,15 @@ class _HeroHeader extends StatelessWidget {
                     busy: isExporting,
                     onTap: onShare,
                   ),
-                  SizedBox(width: compact ? 36 : 56),
-                  _HeroAction(
-                    icon: Icons.download_rounded,
-                    label: '下载',
-                    busy: isDownloading,
-                    onTap: onDownload,
-                  ),
+                  if (!kIsWeb) ...[
+                    SizedBox(width: compact ? 36 : 56),
+                    _HeroAction(
+                      icon: Icons.download_rounded,
+                      label: '下载',
+                      busy: isDownloading,
+                      onTap: onDownload,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -2188,7 +2216,7 @@ class _Actions extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.search_rounded),
               ),
-              if (!isSearching && onSelectTap != null)
+              if (!kIsWeb && !isSearching && onSelectTap != null)
                 IconButton(
                   tooltip: '批量选择',
                   onPressed: onSelectTap,

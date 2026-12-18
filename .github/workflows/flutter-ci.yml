@@ -1,16 +1,6 @@
 name: Flutter Analyze & Build Check
 
-# 不本地编译，全部交给 Actions 验证：
-#   1) flutter analyze   —— 最快暴露语法/类型错误，失败就直接停
-#   2) flutter test      —— 仓库自带的单元/组件测试
-#   3) build release APK —— 产出可安装包
-#
-# 缓存策略（这是提速关键）：
-#   - Flutter SDK：subosito/flutter-action 自带 cache
-#   - pub 依赖：~/.pub-cache
-#   - Gradle：~/.gradle/caches + ~/.gradle/wrapper（含 AGP、Kotlin、JitPack 依赖）
-#   - 构建产物增量：build/（analyze 与 build 同 job，天然共享）
-# 两个 job 合成一个，避免重复 checkout + 装 SDK（每次约省 40s）。
+# 本地与 CI 共用依赖、分析、测试和 APK 验证。签名配置在测试成功后才读取。
 on:
   push:
     # 只在主干上打包；其它分支交给 pull_request 触发，避免同一分支跑两遍。
@@ -76,9 +66,6 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Pub get
-        run: flutter pub get
-
       # Flutter/Dart 增量编译缓存：flutter_build 目录保存 kernel 与 AOT 中间产物，
       # 二次构建可显著缩短编译时间；key 绑定源码哈希，源码变化自动失效。
       # 只缓存中间产物，不缓存 build/，避免复用过期产物污染最终 APK。
@@ -91,11 +78,8 @@ jobs:
           restore-keys: |
             flutter-build-${{ runner.os }}-
 
-      - name: Analyze
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
-
-      - name: Test
-        run: flutter test
+      - name: Check dependencies, analyze and test
+        run: bash tool/check.sh
 
       # release 签名：android/app/build.gradle.kts 从 android/key.properties 读取。
       # 有 secrets 就写 key.properties 用正式证书签名；没有就留空，Gradle 会按
@@ -103,6 +87,7 @@ jobs:
       #   ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
       #   ANDROID_KEYSTORE_BASE64（可选，不给就用仓库里已跟踪的 buildKey.keystore）
       - name: Configure release signing
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -138,15 +123,10 @@ jobs:
           key: android-debug-keystore-v1
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: flutter build apk --release --no-pub
 
-      - name: Show artifact info
-        run: |
-          ls -lh build/app/outputs/flutter-apk/
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
-          if [[ -n "$APKSIGNER" ]]; then
-            "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk || true
-          fi
+      - name: Verify APK signature and application ID
+        run: bash tool/verify_apk.sh build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4

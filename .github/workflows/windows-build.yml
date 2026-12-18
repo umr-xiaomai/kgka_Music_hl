@@ -99,12 +99,13 @@ jobs:
             pub-${{ runner.os }}-
 
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
-      # 静态检查只报告、不阻断打包（与 flutter-ci.yml 的非致命参数一致）
       - name: Analyze
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
-        continue-on-error: true
+        run: flutter analyze --no-pub --no-fatal-infos
+
+      - name: Test playback and download interactions
+        run: flutter test --no-pub test/player_interaction_test.dart test/playlist_download_lifecycle_test.dart test/toast_lifecycle_test.dart
 
       # ⚠️ 关键修复：新版 MSVC（VS 2022 17.14+ / STL 14.44+）把
       # <experimental/coroutine> 的弃用从警告升级为 STL1011 硬错误，
@@ -120,7 +121,7 @@ jobs:
 
       - name: Build Windows x64 (release)
         shell: pwsh
-        run: flutter build windows --release
+        run: flutter build windows --release --no-pub
 
       - name: Package release folder into ZIP
         id: pack
@@ -163,8 +164,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # 自动清理：只保留本工作流最近 10 个 run（含本次）。
-      # 与 ios-build.yml 不同的是这里按 workflow 维度过滤，
-      # 避免把 flutter-ci.yml / ios-build.yml 的历史 run 一起删掉。
+      # 按工作流筛选，保留其他平台的历史记录。
       # Release 已附带的资产不受影响。
       - name: Cleanup old workflow runs (keep latest 10)
         shell: bash

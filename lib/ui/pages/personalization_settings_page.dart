@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
 import '../widgets/app_section.dart';
@@ -81,64 +82,66 @@ class _PersonalizationSettingsPageState
                   ],
                 ],
               ),
-              const SizedBox(height: 24),
-              // ===== 自定义背景图 =====
-              _SectionHeader(title: '全局背景图'),
-              const SizedBox(height: 8),
-              _SettingsCard(
-                children: [
-                  _SettingsSwitchTile(
-                    icon: Icons.image_rounded,
-                    iconColor: colorScheme.primary,
-                    title: '启用自定义背景',
-                    subtitle: '在所有页面上方显示自定义背景图',
-                    value: tc.backgroundEnabled,
-                    onChanged: tc.backgroundImagePath == null
-                        ? null
-                        : (value) => tc.setBackgroundEnabled(value),
-                  ),
-                  const _SettingsDivider(),
-                  _SettingsTile(
-                    icon: Icons.photo_library_rounded,
-                    iconColor: colorScheme.primary,
-                    title: '选择背景图',
-                    subtitle: tc.backgroundImagePath == null
-                        ? '点击从相册选择图片'
-                        : '已选择背景图',
-                    onTap: () => _pickImage(),
-                  ),
-                  if (tc.backgroundImagePath != null) ...[
-                    const _SettingsDivider(),
-                    _SettingsTile(
-                      icon: Icons.visibility_rounded,
-                      iconColor: colorScheme.primary,
-                      title: '背景预览',
-                      subtitle: '点击查看当前背景效果',
-                      onTap: () =>
-                          _showPreview(context, tc.backgroundImagePath!),
-                    ),
-                    const _SettingsDivider(),
-                    _BackgroundOpacitySlider(
-                      value: tc.backgroundOpacity,
-                      onChanged: (v) => tc.setBackgroundOpacity(v),
-                    ),
-                    const _SettingsDivider(),
-                    _SettingsTile(
-                      icon: Icons.delete_outline_rounded,
-                      iconColor: colorScheme.error,
-                      title: '移除背景图',
-                      titleColor: colorScheme.error,
-                      onTap: () => _confirmRemove(context),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 24),
-              // ===== 背景预览区域 =====
-              if (tc.backgroundImagePath != null) ...[
-                _SectionHeader(title: '当前背景预览'),
+              if (!kIsWeb) ...[
+                const SizedBox(height: 24),
+                // ===== 自定义背景图 =====
+                _SectionHeader(title: '全局背景图'),
                 const SizedBox(height: 8),
-                _BackgroundPreviewCard(imagePath: tc.backgroundImagePath!),
+                _SettingsCard(
+                  children: [
+                    _SettingsSwitchTile(
+                      icon: Icons.image_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '启用自定义背景',
+                      subtitle: '在所有页面上方显示自定义背景图',
+                      value: tc.backgroundEnabled,
+                      onChanged: tc.backgroundImagePath == null
+                          ? null
+                          : (value) => tc.setBackgroundEnabled(value),
+                    ),
+                    const _SettingsDivider(),
+                    _SettingsTile(
+                      icon: Icons.photo_library_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '选择背景图',
+                      subtitle: tc.backgroundImagePath == null
+                          ? '点击从相册选择图片'
+                          : '已选择背景图',
+                      onTap: () => _pickImage(),
+                    ),
+                    if (tc.backgroundImagePath != null) ...[
+                      const _SettingsDivider(),
+                      _SettingsTile(
+                        icon: Icons.visibility_rounded,
+                        iconColor: colorScheme.primary,
+                        title: '背景预览',
+                        subtitle: '点击查看当前背景效果',
+                        onTap: () =>
+                            _showPreview(context, tc.backgroundImagePath!),
+                      ),
+                      const _SettingsDivider(),
+                      _BackgroundOpacitySlider(
+                        value: tc.backgroundOpacity,
+                        onChanged: (v) => tc.setBackgroundOpacity(v),
+                      ),
+                      const _SettingsDivider(),
+                      _SettingsTile(
+                        icon: Icons.delete_outline_rounded,
+                        iconColor: colorScheme.error,
+                        title: '移除背景图',
+                        titleColor: colorScheme.error,
+                        onTap: () => _confirmRemove(context),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 24),
+                // ===== 背景预览区域 =====
+                if (tc.backgroundImagePath != null) ...[
+                  _SectionHeader(title: '当前背景预览'),
+                  const SizedBox(height: 8),
+                  _BackgroundPreviewCard(imagePath: tc.backgroundImagePath!),
+                ],
               ],
             ],
           );

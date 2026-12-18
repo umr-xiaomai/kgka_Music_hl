@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../design_tokens.dart';
@@ -60,6 +61,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   // 多选管理状态
   bool _multiSelectMode = false;
+  bool _deletingPlaylists = false;
   final Set<int> _selectedIndices = {};
   String _selectedSection = 'created'; // 'created' | 'collected' | 'albums'
 
@@ -144,7 +146,7 @@ class _LibraryPageState extends State<LibraryPage> {
     await widget.auth.createPlaylist(name);
     if (!mounted) return;
     if (widget.auth.errorMessage != null) {
-      Toast.error('创建失败：${widget.auth.errorMessage}');
+      Toast.error(widget.auth.errorMessage!);
     } else {
       Toast.success('歌单已创建');
     }
@@ -269,6 +271,7 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _deleteSelected(List<PlaylistSummary> currentList) async {
+    if (_deletingPlaylists) return;
     final targets = _selectedIndices
         .where((i) => i >= 0 && i < currentList.length)
         .map((i) => currentList[i])
@@ -294,16 +297,26 @@ class _LibraryPageState extends State<LibraryPage> {
     );
     if (confirmed != true) return;
 
-    for (final playlist in targets) {
-      try {
-        await widget.auth.deleteOrUncollectPlaylist(playlist);
-      } catch (_) {}
+    if (!mounted || _deletingPlaylists) return;
+    _deletingPlaylists = true;
+    var removed = 0;
+    try {
+      for (final playlist in targets) {
+        try {
+          await widget.auth.deleteOrUncollectPlaylist(playlist);
+          if (widget.auth.errorMessage == null) removed++;
+        } catch (_) {
+          // 此项未确认，继续处理其他已选歌单。
+        }
+      }
+    } finally {
+      _deletingPlaylists = false;
     }
     if (!mounted) return;
-    if (widget.auth.errorMessage != null) {
-      Toast.error('删除失败：${widget.auth.errorMessage}');
+    if (removed < targets.length) {
+      Toast.error('已删除 $removed 个歌单，另有 ${targets.length - removed} 个未确认删除，请刷新核对');
     } else {
-      Toast.success('已删除 ${targets.length} 个歌单');
+      Toast.success('已删除 $removed 个歌单');
     }
     _exitMultiSelect();
   }
@@ -799,42 +812,44 @@ class _LibraryQuickGrid extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: AnimatedBuilder(
-                animation: localMusic,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.computer_rounded,
-                  title: '本地',
-                  subtitle: '${localMusic.songs.length} 首',
-                  coverUrl: localMusic.songs.isEmpty
-                      ? null
-                      : localMusic.songs.first.coverUrl,
-                  accent: const Color(0xFF00B8A9),
-                  onTap: onOpenLocal,
+        if (!kIsWeb) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: localMusic,
+                  builder: (context, _) => _QuickHubTile(
+                    icon: Icons.computer_rounded,
+                    title: '本地',
+                    subtitle: '${localMusic.songs.length} 首',
+                    coverUrl: localMusic.songs.isEmpty
+                        ? null
+                        : localMusic.songs.first.coverUrl,
+                    accent: const Color(0xFF00B8A9),
+                    onTap: onOpenLocal,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: downloads,
-                builder: (context, _) => _QuickHubTile(
-                  icon: Icons.download_done_rounded,
-                  title: '已下载',
-                  subtitle: '${downloads.downloadedSongs.length} 首',
-                  coverUrl: downloads.downloadedSongs.isEmpty
-                      ? null
-                      : downloads.downloadedSongs.first.coverUrl,
-                  accent: const Color(0xFF2E86FF),
-                  onTap: onOpenDownloads,
+              const SizedBox(width: 12),
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: downloads,
+                  builder: (context, _) => _QuickHubTile(
+                    icon: Icons.download_done_rounded,
+                    title: '已下载',
+                    subtitle: '${downloads.downloadedSongs.length} 首',
+                    coverUrl: downloads.downloadedSongs.isEmpty
+                        ? null
+                        : downloads.downloadedSongs.first.coverUrl,
+                    accent: const Color(0xFF2E86FF),
+                    onTap: onOpenDownloads,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
       ],
     );
   }
