@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
@@ -13,6 +14,7 @@ import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/ui/pages/library_page.dart';
 import 'package:kgka_music_hl/ui/pages/playlist_detail_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,7 +30,7 @@ class _Api extends Fake implements MusicApi {
   bool deleteFails = true;
   @override
   Future<void> deletePlaylist(String listId) async {
-    if (deleteFails) throw Exception('服务端拒绝');
+    if (deleteFails && listId == '12') throw Exception('服务端拒绝');
   }
 
   @override
@@ -147,6 +149,67 @@ void main() {
       jsonDecode(prefs.getString('ka_music_cached_playlists_default')!),
       isEmpty,
     );
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('我的歌单批量删除首项失败、末项成功，逐项统计并保留失败歌单', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(430, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final theme = ThemeController();
+    final api = _Api();
+    final auth = AuthController(api, CacheService(store: _NoDisk()))
+      ..playlists = [
+        for (final id in ['12', '13'])
+          PlaylistSummary(
+            id: 'G$id',
+            listId: id,
+            title: '自建$id',
+            sourceGlobalId: 'G$id',
+            type: 0,
+          ),
+      ];
+    final transfers = _Transfers();
+    final downloads = DownloadController(transfers, api);
+    final player = _Player(downloads);
+    final local = LocalMusicController();
+    addTearDown(() {
+      local.dispose();
+      player.dispose();
+      downloads.dispose();
+      transfers.dispose();
+      auth.dispose();
+      theme.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: Scaffold(
+          body: LibraryPage(
+            api: api,
+            auth: auth,
+            player: player,
+            theme: theme,
+            downloads: downloads,
+            localMusic: local,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('自建12'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自建13'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已删除 1 个歌单，另有 1 个未确认删除'), findsOneWidget);
+    expect(find.text('自建12'), findsOneWidget);
+    expect(find.text('自建13'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });
