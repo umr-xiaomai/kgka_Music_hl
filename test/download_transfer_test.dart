@@ -90,6 +90,22 @@ void main() {
       expect(await target.readAsBytes(), audio);
     });
   }
+  test('断点续传时拒绝带合法区间的 JSON 错误页，保留原断点', () async {
+    final part = File('${target.path}.part');
+    final prefix = audio.take(200).toList();
+    await part.writeAsBytes(prefix);
+    server.listen((req) async {
+      final res = req.response;
+      res.statusCode = 206;
+      res.headers.set('Content-Range', 'bytes 200-201/202');
+      res.headers.contentType = ContentType.json;
+      res.write('{}');
+      await res.close();
+    });
+    await expectLater(download(), throwsFormatException);
+    expect(await part.readAsBytes(), prefix);
+    expect(await target.exists(), isFalse);
+  });
   test('成功下载也不能覆盖未纳入索引的同名文件', () async {
     await target.writeAsString('old');
     server.listen((r) {

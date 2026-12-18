@@ -325,6 +325,13 @@ class DownloadService {
         }
       }
     } finally {
+      if (task.cancelToken.isCancelled) {
+        try {
+          if (await part.exists()) await part.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[Download] 无法清理临时文件: $error');
+        }
+      }
       _writing.remove(part.path);
     }
   }
@@ -352,6 +359,13 @@ class DownloadService {
       response = await request();
     }
     final stream = response.data!.stream;
+    final type =
+        response.headers.value(HttpHeaders.contentTypeHeader)?.toLowerCase() ??
+        '';
+    if (type.startsWith('application/json') || type.startsWith('text/html')) {
+      await stream.listen(null).cancel();
+      throw const FormatException('服务器返回错误页面');
+    }
     var total = response.data!.contentLength;
     if (response.statusCode == 206) {
       final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(

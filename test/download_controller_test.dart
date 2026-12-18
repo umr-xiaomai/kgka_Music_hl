@@ -106,6 +106,28 @@ class _CacheService extends DownloadService {
   Future<Directory> playCacheDir() async => directory;
 }
 
+class _PendingCache extends _CacheService {
+  _PendingCache(super.directory);
+  final started = Completer<void>();
+  final finish = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<String> cacheForPlayback({
+    required Song song,
+    required AudioQuality quality,
+    required String url,
+  }) async {
+    calls++;
+    if (!started.isCompleted) started.complete();
+    await finish.future;
+    final saved = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${directory.path}/$calls.mp3');
+    return saved.path;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -357,12 +379,29 @@ void main() {
       expect(controller.isDownloaded(a), isFalse);
       expect(controller.isDownloaded(b), isTrue);
     });
+    test('缓存任务重复触发只传一次，清空后晚到的文件不能重新出现', () async {
+      final cache = _PendingCache(dir);
+      addTearDown(cache.dispose);
+      final c = DownloadController(cache, _DownloadApi());
+      await c.initialize();
+      final job = c.cacheForPlayback(a, AudioQuality.standard, 'url');
+      await cache.started.future;
+      final duplicate = c.cacheForPlayback(a, AudioQuality.standard, 'url');
+      await c.clearPlayCache();
+      cache.finish.complete();
+      await Future.wait([job, duplicate]);
+      expect(cache.calls, 1);
+      expect(c.playCacheEntries, isEmpty);
+      expect(dir.listSync(), isEmpty);
+    });
     test('无限制仍能缓存，冷启动首次查询可用', () async {
       final store = _CacheService(dir);
       addTearDown(store.dispose);
       final bytes = await File('test/fixtures/lyrics.mp3').readAsBytes();
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
+      final previous = HttpOverrides.current;
+      addTearDown(() => HttpOverrides.global = previous);
       HttpOverrides.global = null;
       server.listen((r) {
         r.response.add(bytes);

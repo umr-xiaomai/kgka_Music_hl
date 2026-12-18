@@ -68,8 +68,9 @@ Future<String?> audioExtension(File file) async {
   try {
     final bytes = await header.read(16);
     final signature = String.fromCharCodes(bytes);
-    if (signature.startsWith('RIFF') && signature.startsWith('WAVE', 8))
+    if (signature.startsWith('RIFF') && signature.startsWith('WAVE', 8)) {
       return 'wav';
+    }
     if (signature.startsWith('OggS')) return 'ogg';
     if (signature.startsWith('MAC ')) return 'ape';
     if (signature.startsWith('ftyp', 4) &&
@@ -78,8 +79,9 @@ Future<String?> audioExtension(File file) async {
           'M4B ',
           'isom',
           'mp42',
-        ].contains(signature.substring(8, 12)))
+        ].contains(signature.substring(8, 12))) {
       return 'm4a';
+    }
     if (bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0) return 'aac';
     return null;
   } finally {

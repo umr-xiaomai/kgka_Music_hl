@@ -148,6 +148,7 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> setPlayCacheLimit(int limitInBytes) async {
     _playCacheLimit = limitInBytes;
+    if (limitInBytes == 0) await cancelActivePlayCache();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_playCacheLimitKey, limitInBytes);
     notifyListeners();
@@ -242,8 +243,9 @@ class DownloadController extends ChangeNotifier {
         if (path == null ||
             path.isEmpty ||
             cacheKey == null ||
-            cacheKey.isEmpty)
+            cacheKey.isEmpty) {
           continue;
+        }
         _playCache[cacheKey] = PlayCacheEntry(
           cacheKey: cacheKey,
           song: Song.fromCache(item['song'] as Map<String, dynamic>),
@@ -611,8 +613,9 @@ class DownloadController extends ChangeNotifier {
       if (created != null) {
         try {
           // 服务层只返回本次新建的路径；取消后回收本次文件，保留之前的下载。
-          if (_downloadAttempts[key] != attempt)
+          if (_downloadAttempts[key] != attempt) {
             await _service.deleteFile(created);
+          }
         } on Exception catch (error) {
           debugPrint('[Download] 无法清理已取消文件: $error');
         } finally {
@@ -745,8 +748,9 @@ class DownloadController extends ChangeNotifier {
       for (final entry in completed) {
         if (!identical(_downloads[entry.key], entry.value)) continue;
         await _service.deleteFile(entry.value.filePath!);
-        if (identical(_downloads[entry.key], entry.value))
+        if (identical(_downloads[entry.key], entry.value)) {
           _downloads.remove(entry.key);
+        }
       }
     } finally {
       notifyListeners();
@@ -757,12 +761,14 @@ class DownloadController extends ChangeNotifier {
   // ===== 播放缓存 =====
 
   String? _activePlayCacheKey;
+  int _cacheRevision = 0;
 
   /// 取消当前正在进行的后台播放缓存传输（切歌时调用，避免快速切歌浪费流量）。
   Future<void> cancelActivePlayCache() async {
     final activeKey = _activePlayCacheKey;
     if (activeKey == null) return;
     _activePlayCacheKey = null;
+    _cacheRevision++;
     _service.cancelCache(activeKey);
   }
 
@@ -772,7 +778,7 @@ class DownloadController extends ChangeNotifier {
     AudioQuality quality,
     String url,
   ) async {
-    if (_playCacheLimit == 0) return;
+    if (_playCacheLimit == 0 || song.source == SongSource.local) return;
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存或已下载/正在下载则跳过
     if (_playCache[key] != null) return;
@@ -782,9 +788,10 @@ class DownloadController extends ChangeNotifier {
       return;
     }
 
-    if (_activePlayCacheKey != null && _activePlayCacheKey != key) {
-      await cancelActivePlayCache();
-    }
+    if (_activePlayCacheKey == key) return;
+    final previous = _activePlayCacheKey;
+    if (previous != null) _service.cancelCache(previous);
+    final revision = ++_cacheRevision;
     _activePlayCacheKey = key;
 
     try {
@@ -795,6 +802,12 @@ class DownloadController extends ChangeNotifier {
       );
       final size = await _service.fileSize(path);
       if (size <= 0) return;
+      if (revision != _cacheRevision || _playCacheLimit == 0) {
+        if (_playCache[key]?.filePath != path && _activePlayCacheKey != key) {
+          await _service.deleteFile(path);
+        }
+        return;
+      }
       _playCache[key] = PlayCacheEntry(
         cacheKey: key,
         song: song,
@@ -810,7 +823,7 @@ class DownloadController extends ChangeNotifier {
     } catch (_) {
       // 播放缓存失败静默忽略
     } finally {
-      if (_activePlayCacheKey == key) {
+      if (_cacheRevision == revision) {
         _activePlayCacheKey = null;
       }
     }
@@ -857,17 +870,17 @@ class DownloadController extends ChangeNotifier {
     );
 
     // 清理后校验索引，移除已删除的条目
-    final toRemove = <String>[];
-    for (final entry in _playCache.values) {
+    var changed = false;
+    for (final entry in entries) {
       final size = await _service.fileSize(entry.filePath);
-      if (size == 0 && !excludePaths.contains(entry.filePath)) {
-        toRemove.add(entry.cacheKey);
+      if (size == 0 &&
+          !excludePaths.contains(entry.filePath) &&
+          _playCache[entry.cacheKey]?.filePath == entry.filePath) {
+        _playCache.remove(entry.cacheKey);
+        changed = true;
       }
     }
-    if (toRemove.isNotEmpty) {
-      for (final key in toRemove) {
-        _playCache.remove(key);
-      }
+    if (changed) {
       notifyListeners();
       await _persistPlayCache();
     }

@@ -52,8 +52,9 @@ class Toast {
   }) {
     final overlay = navigatorKey.currentState?.overlay;
     _remove();
-    if (overlay == null || _hidden(WidgetsBinding.instance.lifecycleState))
+    if (overlay == null || _hidden(WidgetsBinding.instance.lifecycleState)) {
       return;
+    }
 
     final key = GlobalKey<_ToastViewState>();
     final entry = OverlayEntry(
