@@ -64,6 +64,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
   final _songs = <Song>[];
+  // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
+  final _removedSongIds = <String>{};
   final _cache = CacheService();
 
   PlaylistSummary? _info;
@@ -179,8 +181,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 当前页面歌曲列表对应的队列来源，供重启后重建队列使用。
   QueueOrigin? get _currentQueueOrigin {
-    // 静态歌单（如搜索结果、最近播放）没有稳定的远端来源，不记录
-    if (_isStaticCollection) return null;
+    // 远端只能按原顺序重建整个列表，不能把单首筛选结果扩展为整单。
+    if (_isStaticCollection ||
+        _searchQuery.isNotEmpty ||
+        _sortMode != _SongSortMode.defaultOrder) {
+      return null;
+    }
     final title = _info?.title ?? widget.playlist.title;
     if (_isAlbum) {
       final albumId = widget.playlist.albumId ?? widget.playlist.id;
@@ -231,14 +237,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         .catchError((_) {});
   }
 
-  List<Song> get _filteredSongs => _filterAndSortSongs(_songs);
+  List<Song> get _filteredSongs =>
+      _filterAndSortSongs(_songs, _searchQuery, _sortMode);
 
-  List<Song> _filterAndSortSongs(Iterable<Song> songs) {
+  List<Song> _filterAndSortSongs(
+    Iterable<Song> songs,
+    String query,
+    _SongSortMode sortMode,
+  ) {
     List<Song> list;
-    if (_searchQuery.isEmpty) {
+    if (query.isEmpty) {
       list = List<Song>.of(songs);
     } else {
-      final q = _searchQuery.toLowerCase();
+      final q = query.toLowerCase();
       list = songs.where((song) {
         return song.title.toLowerCase().contains(q) ||
             song.artist.toLowerCase().contains(q) ||
@@ -246,7 +257,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }).toList();
     }
 
-    switch (_sortMode) {
+    switch (sortMode) {
       case _SongSortMode.byTitle:
         list.sort((a, b) => PinyinUtils.comparePinyin(a.title, b.title));
         break;
@@ -281,6 +292,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Future<void>? _initialLoadFuture;
   Future<void>? _allSongsFuture;
   Future<List<Song>>? _entrySongsRefreshFuture;
+
+  List<Song> _retainedSongs(List<Song> songs) => _removedSongIds.isEmpty
+      ? songs
+      : songs.where((song) => !_removedSongIds.contains(song.id)).toList();
 
   String get _fullSongsCacheKey => _isAlbum
       ? 'cache_album_${widget.playlist.albumId ?? widget.playlist.id}$_fullSongsCacheSuffix'
@@ -345,7 +360,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               .where((song) => song.hash.isNotEmpty),
         );
       } else {
-        allSongs = await _refreshSongsOnEntry();
+        allSongs = _retainedSongs(await _refreshSongsOnEntry());
         // 写入完整歌单缓存，后续播放可直接复用
         await _cache.write(_fullSongsCacheKey, {
           'songs': allSongs.map((s) => s.toCache()).toList(),
@@ -354,10 +369,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
       if (!mounted) return;
       setState(() {
+        _isLoadingAllSongs = false;
+        if (_allSongsLoaded) return;
         // 增量追加：保留已有歌曲，仅追加尚未加载的歌曲，
         // 避免先清空再重建列表导致滚动位置被强制重置。
         final existingHashes = _songs.map((s) => s.hash).toSet();
-        for (final song in allSongs) {
+        for (final song in _retainedSongs(allSongs)) {
           if (song.hash.isNotEmpty && !existingHashes.contains(song.hash)) {
             _songs.add(song);
             existingHashes.add(song.hash);
@@ -365,7 +382,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         }
         _allSongsLoaded = true;
         _hasMore = false;
-        _isLoadingAllSongs = false;
       });
     } catch (_) {
       if (mounted) setState(() => _isLoadingAllSongs = false);
@@ -524,28 +540,39 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       origin: _currentQueueOrigin,
     );
     final request = widget.player.playRequestSerial;
+    // 只补全点击时尚在刷新的列表，后续浏览、筛选和切歌不改变点歌顺序。
+    final entryRefresh = _entrySongsRefreshFuture;
+    if (_initialLoadFuture != null && entryRefresh != null) {
+      unawaited(
+        _syncPlayingQueueAfterEntryRefresh(
+          startedQueue,
+          entryRefresh,
+          _searchQuery,
+          _sortMode,
+        ),
+      );
+    }
     await pending;
     if (!mounted || request != widget.player.playRequestSerial) return;
     _showPlaybackErrorIfNeeded();
-
-    // 播放动作不再触发网络刷新。如果进入页面时发起的唯一一次刷新仍在
-    // 进行，仅等待并用其结果补齐当前队列。
-    final entryRefresh = _entrySongsRefreshFuture;
-    if (entryRefresh != null && !_isStaticCollection) {
-      unawaited(_syncPlayingQueueAfterEntryRefresh(startedQueue, entryRefresh));
-    }
   }
 
   Future<void> _syncPlayingQueueAfterEntryRefresh(
     List<Song> startedQueue,
     Future<List<Song>> entryRefresh,
+    String query,
+    _SongSortMode sortMode,
   ) async {
     try {
       final refreshedSongs = await entryRefresh;
       if (!mounted || refreshedSongs.isEmpty) return;
       await widget.player.replaceQueueIfMatches(
         expectedQueue: startedQueue,
-        newQueue: _filterAndSortSongs(refreshedSongs),
+        newQueue: _filterAndSortSongs(
+          _retainedSongs(refreshedSongs),
+          query,
+          sortMode,
+        ),
       );
     } catch (_) {
       // 进入页面时的刷新失败不影响已经建立的本地播放队列。
@@ -691,7 +718,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         if (!mounted) return;
 
         final info = results[0] as PlaylistSummary;
-        final songs = results[1] as List<Song>;
+        final songs = _retainedSongs(results[1] as List<Song>);
         setState(() {
           _info = info;
           // 增量替换：仅当网络数据与当前列表不同时才更新，
@@ -790,10 +817,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       if (!mounted) return;
 
       setState(() {
+        _isLoadingMore = false;
+        if (_allSongsLoaded) return;
         final existingHashes = _songs
             .map((song) => song.hash.toLowerCase())
             .toSet();
-        final songs = songPage.songs.where(
+        final songs = _retainedSongs(songPage.songs).where(
           (song) => existingHashes.add(song.hash.toLowerCase()),
         );
         _songs.addAll(songs);
@@ -801,7 +830,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _hasMore =
             songPage.rawItemCount == _pageSize &&
             _songs.length < (_currentPlaylist.songCount ?? 1 << 31);
-        _isLoadingMore = false;
       });
     } catch (error) {
       if (!mounted) return;
@@ -926,7 +954,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     if (!removed) return;
 
     if (mounted) {
-      setState(() => _songs.removeWhere((item) => item.id == song.id));
+      setState(() {
+        _removedSongIds.add(song.id);
+        _songs.removeWhere((item) => item.id == song.id);
+      });
     }
 
     if (choice == _SongRemovalChoice.playlistAndDownload) {
