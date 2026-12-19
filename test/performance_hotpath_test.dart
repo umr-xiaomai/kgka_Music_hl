@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lyric/flutter_lyric.dart' as fl;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -23,6 +24,7 @@ import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/cover_service.dart';
 import 'package:kgka_music_hl/services/download_metadata_writer.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/lyric_converter.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/netease_image_provider.dart';
@@ -30,6 +32,7 @@ import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:kgka_music_hl/services/super_lyric_service.dart';
 import 'package:kgka_music_hl/services/widget_sync_service.dart';
+import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/favorite_button.dart';
 import 'package:kgka_music_hl/ui/widgets/marquee_text.dart';
 import 'package:kgka_music_hl/ui/widgets/scroll_to_top_button.dart';
@@ -1350,6 +1353,139 @@ void main() {
       expect(find.text('pos=21'), findsOneWidget);
       expect(find.text('sel=21'), findsOneWidget);
     });
+
+    testWidgets(
+      'BlurredLyricView 逐字高亮推进不触发静态层重绘与组件重建，滚动期间命中模糊位图缓存且卸载安全释放',
+      (tester) async {
+        final controller = fl.LyricController();
+        addTearDown(controller.dispose);
+
+        final lyrics = List.generate(14, (i) {
+          final start = Duration(seconds: i * 4);
+          return LyricLine(
+            time: start,
+            text: '第 ${i + 1} 句逐字高亮与远端模糊测试歌词',
+            translation: 'Line ${i + 1} translated subtitle',
+            words: [
+              LyricWord(
+                text: '第 ${i + 1} 句',
+                time: start,
+                duration: const Duration(milliseconds: 1200),
+              ),
+              LyricWord(
+                text: '逐字高亮',
+                time: start + const Duration(milliseconds: 1200),
+                duration: const Duration(milliseconds: 1400),
+              ),
+              LyricWord(
+                text: '与远端模糊测试歌词',
+                time: start + const Duration(milliseconds: 2600),
+                duration: const Duration(milliseconds: 1400),
+              ),
+            ],
+          );
+        });
+        controller.loadLyricModel(
+          convertToFlutterLyricModel(lyrics, showTranslation: true),
+        );
+
+        var staticPaints = 0;
+        var activePaints = 0;
+        var blurCacheHits = 0;
+        BlurredLyricView.debugOnStaticPaint = () => staticPaints++;
+        BlurredLyricView.debugOnActivePaint = () => activePaints++;
+        BlurredLyricView.debugOnBlurCacheHit = () => blurCacheHits++;
+        addTearDown(() {
+          BlurredLyricView.debugOnStaticPaint = null;
+          BlurredLyricView.debugOnActivePaint = null;
+          BlurredLyricView.debugOnBlurCacheHit = null;
+        });
+
+        final style = fl.LyricStyles.default1.copyWith(
+          textStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.42),
+            fontSize: 24,
+            height: 1.24,
+          ),
+          activeStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.55),
+            fontSize: 30,
+            height: 1.24,
+          ),
+          translationStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.40),
+            fontSize: 16,
+            height: 1.3,
+          ),
+          translationActiveColor: Colors.white.withValues(alpha: 0.95),
+          fadeRange: fl.FadeRange(top: 40, bottom: 40),
+          activeHighlightColor: Colors.white,
+          enableSwitchAnimation: true,
+          scrollDuration: const Duration(milliseconds: 480),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 700,
+                child: BlurredLyricView(
+                  controller: controller,
+                  playing: true,
+                  style: style,
+                  maxBlurSigma: 2.2,
+                  blurStep: 0.45,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final paintsBefore = tester
+            .widgetList<CustomPaint>(
+              find.descendant(
+                of: find.byType(BlurredLyricView),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .toList();
+        expect(paintsBefore, hasLength(2));
+
+        // 在同一句内连续推进 20 帧逐字进度：仅活跃层重绘，静态层零重绘且 CustomPaint 不重建。
+        final staticBefore = staticPaints;
+        final activeBefore = activePaints;
+        for (var step = 1; step <= 20; step++) {
+          controller.setProgress(Duration(milliseconds: step * 150));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final paintsAfter = tester
+            .widgetList<CustomPaint>(
+              find.descendant(
+                of: find.byType(BlurredLyricView),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .toList();
+        expect(staticPaints, staticBefore);
+        expect(activePaints, greaterThan(activeBefore));
+        expect(identical(paintsBefore[0], paintsAfter[0]), isTrue);
+        expect(identical(paintsBefore[1], paintsAfter[1]), isTrue);
+
+        // 切至第 5 句触发 480ms 滚动动画：后续滚动帧命中模糊行位图缓存。
+        blurCacheHits = 0;
+        controller.setProgress(const Duration(seconds: 20, milliseconds: 200));
+        for (var frame = 0; frame < 15; frame++) {
+          await tester.pump(const Duration(milliseconds: 32));
+        }
+        expect(blurCacheHits, greaterThan(0));
+
+        // 卸载组件安全释放所有缓存的 ui.Image 与 TextPainter，无异常。
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+    );
   });
 }
 

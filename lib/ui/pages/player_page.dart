@@ -30,6 +30,7 @@ import '../widgets/player_queue_view.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/song_action_sheets.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/clickable_artist_text.dart';
@@ -1395,6 +1396,12 @@ class _PlayerLyricController extends LyricController {
   }
 }
 
+LyricScrollAnimationConfig _macLyricScrollAnimationBuilder(double _) =>
+    LyricScrollAnimationConfig(
+      duration: const Duration(milliseconds: 110),
+      curve: Curves.easeOutCubic,
+    );
+
 LyricStyle _playbackLyricStyle(LyricStyle style) {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return style;
   // 不再让上一句的淡出和当前句的渐显遮住实时逐字进度。
@@ -1402,10 +1409,7 @@ LyricStyle _playbackLyricStyle(LyricStyle style) {
     enableSwitchAnimation: false,
     switchEnterDuration: Duration.zero,
     switchExitDuration: Duration.zero,
-    scrollAnimationBuilder: (_) => LyricScrollAnimationConfig(
-      duration: const Duration(milliseconds: 110),
-      curve: Curves.easeOutCubic,
-    ),
+    scrollAnimationBuilder: _macLyricScrollAnimationBuilder,
   );
 }
 
@@ -3449,27 +3453,6 @@ class _Progress extends StatefulWidget {
 class _ProgressState extends State<_Progress> {
   Song? _draggingSong;
   int? _draggingRequestSerial;
-  late Listenable _progressListenable;
-
-  @override
-  void initState() {
-    super.initState();
-    _progressListenable = Listenable.merge([
-      widget.player,
-      widget.player.positionNotifier,
-    ]);
-  }
-
-  @override
-  void didUpdateWidget(covariant _Progress oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.player != widget.player) {
-      _progressListenable = Listenable.merge([
-        widget.player,
-        widget.player.positionNotifier,
-      ]);
-    }
-  }
 
   bool _sameTrack(Song? a, Song? b) {
     if (a == null || b == null) return false;
@@ -3487,38 +3470,110 @@ class _ProgressState extends State<_Progress> {
     _draggingRequestSerial = null;
   }
 
+  void _onSliderChangeStart(double _) {
+    _draggingSong = widget.player.currentSong;
+    _draggingRequestSerial = widget.player.playRequestSerial;
+  }
+
+  void _onSliderChanged(double value) {
+    if (_draggingSong == null) {
+      _draggingSong = widget.player.currentSong;
+      _draggingRequestSerial = widget.player.playRequestSerial;
+    }
+    if (!_isDragValid()) return;
+    widget.player.previewSeek(Duration(milliseconds: value.round()));
+  }
+
+  void _onSliderChangeEnd(double value) {
+    final dragSong = _draggingSong;
+    final dragSerial = _draggingRequestSerial;
+    final valid = _isDragValid();
+    _clearDrag();
+    if (!valid) return;
+    unawaited(
+      widget.player.seek(
+        Duration(milliseconds: value.round()),
+        expectedSong: dragSong,
+        expectedPlayRequest: dragSerial,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final player = widget.player;
     final bright = widget.bright;
     final compact = widget.compact;
-    // 进度高频变化：仅订阅 positionNotifier 重建本组件，
-    // 不依赖外层 AnimatedBuilder(player) 的全量广播。
-    // 联合监听 player：暂停状态下歌曲 load 完成时 duration/climax
-    // 异步解析完成后也能驱动重绘（暂停期间 positionNotifier 不派发）。
+    final textColor = bright
+        ? Colors.white.withValues(alpha: .64)
+        : Theme.of(context).colorScheme.onSurfaceVariant;
+    final timeStyle = TextStyle(
+      color: textColor,
+      fontSize: compact ? 10 : 11,
+      fontWeight: FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final sliderThemeData = SliderTheme.of(context).copyWith(
+      trackHeight: compact ? 2 : 3,
+      thumbShape: RoundSliderThumbShape(enabledThumbRadius: compact ? 3 : 4),
+      overlayShape: RoundSliderOverlayShape(overlayRadius: compact ? 9 : 12),
+      activeTrackColor: bright
+          ? Colors.white.withValues(alpha: .92)
+          : Theme.of(context).colorScheme.primary,
+      inactiveTrackColor: bright
+          ? Colors.white.withValues(alpha: .20)
+          : Theme.of(context).colorScheme.surfaceContainerHighest,
+      thumbColor: bright ? Colors.white : Theme.of(context).colorScheme.onSurface,
+    );
+
+    // 外层仅订阅歌曲时长与高潮点（每首歌变化一次），避免 5Hz 进度推进反复触发
+    // LayoutBuilder、Overlay.wrap 与总时长文本重建；内层仅更新 Slider 与按秒变化的当前时间。
     return RepaintBoundary(
-      child: ListenableBuilder(
-        listenable: _progressListenable,
-        builder: (context, _) {
-          final position = player.positionNotifier.value;
-          final max = player.duration.inMilliseconds <= 0
-              ? 1.0
-              : player.duration.inMilliseconds.toDouble();
-          final value = position.inMilliseconds
-              .clamp(0, max.toInt())
-              .toDouble();
-          final textColor = bright
-              ? Colors.white.withValues(alpha: .64)
-              : Theme.of(context).colorScheme.onSurfaceVariant;
-          // 高潮片段时间点（进度条小圆点），无高潮或无效时为空。
+      child: ListenableSelector<({Duration duration, int? climaxMs})>(
+        listenable: player,
+        selector: () {
           final climax = player.climax;
+          return (
+            duration: player.duration,
+            climaxMs: climax != null && climax.isValid
+                ? climax.startTime.inMilliseconds
+                : null,
+          );
+        },
+        builder: (context, meta, _) {
+          final max = meta.duration.inMilliseconds <= 0
+              ? 1.0
+              : meta.duration.inMilliseconds.toDouble();
           final climaxFraction =
-              climax != null &&
-                  climax.isValid &&
+              meta.climaxMs != null &&
                   max > 0 &&
-                  climax.startTime.inMilliseconds <= max.toInt()
-              ? climax.startTime.inMilliseconds / max
+                  meta.climaxMs! <= max.toInt()
+              ? meta.climaxMs! / max
               : null;
+
+          Widget sliderChild = TickerAwareListenableBuilder(
+            listenable: player.positionNotifier,
+            builder: (context, _) {
+              final value = player.positionNotifier.value.inMilliseconds
+                  .clamp(0, max.toInt())
+                  .toDouble();
+              return Slider(
+                value: value,
+                max: max,
+                onChangeStart: _onSliderChangeStart,
+                onChanged: _onSliderChanged,
+                onChangeEnd: _onSliderChangeEnd,
+              );
+            },
+          );
+          if (defaultTargetPlatform == TargetPlatform.macOS) {
+            // macOS 切换播放页时同步移除滑块与其 OverlayPortal，避免 AXTree 竞态；
+            // 将 Overlay.wrap 置于 5Hz 监听之外，保持相同卸载语义且避免逐次触发布局。
+            sliderChild = Overlay.wrap(
+              alwaysSizeToContent: true,
+              child: sliderChild,
+            );
+          }
 
           return Column(
             children: [
@@ -3531,60 +3586,7 @@ class _ProgressState extends State<_Progress> {
                     alignment: Alignment.centerLeft,
                     clipBehavior: Clip.none,
                     children: [
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: compact ? 2 : 3,
-                          thumbShape: RoundSliderThumbShape(
-                            enabledThumbRadius: compact ? 3 : 4,
-                          ),
-                          overlayShape: RoundSliderOverlayShape(
-                            overlayRadius: compact ? 9 : 12,
-                          ),
-                          activeTrackColor: bright
-                              ? Colors.white.withValues(alpha: .92)
-                              : Theme.of(context).colorScheme.primary,
-                          inactiveTrackColor: bright
-                              ? Colors.white.withValues(alpha: .20)
-                              : Theme.of(
-                                  context,
-                                ).colorScheme.surfaceContainerHighest,
-                          thumbColor: bright
-                              ? Colors.white
-                              : Theme.of(context).colorScheme.onSurface,
-                        ),
-                        child: playbackSlider(
-                          value: value,
-                          max: max,
-                          onChangeStart: (_) {
-                            _draggingSong = player.currentSong;
-                            _draggingRequestSerial = player.playRequestSerial;
-                          },
-                          onChanged: (value) {
-                            if (_draggingSong == null) {
-                              _draggingSong = player.currentSong;
-                              _draggingRequestSerial = player.playRequestSerial;
-                            }
-                            if (!_isDragValid()) return;
-                            player.previewSeek(
-                              Duration(milliseconds: value.round()),
-                            );
-                          },
-                          onChangeEnd: (value) {
-                            final dragSong = _draggingSong;
-                            final dragSerial = _draggingRequestSerial;
-                            final valid = _isDragValid();
-                            _clearDrag();
-                            if (!valid) return;
-                            unawaited(
-                              player.seek(
-                                Duration(milliseconds: value.round()),
-                                expectedSong: dragSong,
-                                expectedPlayRequest: dragSerial,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
+                      SliderTheme(data: sliderThemeData, child: sliderChild),
                       if (climaxFraction != null)
                         // 用 Stack 的 Alignment 定位垂直方向，而不是写死 top 值：
                         // Slider 的实际高度随主题 / 紧凑档变化，硬编码会错位（手表上会跑到轨道下方）。
@@ -3625,25 +3627,15 @@ class _ProgressState extends State<_Progress> {
                 padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
                 child: Row(
                   children: [
-                    Text(
-                      formatDuration(position),
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: compact ? 10 : 11,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                    ListenableSelector<String>(
+                      listenable: player.positionNotifier,
+                      selector: () =>
+                          formatDuration(player.positionNotifier.value),
+                      builder: (context, elapsed, _) =>
+                          Text(elapsed, style: timeStyle),
                     ),
                     const Spacer(),
-                    Text(
-                      formatDuration(player.duration),
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: compact ? 10 : 11,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
+                    Text(formatDuration(meta.duration), style: timeStyle),
                   ],
                 ),
               ),
