@@ -1375,6 +1375,12 @@ class _PlayerLyricController extends LyricController {
   int? _seekRevision;
   int? _offsetMs;
 
+  void resetForEmptyLyrics() {
+    // 视图卸载后就收不到新歌词的重置事件了，先取消浏览并清掉旧曲行号。
+    stopSelection();
+    selectedIndexNotifier.value = 0;
+  }
+
   void syncPosition(PlayerController player) {
     setProgress(player.lyricPosition);
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return;
@@ -1538,7 +1544,9 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
 
   void _syncLyrics() {
     final lyrics = _loadedLyrics;
-    if (lyrics.isNotEmpty) {
+    if (lyrics.isEmpty) {
+      _lyricController.resetForEmptyLyrics();
+    } else {
       final mode = _resolveLyricDisplayMode(lyrics, _preferredDisplayMode);
       final model = convertToFlutterLyricModel(
         lyrics,
@@ -2769,8 +2777,9 @@ class _LyricViewportState extends State<_LyricViewport> {
       oldWidget.player.removeListener(_syncTicker);
       widget.player.addListener(_syncTicker);
     }
-    if ((oldWidget.isPageVisible && !widget.isPageVisible) ||
-        widget.lyrics.isEmpty) {
+    if (widget.lyrics.isEmpty) {
+      _lyricController.resetForEmptyLyrics();
+    } else if (oldWidget.isPageVisible && !widget.isPageVisible) {
       _lyricController.stopSelection();
     }
     if (oldWidget.lyrics != widget.lyrics ||

@@ -342,17 +342,78 @@ void main() {
     });
   }
 
-  group('macOS 分栏歌词', () {
-    final panel = find.byWidgetPredicate(
-      (w) => w is LyricView || w is BlurredLyricView,
-    );
-    LyricController controllerOf(WidgetTester tester) {
-      final widget = tester.widget(panel);
-      return widget is LyricView
-          ? widget.controller
-          : (widget as BlurredLyricView).controller;
-    }
+  final panel = find.byWidgetPredicate(
+    (w) => w is LyricView || w is BlurredLyricView,
+  );
+  LyricController controllerOf(WidgetTester tester) {
+    final widget = tester.widget(panel);
+    return widget is LyricView
+        ? widget.controller
+        : (widget as BlurredLyricView).controller;
+  }
 
+  for (final platform in [
+    TargetPlatform.macOS,
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.windows,
+  ]) {
+    testWidgets('$platform 暂停上滑后快速切歌，新歌词出现时立即跟随新曲', (tester) async {
+      final desktop =
+          platform == TargetPlatform.macOS ||
+          platform == TargetPlatform.windows;
+      final player = await openPlayer(
+        tester,
+        size: desktop ? const Size(1080, 720) : const Size(412, 915),
+      );
+      if (!desktop) await swipe(tester, -340);
+      await player.seek(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      await tester.drag(panel, const Offset(0, -240));
+      await tester.pump();
+      expect(controllerOf(tester).isSelectingNotifier.value, isTrue);
+      expect(controllerOf(tester).selectedIndexNotifier.value, greaterThan(20));
+
+      // 切歌先清空歌词，再异步加载，期间歌词视图会被移出组件树。
+      player.currentSong = Song(
+        id: 'next',
+        title: '下一首',
+        artist: '歌手',
+        hash: 'next',
+      );
+      player.lyrics = const [];
+      player.position = Duration.zero;
+      player.notifyListeners();
+      await tester.pump();
+      expect(panel, findsNothing);
+      player.lyrics = List.generate(
+        4,
+        (i) => LyricLine(
+          time: Duration(seconds: i * 3),
+          text: '新歌 $i',
+        ),
+      );
+      player.isPlaying = true;
+      player.notifyListeners();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final controller = controllerOf(tester);
+      expect(controller.isSelectingNotifier.value, isFalse);
+      expect(find.byTooltip('回到当前歌词'), findsNothing);
+      expect(controller.activeIndexNotifiter.value, 0);
+      expect(controller.selectedIndexNotifier.value, 0);
+      final state = tester.state(panel) as dynamic;
+      expect(state.scrollY, closeTo(state.calcActiveLineOffsetY(), .01));
+      player.position = const Duration(seconds: 3);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.activeIndexNotifiter.value, 1);
+      player.isPlaying = false;
+      player.notifyListeners();
+      await tester.pumpAndSettle();
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  group('macOS 分栏歌词', () {
     testWidgets('暂停微调跨句、补偿与大幅跳转在首帧定位到当前行', (tester) async {
       final player = await openPlayer(tester, size: const Size(1080, 720));
       final state = tester.state(panel) as dynamic;
