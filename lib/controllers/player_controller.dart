@@ -228,6 +228,9 @@ class PlayerController extends ChangeNotifier {
     ) {
       if (state == ProcessingState.completed) {
         _maybeHandleNativeCompletion();
+      } else {
+        // 状态离开 completed：下一次播完应当能再次触发切歌。
+        _completionConsumed = false;
       }
     });
     _androidAudioSessionSub = audioPlayer.androidAudioSessionIdStream.listen((
@@ -329,6 +332,17 @@ class PlayerController extends ChangeNotifier {
   bool _isLoadingPersonalFm = false;
   int _personalFmRequestSerial = 0;
   int? _completedPlayRequest;
+
+  /// 当前这一轮 `completed` 是否已经触发过「播完切歌」。
+  ///
+  /// just_audio 的 `completed` 是状态而非事件：切歌收尾时引擎可能还没把它
+  /// 翻成 `ready`（WinRT MediaPlayer 的 setUrl 是异步翻状态的），此时
+  /// [_finishSourceChange] 与 [_handleCompleted] 的 finally 都会轮询到这里，
+  /// 把「新歌刚起播」误判成「又播完了」，于是多切一首。
+  ///
+  /// 这个标记保证一次播完只切一首；引擎状态离开 completed 时复位。
+  bool _completionConsumed = false;
+
   bool _isAppForeground = true;
   bool _desktopLyricsPreviewVisible = false;
 
@@ -2000,6 +2014,16 @@ class PlayerController extends ChangeNotifier {
 
   void _maybeHandleNativeCompletion() {
     if (audioPlayer.processingState == ProcessingState.completed) {
+      // 同一个 completed 只处理一次。
+      //
+      // just_audio 的 completed 是**状态**不是事件：切歌收尾时引擎可能还没
+      // 把它翻成 ready，此时 [_finishSourceChange] 与 [_handleCompleted] 的
+      // finally 都会轮询到这里，把「新歌刚起播」误判成「又播完了」，
+      // 于是多切一首。
+      //
+      // 注意不能用 `!audioPlayer.playing` 来区分：真实播完的那一刻
+      // just_audio 的 playing 仍是 true，加那个条件会让自动切歌彻底失效。
+      if (_completionConsumed) return;
       unawaited(_handleCompleted());
     }
   }
@@ -2017,6 +2041,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _handleCompleted() async {
     if (!_canHandleCompletion) return;
+    _completionConsumed = true;
     final requestSerial = _playRequestSerial;
     final completedSong = currentSong;
     _handlingCompletionRequest = requestSerial;
