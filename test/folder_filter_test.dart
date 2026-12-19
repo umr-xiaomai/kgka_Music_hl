@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
 import 'package:kgka_music_hl/core/folder_filter.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Song _localSong(String path) => Song(
       id: path,
@@ -11,6 +13,7 @@ Song _localSong(String path) => Song(
     );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('normalizeFolderPath', () {
     test('统一分隔符并转小写、去尾部斜杠', () {
       expect(
@@ -131,4 +134,25 @@ void main() {
       expect(counts.last.count, 1);
     });
   });
+
+  test(
+    'LocalMusicController.isFolderExcluded 与 excludedAncestorOf 识别继承排除',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = LocalMusicController(autoInit: false);
+      addTearDown(controller.dispose);
+      await controller.setFolderExcluded('/Music/Recordings', true);
+
+      expect(controller.isFolderExcludedDirectly('/Music/Recordings'), isTrue);
+      expect(
+        controller.isFolderExcludedDirectly('/Music/Recordings/2026'),
+        isFalse,
+      );
+      expect(controller.isFolderExcluded('/Music/Recordings/2026'), isTrue);
+      expect(
+        controller.excludedAncestorOf('/Music/Recordings/2026'),
+        isNotNull,
+      );
+    },
+  );
 }

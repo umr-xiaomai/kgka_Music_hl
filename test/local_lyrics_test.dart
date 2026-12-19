@@ -319,4 +319,17 @@ void main() {
     expect(lines.single.text, 'Embedded test line');
     expect(api.queries, isEmpty);
   });
+
+  test('LocalSongIdentity 将「本地音乐」识别为未知歌手', () {
+    const song = Song(
+      id: '/music/周杰伦 - 晴天.mp3',
+      title: '未知歌曲',
+      artist: '本地音乐',
+      hash: '/music/周杰伦 - 晴天.mp3',
+      source: SongSource.local,
+    );
+    final identity = LocalSongIdentity.fromSong(song);
+    expect(identity.artist, '周杰伦');
+    expect(identity.title, '晴天');
+  });
 }
