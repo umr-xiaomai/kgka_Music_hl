@@ -3449,6 +3449,27 @@ class _Progress extends StatefulWidget {
 class _ProgressState extends State<_Progress> {
   Song? _draggingSong;
   int? _draggingRequestSerial;
+  late Listenable _progressListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _progressListenable = Listenable.merge([
+      widget.player,
+      widget.player.positionNotifier,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant _Progress oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      _progressListenable = Listenable.merge([
+        widget.player,
+        widget.player.positionNotifier,
+      ]);
+    }
+  }
 
   bool _sameTrack(Song? a, Song? b) {
     if (a == null || b == null) return false;
@@ -3477,7 +3498,7 @@ class _ProgressState extends State<_Progress> {
     // 异步解析完成后也能驱动重绘（暂停期间 positionNotifier 不派发）。
     return RepaintBoundary(
       child: ListenableBuilder(
-        listenable: Listenable.merge([player, player.positionNotifier]),
+        listenable: _progressListenable,
         builder: (context, _) {
           final position = player.positionNotifier.value;
           final max = player.duration.inMilliseconds <= 0

@@ -56,6 +56,10 @@ class _Api extends Fake implements MusicApi {
 
 // 观察页面交给播放器的列表和来源，不依赖真实账号、磁盘或音频引擎。
 class _Player extends Fake with ChangeNotifier implements PlayerController {
+  @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
   List<Song> requested = [];
   QueueOrigin? requestedOrigin;
   @override

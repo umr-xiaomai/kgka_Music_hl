@@ -23,6 +23,7 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/scroll_to_top_button.dart';
+import '../widgets/state_selector.dart';
 import '../adaptive_layout.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
@@ -1455,10 +1456,16 @@ class _SearchResults extends StatelessWidget {
         final song = songs[index];
         // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
         final isExternal = song.source != SongSource.kugou;
-        return AnimatedBuilder(
-          animation: player,
-          builder: (context, _) {
+        final artwork = SongArtwork(song: song, size: 58, borderRadius: 8);
+        return ListenableSelector<({bool active, bool playing})>(
+          listenable: player.playbackTrackNotifier,
+          selector: () {
             final active = player.currentSong?.hash == song.hash;
+            return (active: active, playing: active && player.isPlaying);
+          },
+          child: artwork,
+          builder: (context, trackState, cachedArtwork) {
+            final active = trackState.active;
             final activeColor = colorScheme.primary;
             final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
               color: active ? activeColor : null,
@@ -1484,7 +1491,7 @@ class _SearchResults extends StatelessWidget {
                   children: [
                     Stack(
                       children: [
-                        SongArtwork(song: song, size: 58, borderRadius: 8),
+                        cachedArtwork!,
                         if (active)
                           Positioned(
                             right: 5,
@@ -1501,7 +1508,7 @@ class _SearchResults extends StatelessWidget {
                                 padding: const EdgeInsets.all(3),
                                 child: NowPlayingBadge(
                                   active: active,
-                                  playing: player.isPlaying,
+                                  playing: trackState.playing,
                                   color: activeColor,
                                   size: 14,
                                 ),

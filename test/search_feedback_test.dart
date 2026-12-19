@@ -29,6 +29,10 @@ class _Downloads extends Fake implements DownloadController {
 class _Player extends Fake with ChangeNotifier implements PlayerController {
   _Player([this.downloadController]);
   @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+  @override
   final _Downloads? downloadController;
   @override
   AudioQuality get audioQuality => AudioQuality.standard;

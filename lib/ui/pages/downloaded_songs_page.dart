@@ -17,6 +17,7 @@ import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/song_action_sheets.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/status_bar_overlay.dart';
 import '../widgets/toast.dart';
 
@@ -475,11 +476,11 @@ class _DownloadedSongRow extends StatelessWidget {
     final key = trackKey(song);
     final leading = Artwork(url: song.coverUrl, size: 48, borderRadius: 8);
 
-    return ValueListenableBuilder<PlaybackTrackState>(
-      valueListenable: player.playbackTrackNotifier,
+    return ListenableSelector<bool>(
+      listenable: player.playbackTrackNotifier,
+      selector: () => player.playbackTrackNotifier.value.key == key,
       child: leading,
-      builder: (context, track, cachedLeading) {
-        final isCurrent = track.key == key;
+      builder: (context, isCurrent, cachedLeading) {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTapUp: (details) {

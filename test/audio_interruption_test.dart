@@ -343,6 +343,10 @@ class _Downloads extends Fake implements DownloadController {}
 class _LocalMusic extends Fake implements LocalMusicController {}
 
 class _HomePlayer extends ChangeNotifier implements PlayerController {
+  @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
   Song? requestedSong;
   List<Song>? requestedQueue;
   bool? requestedByUser;

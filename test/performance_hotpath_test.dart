@@ -30,8 +30,10 @@ import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:kgka_music_hl/services/super_lyric_service.dart';
 import 'package:kgka_music_hl/services/widget_sync_service.dart';
+import 'package:kgka_music_hl/ui/widgets/favorite_button.dart';
 import 'package:kgka_music_hl/ui/widgets/marquee_text.dart';
 import 'package:kgka_music_hl/ui/widgets/scroll_to_top_button.dart';
+import 'package:kgka_music_hl/ui/widgets/state_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
@@ -1215,5 +1217,93 @@ void main() {
         codec.dispose();
       }
     });
+
+    testWidgets('ListenableSelector 与 FavoriteIconButton 过滤无关状态广播，仅重建受影响项', (tester) async {
+      final auth = _SelectiveAuth();
+      addTearDown(auth.dispose);
+      var songABuilds = 0;
+      var songBBuilds = 0;
+      var unrelatedBuilds = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ListenableSelector<bool>(
+                  listenable: auth,
+                  selector: () => auth.isLoggedIn,
+                  builder: (context, loggedIn, _) {
+                    unrelatedBuilds++;
+                    return Text('logged=$loggedIn');
+                  },
+                ),
+                ListenableSelector<({bool liked, bool enabled})>(
+                  listenable: auth,
+                  selector: () => (
+                    liked: auth.isLiked(songA),
+                    enabled: !auth.isLikePending(songA),
+                  ),
+                  builder: (context, _, _) {
+                    songABuilds++;
+                    return FavoriteIconButton(song: songA, auth: auth);
+                  },
+                ),
+                ListenableSelector<({bool liked, bool enabled})>(
+                  listenable: auth,
+                  selector: () => (
+                    liked: auth.isLiked(songB),
+                    enabled: !auth.isLikePending(songB),
+                  ),
+                  builder: (context, _, _) {
+                    songBBuilds++;
+                    return FavoriteIconButton(song: songB, auth: auth);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(unrelatedBuilds, 1);
+      expect(songABuilds, 1);
+      expect(songBBuilds, 1);
+
+      // 只切换 songA 收藏：songB 与登录门禁均不应重建
+      auth.toggleMockLike(songA);
+      await tester.pump();
+      expect(songABuilds, 2);
+      expect(songBBuilds, 1);
+      expect(unrelatedBuilds, 1);
+
+      // 无关 auth 广播：三者均不重建
+      auth.bumpUnrelated();
+      await tester.pump();
+      expect(songABuilds, 2);
+      expect(songBBuilds, 1);
+      expect(unrelatedBuilds, 1);
+    });
   });
+}
+
+class _SelectiveAuth extends Fake with ChangeNotifier implements AuthController {
+  final Set<String> _liked = {};
+
+  @override
+  bool get isLoggedIn => true;
+
+  @override
+  bool isLiked(Song song) => _liked.contains(song.hash);
+
+  @override
+  bool isLikePending(Song song) => false;
+
+  void toggleMockLike(Song song) {
+    if (!_liked.remove(song.hash)) {
+      _liked.add(song.hash);
+    }
+    notifyListeners();
+  }
+
+  void bumpUnrelated() => notifyListeners();
 }

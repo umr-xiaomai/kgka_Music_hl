@@ -12,6 +12,7 @@ import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../../services/playback_history_service.dart';
 import '../widgets/artwork.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import '../widgets/import_playlist_sheet.dart';
 import 'cloud_drive_page.dart';
@@ -356,18 +357,48 @@ class _LibraryPageState extends State<LibraryPage> {
     _exitMultiSelect();
   }
 
+  Object _authLibrarySignature() {
+    final auth = widget.auth;
+    return (
+      auth.isLoggedIn,
+      auth.isRestoring,
+      auth.isLoading,
+      auth.profile?.nickname,
+      auth.profile?.avatarUrl,
+      auth.vipInfo?.hasActiveVip,
+      auth.vipInfo?.displayLabel,
+      auth.vipInfo?.primaryEndTime,
+      auth.likedCount,
+      auth.playlists.length,
+      Object.hashAll(
+        auth.playlists.map(
+          (p) => Object.hash(
+            p.id,
+            p.title,
+            p.songCount,
+            p.coverUrl,
+            p.isCreatedPlaylist,
+            p.isCollectedAlbum,
+            p.isLikedPlaylist,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
         SafeArea(
           bottom: false,
-          child: AnimatedBuilder(
+          child: ListenableSelector<Object>(
             // downloads / localMusic 仅在快捷卡片内使用（那里各自有局部
-            // AnimatedBuilder），不再整页监听：批量下载或扫描本地音乐时
-            // 避免整个歌单列表跟着频繁重建。
-            animation: widget.auth,
-            builder: (context, _) {
+            // 选择器），auth 也仅在资料/歌单/收藏数变化时刷新，避免单曲
+            // 乐观收藏态或下载进度触发整个歌单列表频繁重建。
+            listenable: widget.auth,
+            selector: _authLibrarySignature,
+            builder: (context, _, _) {
               final created = widget.auth.createdPlaylists;
               final collected = widget.auth.collectedPlaylists;
               final albums = widget.auth.collectedAlbums;
@@ -877,15 +908,19 @@ class _LibraryQuickGrid extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: AnimatedBuilder(
-                  animation: localMusic,
-                  builder: (context, _) => _QuickHubTile(
-                    icon: Icons.computer_rounded,
-                    title: '本地',
-                    subtitle: '${localMusic.songs.length} 首',
+                child: ListenableSelector<({int count, String? coverUrl})>(
+                  listenable: localMusic,
+                  selector: () => (
+                    count: localMusic.songs.length,
                     coverUrl: localMusic.songs.isEmpty
                         ? null
                         : localMusic.songs.first.coverUrl,
+                  ),
+                  builder: (context, summary, _) => _QuickHubTile(
+                    icon: Icons.computer_rounded,
+                    title: '本地',
+                    subtitle: '${summary.count} 首',
+                    coverUrl: summary.coverUrl,
                     accent: const Color(0xFF00B8A9),
                     onTap: onOpenLocal,
                   ),
@@ -893,21 +928,27 @@ class _LibraryQuickGrid extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: AnimatedBuilder(
-                  animation: downloads,
-                  builder: (context, _) {
-                    final downloadedSongs = downloads.downloadedSongs;
-                    return _QuickHubTile(
-                      icon: Icons.download_done_rounded,
-                      title: '已下载',
-                      subtitle: '${downloadedSongs.length} 首',
-                      coverUrl: downloadedSongs.isEmpty
-                          ? null
-                          : downloadedSongs.first.coverUrl,
-                      accent: const Color(0xFF2E86FF),
-                      onTap: onOpenDownloads,
-                    );
+                child: ListenableSelector<({int count, String? coverUrl})>(
+                  listenable: downloads,
+                  selector: () {
+                    var count = 0;
+                    String? firstCover;
+                    for (final entry in downloads.downloadEntries) {
+                      if (entry.status == DownloadStatus.downloaded) {
+                        count++;
+                        firstCover ??= entry.song.coverUrl;
+                      }
+                    }
+                    return (count: count, coverUrl: firstCover);
                   },
+                  builder: (context, summary, _) => _QuickHubTile(
+                    icon: Icons.download_done_rounded,
+                    title: '已下载',
+                    subtitle: '${summary.count} 首',
+                    coverUrl: summary.coverUrl,
+                    accent: const Color(0xFF2E86FF),
+                    onTap: onOpenDownloads,
+                  ),
                 ),
               ),
             ],
