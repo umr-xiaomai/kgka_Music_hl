@@ -253,6 +253,7 @@ internal class KaMusicEnginePlugin :
         }
 
         // 桌面小部件状态同步：放后台队列执行磁盘读图与 Binder 推送，避免卡住 UI 线程。
+        // 无小部件时跳过落盘与推送，并通过 onWidgetsChanged 双向感知添加/移除。
         widgetChannel = MethodChannel(
             messenger,
             "kgka_music_hl/widget",
@@ -261,15 +262,34 @@ internal class KaMusicEnginePlugin :
         ).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "hasWidgets" -> {
+                        val hasWidgets = !isDetached && BaseMusicWidgetProvider.hasAnyWidgets(appContext)
+                        result.success(hasWidgets)
+                    }
                     "update" -> {
                         val args = call.arguments as? Map<*, *>
                         if (args != null && !isDetached) {
+                            if (!BaseMusicWidgetProvider.hasAnyWidgets(appContext)) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
                             WidgetStateStore.save(appContext, args)
                             BaseMusicWidgetProvider.updateAll(appContext)
+                            result.success(true)
+                        } else {
+                            result.success(false)
                         }
-                        result.success(null)
                     }
                     else -> result.notImplemented()
+                }
+            }
+        }
+        BaseMusicWidgetProvider.onWidgetsPresenceChanged = { hasWidgets ->
+            if (!isDetached) {
+                mainHandler.post {
+                    if (!isDetached) {
+                        widgetChannel?.invokeMethod("onWidgetsChanged", hasWidgets)
+                    }
                 }
             }
         }
@@ -904,6 +924,7 @@ internal class KaMusicEnginePlugin :
         downloadDigestChannel = null
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
+        BaseMusicWidgetProvider.onWidgetsPresenceChanged = null
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         screenChannel?.setMethodCallHandler(null)

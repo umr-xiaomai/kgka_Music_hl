@@ -11,6 +11,7 @@ import 'artwork.dart';
 import 'favorite_button.dart';
 import 'marquee_text.dart';
 import 'player_queue_view.dart';
+import 'state_selector.dart';
 
 class CarLeftPlayerPanel extends StatelessWidget {
   const CarLeftPlayerPanel({
@@ -475,7 +476,7 @@ class _CarProgressBarState extends State<_CarProgressBar> {
   Widget build(BuildContext context) {
     final player = widget.player;
     return RepaintBoundary(
-      child: ListenableBuilder(
+      child: TickerAwareListenableBuilder(
         listenable: _progressListenable,
         builder: (context, _) {
           final position = player.positionNotifier.value;

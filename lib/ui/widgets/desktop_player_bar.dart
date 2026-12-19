@@ -15,6 +15,7 @@ import 'audio_quality_sheet.dart';
 import 'favorite_button.dart';
 import 'player_queue_view.dart';
 import 'song_artwork.dart';
+import 'state_selector.dart';
 import 'toast.dart';
 
 /// Material Slider 的指示器通过 OverlayPortal 挂在最近的 Overlay 上。
@@ -74,8 +75,8 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
     final isLiquid = ThemeController.instance.liquidGlassEnabled;
 
     final content = RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: widget.player,
+      child: TickerAwareListenableBuilder(
+        listenable: widget.player,
         builder: (context, _) {
           final song = widget.player.currentSong;
           return LayoutBuilder(
@@ -585,7 +586,7 @@ class _DesktopProgressBarState extends State<_DesktopProgressBar> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return RepaintBoundary(
-      child: ListenableBuilder(
+      child: TickerAwareListenableBuilder(
         listenable: _listenable,
         builder: (context, _) {
           final duration = widget.player.duration;

@@ -438,14 +438,16 @@ class LyricsOverlayService : Service() {
                     lastKaraokeFrameNanos != 0L &&
                     frameTimeNanos - lastKaraokeFrameNanos < minKaraokeFrameIntervalNanos
                 ) {
-                    choreographer.postFrameCallback(this)
+                    val remainingMs = ((minKaraokeFrameIntervalNanos - (frameTimeNanos - lastKaraokeFrameNanos)) / 1_000_000L)
+                        .coerceAtLeast(1L)
+                    choreographer.postFrameCallbackDelayed(this, remainingMs)
                     return
                 }
                 lastKaraokeFrameNanos = frameTimeNanos
 
                 karaokeView?.progress = nextProgress
                 if (nextProgress < 1f) {
-                    choreographer.postFrameCallback(this)
+                    choreographer.postFrameCallbackDelayed(this, 33L)
                 } else {
                     karaokeFrameCallback = null
                 }

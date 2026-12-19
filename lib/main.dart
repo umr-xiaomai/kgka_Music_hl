@@ -452,6 +452,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           },
           home: ListenableSelector<bool>(
             listenable: _auth,
+            pauseWhenTickerDisabled: false,
             selector: () => !_auth.isRestoring && !_auth.isLoggedIn,
             builder: (context, showLogin, _) {
               if (showLogin) {

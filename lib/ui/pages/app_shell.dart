@@ -1499,6 +1499,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   late final AnimationController _rotationController;
   late Listenable _progressListenable;
   bool _appInBackground = false;
+  bool _tickerEnabled = true;
 
   @override
   void initState() {
@@ -1514,6 +1515,16 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
     widget.player.addListener(_syncRotation);
     WidgetsBinding.instance.addObserver(this);
     _syncRotation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled != _tickerEnabled) {
+      _tickerEnabled = enabled;
+      _syncRotation();
+    }
   }
 
   @override
@@ -1545,7 +1556,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   }
 
   void _syncRotation() {
-    if (widget.player.isPlaying && !_appInBackground) {
+    if (widget.player.isPlaying && !_appInBackground && _tickerEnabled) {
       if (!_rotationController.isAnimating) {
         _rotationController.repeat();
       }
@@ -1590,7 +1601,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                       // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
                       // 高频 position 独立订阅，避免整条底栏随进度重建；
                       // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                      ListenableBuilder(
+                      TickerAwareListenableBuilder(
                         listenable: _progressListenable,
                         builder: (context, _) {
                           final position = widget.player.positionNotifier.value;

@@ -351,8 +351,9 @@ void main() {
       const channel = MethodChannel(WidgetSyncService.channelName);
       final calls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'hasWidgets') return true;
         calls.add(call.method);
-        return null;
+        return true;
       });
       final player = _WidgetSyncPlayer()..setSong(songA);
       final auth = _WidgetSyncAuth();
@@ -1282,6 +1283,72 @@ void main() {
       expect(songABuilds, 2);
       expect(songBBuilds, 1);
       expect(unrelatedBuilds, 1);
+    });
+
+    testWidgets('TickerMode 关闭时不可见页暂停高频刷新，恢复可见立即同步最新值', (tester) async {
+      final position = ValueNotifier<int>(0);
+      final visible = ValueNotifier<bool>(true);
+      addTearDown(position.dispose);
+      addTearDown(visible.dispose);
+
+      var builderBuilds = 0;
+      var selectorBuilds = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (context, enabled, _) => TickerMode(
+              enabled: enabled,
+              child: Column(
+                children: [
+                  TickerAwareListenableBuilder(
+                    listenable: position,
+                    builder: (context, _) {
+                      builderBuilds++;
+                      return Text('pos=${position.value}');
+                    },
+                  ),
+                  ListenableSelector<int>(
+                    listenable: position,
+                    selector: () => position.value,
+                    builder: (context, v, _) {
+                      selectorBuilds++;
+                      return Text('sel=$v');
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(builderBuilds, 1);
+      expect(selectorBuilds, 1);
+
+      // 可见期间正常响应
+      position.value = 1;
+      await tester.pump();
+      expect(builderBuilds, 2);
+      expect(selectorBuilds, 2);
+
+      // 被遮挡（TickerMode=false）后连续 20 次高频进度变化均不触发重建
+      visible.value = false;
+      await tester.pump();
+      final pausedBuilderBuilds = builderBuilds;
+      final pausedSelectorBuilds = selectorBuilds;
+      for (var i = 2; i <= 21; i++) {
+        position.value = i;
+        await tester.pump();
+      }
+      expect(builderBuilds, pausedBuilderBuilds);
+      expect(selectorBuilds, pausedSelectorBuilds);
+
+      // 恢复可见后立即显示最新值 21
+      visible.value = true;
+      await tester.pump();
+      expect(find.text('pos=21'), findsOneWidget);
+      expect(find.text('sel=21'), findsOneWidget);
     });
   });
 }

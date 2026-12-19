@@ -18,6 +18,7 @@ import com.hoilai.mm.music.R
 import com.ryanheise.audioservice.MediaButtonReceiver
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
 
@@ -34,15 +35,40 @@ import kotlin.math.min
  */
 abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        notifyWidgetsPresenceChanged(true)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
         if (appWidgetIds.isEmpty()) return
-        val state = WidgetStateStore.read(context)
-        appWidgetIds.forEach { id ->
-            render(context, appWidgetManager, id, layoutId, coverSizePx, state, allowPartial = false)
+        notifyWidgetsPresenceChanged(true)
+        val appContext = context.applicationContext
+        val ids = appWidgetIds.copyOf()
+        val targetLayout = layoutId
+        val targetCoverPx = coverSizePx
+        val pending: PendingResult? = goAsync()
+        widgetRenderExecutor.execute {
+            try {
+                val state = WidgetStateStore.read(appContext)
+                ids.forEach { id ->
+                    render(
+                        appContext,
+                        appWidgetManager,
+                        id,
+                        targetLayout,
+                        targetCoverPx,
+                        state,
+                        allowPartial = false,
+                    )
+                }
+            } finally {
+                pending?.finish()
+            }
         }
     }
 
@@ -52,8 +78,26 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: android.os.Bundle,
     ) {
-        val state = WidgetStateStore.read(context)
-        render(context, appWidgetManager, appWidgetId, layoutId, coverSizePx, state, allowPartial = false)
+        val appContext = context.applicationContext
+        val targetLayout = layoutId
+        val targetCoverPx = coverSizePx
+        val pending: PendingResult? = goAsync()
+        widgetRenderExecutor.execute {
+            try {
+                val state = WidgetStateStore.read(appContext)
+                render(
+                    appContext,
+                    appWidgetManager,
+                    appWidgetId,
+                    targetLayout,
+                    targetCoverPx,
+                    state,
+                    allowPartial = false,
+                )
+            } finally {
+                pending?.finish()
+            }
+        }
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -65,11 +109,16 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        synchronized(renderLock) {
-            if (!hasAnyWidgets(context)) {
+        val anyRemaining = synchronized(renderLock) {
+            val any = hasAnyWidgets(context)
+            if (!any) {
                 synchronized(coverCache) { coverCache.evictAll() }
                 renderedCoverKeyByWidget.clear()
             }
+            any
+        }
+        if (!anyRemaining) {
+            notifyWidgetsPresenceChanged(false)
         }
     }
 
@@ -78,8 +127,16 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private val renderLock = Any()
+        private val widgetRenderExecutor = Executors.newSingleThreadExecutor()
         private val coverCache = LruCache<String, Bitmap>(6)
         private val renderedCoverKeyByWidget = ConcurrentHashMap<Int, String>()
+
+        @Volatile
+        internal var onWidgetsPresenceChanged: ((Boolean) -> Unit)? = null
+
+        private fun notifyWidgetsPresenceChanged(hasWidgets: Boolean) {
+            onWidgetsPresenceChanged?.invoke(hasWidgets)
+        }
 
         private val providers = listOf(
             Triple(MusicWidgetSmallProvider::class.java, R.layout.widget_music_small, 128),
@@ -87,15 +144,15 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             Triple(MusicWidgetLargeProvider::class.java, R.layout.widget_music_large, 256),
         )
 
-        private fun hasAnyWidgets(context: Context): Boolean {
+        internal fun hasAnyWidgets(context: Context): Boolean {
             val manager = AppWidgetManager.getInstance(context)
             return providers.any { (clazz, _, _) ->
                 manager.getAppWidgetIds(ComponentName(context, clazz)).isNotEmpty()
             }
         }
 
-        /** 刷新所有已添加的音乐小部件（三个尺寸）。 */
-        fun updateAll(context: Context) {
+        /** 刷新所有已添加的音乐小部件（三个尺寸）；无小部件时返回 false。 */
+        fun updateAll(context: Context): Boolean {
             val manager = AppWidgetManager.getInstance(context)
             val targets = ArrayList<Triple<IntArray, Int, Int>>(providers.size)
             for ((clazz, layout, cover) in providers) {
@@ -104,13 +161,14 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                     targets.add(Triple(ids, layout, cover))
                 }
             }
-            if (targets.isEmpty()) return
+            if (targets.isEmpty()) return false
             val state = WidgetStateStore.read(context)
             for ((ids, layout, cover) in targets) {
                 for (id in ids) {
                     render(context, manager, id, layout, cover, state, allowPartial = true)
                 }
             }
+            return true
         }
 
         private fun render(
