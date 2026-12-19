@@ -46,6 +46,7 @@ class DownloadController extends ChangeNotifier {
   ({int indexBuilds, int pathComparisons, int canonicalDirChecks})
   get debugCacheProtectionStats => _index.protectionStats;
   int _scanRevision = 0;
+  Completer<void>? _discoveryDone;
   bool _scanning = false;
   bool get scanning => _scanning;
   bool _partialScan = false;
@@ -56,6 +57,7 @@ class DownloadController extends ChangeNotifier {
   Map<DownloadEntry, String> _relinkable = const {};
   int get relinkableCount => _relinkable.length;
   int get scanRevision => _scanRevision;
+  int get filesRevision => _index.filesRevision;
   Future<void>? _initializationFuture;
   final Completer<void> _downloadIndexReady = Completer<void>();
 
@@ -153,6 +155,7 @@ class DownloadController extends ChangeNotifier {
       return;
     }
     final revision = ++_scanRevision;
+    _discoveryDone ??= Completer<void>();
     _relinkable = const {};
     _scanning = true;
     notifyListeners();
@@ -161,6 +164,9 @@ class DownloadController extends ChangeNotifier {
       var checkFailed = false;
       final entries = _index.scanEntries;
       final candidates = <DownloadEntry, String>{};
+      final missing = <String, DownloadEntry>{};
+      final repeatedDigests = <String>{};
+      final seenDigests = <String>{};
       final paths = <String>{};
       final ambiguous = <String>{};
       for (final item in entries.entries) {
@@ -171,6 +177,10 @@ class DownloadController extends ChangeNotifier {
         }
         final path = entry.filePath!;
         if (!paths.add(path)) ambiguous.add(path);
+        final digest = entry.ownership?.audio ?? entry.playbackSha256;
+        if (Platform.isMacOS && digest != null && !seenDigests.add(digest)) {
+          repeatedDigests.add(digest);
+        }
         final key = item.key;
         final check = await _files.check(entry);
         if (revision != _scanRevision) return;
@@ -180,6 +190,9 @@ class DownloadController extends ChangeNotifier {
         }
         if (!check.matches) {
           _index.markUnavailable(key, entry);
+          if (Platform.isMacOS && check.stamp == null && digest != null) {
+            missing[digest] = entry;
+          }
           if (check.stamp != null &&
               _files.onlyStatusTimeChanged(entry, check.stamp!)) {
             candidates[entry] = check.stamp!;
@@ -197,6 +210,17 @@ class DownloadController extends ChangeNotifier {
       );
       if (revision != _scanRevision) return;
       _index.replaceDiscovered(found.songs, _scheduler.pendingFiles);
+      if (missing.isNotEmpty && !found.partial && !checkFailed) {
+        missing.removeWhere(
+          (digest, entry) =>
+              repeatedDigests.contains(digest) ||
+              ambiguous.contains(entry.filePath),
+        );
+        if (missing.isNotEmpty) {
+          await _restoreMovedDownloads(missing, paths, revision);
+          if (revision != _scanRevision) return;
+        }
+      }
       candidates.removeWhere((entry, _) {
         final path = entry.filePath!;
         final local = _index.discovered[path]?.song;
@@ -212,8 +236,53 @@ class DownloadController extends ChangeNotifier {
     } finally {
       if (revision == _scanRevision) {
         _scanning = false;
+        _discoveryDone?.complete();
+        _discoveryDone = null;
         notifyListeners();
       }
+    }
+  }
+
+  Future<void> _restoreMovedDownloads(
+    Map<String, DownloadEntry> missing,
+    Set<String> indexedPaths,
+    int revision,
+  ) async {
+    final matches = await _files.findMovedFiles(
+      missing,
+      _index.discovered.keys
+          .where((path) => !indexedPaths.contains(path))
+          .toList(),
+      isCurrent: () => revision == _scanRevision,
+    );
+    var changed = false;
+    try {
+      for (final item in matches.entries) {
+        if (revision != _scanRevision) break;
+        final entry = missing[item.key]!;
+        final file = item.value;
+        // 核对期间原件可能已接回、候选文件被改写或新任务已接管路径。
+        final original = await _service
+            .downloadStamp(entry.filePath!)
+            .timeout(DownloadFileVerifier.timeout);
+        final current = await _service
+            .downloadStamp(file.path)
+            .timeout(DownloadFileVerifier.timeout);
+        if (original != null ||
+            current != file.stamp ||
+            revision != _scanRevision ||
+            _scheduler.pendingFiles.contains(file.path) ||
+            _service.activeDownloadPaths.contains(file.path) ||
+            _service.activeCachePaths.contains(file.path)) {
+          continue;
+        }
+        if (_index.restoreMoved(entry, file.path, file.stamp, item.key)) {
+          _scheduler.forgetAttempt(DownloadIndex.keyFor(entry.song));
+          changed = true;
+        }
+      }
+    } finally {
+      if (changed) await _index.persistDownloads();
     }
   }
 
@@ -228,7 +297,7 @@ class DownloadController extends ChangeNotifier {
     try {
       for (final item in candidates.entries) {
         final entry = item.key;
-        final digest = await _files.legacyPlaybackDigest(entry, item.value);
+        final digest = await _files.playbackDigest(entry.filePath!, item.value);
         if (revision != _scanRevision) break;
         if (digest == null || !_index.relink(entry, item.value, digest)) {
           continue;
@@ -250,6 +319,8 @@ class DownloadController extends ChangeNotifier {
   void dispose() {
     _scanRevision++;
     _cacheRevision++;
+    _discoveryDone?.complete();
+    _discoveryDone = null;
     super.dispose();
   }
 
@@ -259,7 +330,11 @@ class DownloadController extends ChangeNotifier {
   ///
   /// 用户主动下载的文件不受当前音质设置限制，始终优先于网络地址；播放缓存
   /// 仍按当前音质匹配。查询前会等待启动索引恢复，并再次校验文件仍然存在。
-  Future<String?> localPathFor(Song song, AudioQuality quality) async {
+  Future<String?> localPathFor(
+    Song song,
+    AudioQuality quality, {
+    bool restoring = false,
+  }) async {
     unawaited(initialize());
     if (!_downloadIndexReady.isCompleted) {
       try {
@@ -290,6 +365,18 @@ class DownloadController extends ChangeNotifier {
           _index.markUnavailable(downloadKey, download);
           notifyListeners();
         }
+      }
+    }
+    // 仅预载失联且有指纹的下载时等待扫描，点歌、切歌不排队。
+    if (restoring && Platform.isMacOS) {
+      final scan = _discoveryDone;
+      if (scan != null && _index.canRecoverMovedFile(downloadKey)) {
+        await scan.future;
+      }
+      // 首次核验期间也可能恰好完成重新关联。
+      final updated = _index.downloads[downloadKey];
+      if (updated != null && !identical(download, updated)) {
+        return localPathFor(song, quality);
       }
     }
     // 其次使用与当前音质一致的播放缓存。
@@ -697,17 +784,18 @@ class DownloadController extends ChangeNotifier {
     // 无损与有损分池淘汰（P2）：避免无损把有损缓存挤空，反之亦然。
     List<({String cacheKey, String filePath, DateTime cachedAt})> entriesOf(
       bool lossless,
-    ) => _index.playCache.values
-        .where((e) => (e.quality == AudioQuality.lossless) == lossless)
-        .map(
-          (e) => (
-            cacheKey: e.cacheKey,
-            filePath: e.filePath,
-            cachedAt: e.cachedAt,
-          ),
-        )
-        .toList()
-      ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
+    ) =>
+        _index.playCache.values
+            .where((e) => (e.quality == AudioQuality.lossless) == lossless)
+            .map(
+              (e) => (
+                cacheKey: e.cacheKey,
+                filePath: e.filePath,
+                cachedAt: e.cachedAt,
+              ),
+            )
+            .toList()
+          ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
     final lossless = entriesOf(true);
     final lossy = entriesOf(false);

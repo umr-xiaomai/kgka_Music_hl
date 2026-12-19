@@ -209,11 +209,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
-          playlist: PlaylistSummary(
-            id: album.id,
-            title: album.name,
-            subtitle: album.authorName ?? widget.artist.name,
-            coverUrl: album.coverUrl,
+          playlist: PlaylistSummary.fromAlbum(
+            album,
+            artistName: widget.artist.name,
           ),
         ),
       ),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -20,7 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
-  Song? get currentSong => null;
+  Song? currentSong;
   @override
   bool get isPlaying => false;
   @override
@@ -35,6 +36,17 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   final positionNotifier = ValueNotifier(Duration.zero);
   @override
   Duration get duration => Duration.zero;
+}
+
+class _FavoriteAuth extends Fake implements AuthController {
+  final toggles = <Song>[];
+  @override
+  bool get isLoggedIn => true;
+
+  @override
+  Future<void> toggleLike(Song song) async {
+    toggles.add(song);
+  }
 }
 
 void main() {
@@ -110,4 +122,29 @@ void main() {
     expect(controlUri.host, equals('control'));
     expect(controlUri.queryParameters['action'], equals('next'));
   });
+
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.android]) {
+    test('$platform 登录且有当前曲时，仅 Android 小部件可以切换收藏', () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final client = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      addTearDown(client.close);
+      final auth = _FavoriteAuth();
+      const song = Song(id: 'a', title: 'A', artist: '歌手', hash: 'hash-a');
+      final player = _Player()..currentSong = song;
+      addTearDown(player.dispose);
+      await DeepLinkService.handleLink(
+        'kgka://favorite',
+        player: player,
+        api: MusicApi(client),
+        auth: auth,
+      );
+      expect(
+        auth.toggles,
+        platform == TargetPlatform.android ? [song] : isEmpty,
+      );
+    });
+  }
 }

@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../design_tokens.dart';
@@ -13,12 +16,15 @@ import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../services/cache_service.dart';
 import '../../services/app_events.dart';
+import '../../services/macos_system_service.dart';
 import '../../services/music_api.dart';
+import '../widgets/desktop_player_bar.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/badge_aware_progress_ring.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
 import '../widgets/car_left_player_panel.dart';
+import '../widgets/player_queue_view.dart';
 import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
 import 'home_page.dart';
@@ -39,6 +45,7 @@ class AppShell extends StatefulWidget {
     required this.downloads,
     required this.theme,
     required this.localMusic,
+    this.playbackRestored,
   });
 
   final MusicApi api;
@@ -48,6 +55,7 @@ class AppShell extends StatefulWidget {
   final DownloadController downloads;
   final ThemeController theme;
   final LocalMusicController localMusic;
+  final Future<void>? playbackRestored;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -58,8 +66,11 @@ class _AppShellState extends State<AppShell>
   var _index = 1; // 0=我的, 1=推荐(首页), 2=电台, 3=排行榜
   final _navigatorKey = GlobalKey<NavigatorState>();
 
-  // 播放页覆盖层
+  // 播放页覆盖层与桌面右侧队列抽屉
   bool _playerVisible = false;
+  bool _waitingForPlayback = false;
+  PlayerRoute? _linkedPlayerRoute;
+  bool _desktopQueueVisible = false;
   late final AnimationController _playerController;
   double _playerDragStartValue = 1.0; // 手势开始时动画值
   double _playerDragDistance = 0; // 跟随手指的累计拖动距离
@@ -76,12 +87,70 @@ class _AppShellState extends State<AppShell>
     widget.auth.addListener(_onSearchRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onSearchRequest());
     AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
+    AppEvents.openSettingsRequest.addListener(_onOpenSettingsRequest);
+    AppEvents.escapeRequest.addListener(_onEscapeRequest);
     // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
-    if (AppEvents.consumePendingOpenPlayer()) {
+    if (MacosSystemService.isMacOS) {
+      widget.auth.addListener(_onOpenPlayerRequest);
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _onOpenPlayerRequest(),
+      );
+    } else if (AppEvents.consumePendingOpenPlayer()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openPlayer();
       });
     }
+    MacosSystemService.setMenuCommandHandler(_handleMacosMenuCommand);
+  }
+
+  void _handleMacosMenuCommand(String command) {
+    if (!mounted) return;
+    switch (command) {
+      case 'openPreferences':
+        _closePlayer();
+        _openSettings(context);
+      case 'openSearch':
+        _openSearch(context);
+      case 'togglePlay':
+        unawaited(widget.player.togglePlay());
+      case 'next':
+        unawaited(widget.player.next());
+      case 'previous':
+        unawaited(widget.player.previous());
+      case 'volumeUp':
+        unawaited(widget.player.adjustVolume(0.05));
+      case 'volumeDown':
+        unawaited(widget.player.adjustVolume(-0.05));
+      case 'toggleMute':
+        unawaited(widget.player.toggleMute());
+      case 'toggleLyrics':
+        unawaited(
+          widget.player.setDesktopLyricsEnabled(
+            !widget.player.desktopLyricsEnabled,
+          ),
+        );
+    }
+  }
+
+  NavigatorState _activeNavigator(BuildContext context) {
+    return _navigatorKey.currentState ??
+        Toast.navigatorKey.currentState ??
+        Navigator.of(context);
+  }
+
+  void _openSearch(BuildContext context, {String initialKeyword = ''}) {
+    final navigator = _activeNavigator(context);
+    _closePlayer();
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => SearchPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          initialKeyword: initialKeyword,
+        ),
+      ),
+    );
   }
 
   void _onSearchRequest() {
@@ -92,31 +161,89 @@ class _AppShellState extends State<AppShell>
         !widget.auth.isLoggedIn) {
       return;
     }
-    // 车机使用内层导航，普通手机与平板使用 MaterialApp 的导航器。
-    final navigator = _navigatorKey.currentState ?? Navigator.of(context);
+    // 车机使用内层导航，普通手机与桌面使用根导航器。
+    final navigator = _activeNavigator(context);
     AppEvents.pendingSearch.value = null;
     _closePlayer();
-    navigator.push(MaterialPageRoute<void>(
-      builder: (_) => SearchPage(
-        api: widget.api,
-        auth: widget.auth,
-        player: widget.player,
-        initialKeyword: keyword,
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => SearchPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          initialKeyword: keyword,
+        ),
       ),
-    ));
+    );
   }
 
   void _onOpenPlayerRequest() {
+    if (!mounted || !AppEvents.hasPendingOpenPlayer) return;
+    if (!MacosSystemService.isMacOS) {
+      AppEvents.consumePendingOpenPlayer();
+      _openPlayer();
+      return;
+    }
+    if (widget.auth.isRestoring ||
+        !widget.auth.isLoggedIn ||
+        _waitingForPlayback) {
+      return;
+    }
+    if (widget.player.currentSong == null && widget.playbackRestored != null) {
+      _waitingForPlayback = true;
+      unawaited(
+        widget.playbackRestored!.whenComplete(() {
+          _waitingForPlayback = false;
+          _presentLinkedPlayer();
+        }),
+      );
+      return;
+    }
+    _presentLinkedPlayer();
+  }
+
+  void _presentLinkedPlayer() {
+    if (!mounted ||
+        widget.auth.isRestoring ||
+        !widget.auth.isLoggedIn ||
+        !AppEvents.consumePendingOpenPlayer()) {
+      return;
+    }
+    unawaited(MacosSystemService.showMainWindow());
+    // 二级页在首页覆盖层之上，使用迷你播放器路由，返回时保留原页面。
+    if (widget.player.currentSong != null &&
+        ModalRoute.of(context)?.isCurrent == false) {
+      if (_linkedPlayerRoute?.isCurrent == true) return;
+      final route = PlayerRoute(widget.player, widget.auth);
+      _linkedPlayerRoute = route;
+      Navigator.of(context, rootNavigator: true).push(route).whenComplete(() {
+        if (identical(_linkedPlayerRoute, route)) _linkedPlayerRoute = null;
+      });
+    } else if (!_playerVisible) {
+      _openPlayer();
+    }
+  }
+
+  void _onOpenSettingsRequest() {
+    if (!mounted || widget.auth.isRestoring || !widget.auth.isLoggedIn) return;
+    _closePlayer();
+    _openSettings(context);
+  }
+
+  void _onEscapeRequest() {
     if (!mounted) return;
-    AppEvents.consumePendingOpenPlayer();
-    _openPlayer();
+    _handleEscape();
   }
 
   @override
   void dispose() {
+    MacosSystemService.setMenuCommandHandler(null);
     widget.auth.removeListener(_onSearchRequest);
+    widget.auth.removeListener(_onOpenPlayerRequest);
     AppEvents.pendingSearch.removeListener(_onSearchRequest);
     AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
+    AppEvents.openSettingsRequest.removeListener(_onOpenSettingsRequest);
+    AppEvents.escapeRequest.removeListener(_onEscapeRequest);
     _playerController.dispose();
     super.dispose();
   }
@@ -148,8 +275,17 @@ class _AppShellState extends State<AppShell>
       children: [
         // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层，
         // 避免每帧连带重绘整个首页/列表。
-        RepaintBoundary(child: shell),
-        if (_playerVisible) Positioned.fill(child: _buildPlayerOverlay()),
+        ExcludeSemantics(
+          excluding: _playerVisible,
+          child: RepaintBoundary(child: shell),
+        ),
+        if (_playerVisible)
+          Positioned.fill(
+            child: PlayerRouteSemantics(
+              animation: _playerController,
+              child: _buildPlayerOverlay(),
+            ),
+          ),
       ],
     );
   }
@@ -267,9 +403,45 @@ class _AppShellState extends State<AppShell>
     });
   }
 
+  void _handleEscape() {
+    if (_playerVisible) {
+      _closePlayer();
+      return;
+    }
+    if (_desktopQueueVisible) {
+      setState(() => _desktopQueueVisible = false);
+      return;
+    }
+    final innerNav = _navigatorKey.currentState;
+    if (innerNav != null && innerNav.canPop()) {
+      unawaited(innerNav.maybePop());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AppShortcutScope(player: widget.player, child: _buildShell(context));
+    if (!AdaptiveLayout.isDesktop) {
+      return AppShortcutScope(
+        player: widget.player,
+        child: _buildShell(context),
+      );
+    }
+    // 完整应用已由 KaMusicApp 的 MaterialApp.builder 在根 Navigator 外层挂载全局
+    // AppShortcutScope，此处仅在独立挂载 AppShell（如单页测试）时兜底包裹。
+    if (context.findAncestorWidgetOfExactType<AppShortcutScope>() != null) {
+      return _buildShell(context);
+    }
+    return AppShortcutScope(
+      player: widget.player,
+      navigatorKey: Toast.navigatorKey,
+      onEscape: _handleEscape,
+      onOpenSearch: () => _openSearch(context),
+      onOpenSettings: () {
+        _closePlayer();
+        _openSettings(context);
+      },
+      child: _buildShell(context),
+    );
   }
 
   Widget _buildShell(BuildContext context) {
@@ -316,6 +488,9 @@ class _AppShellState extends State<AppShell>
                   // ExcludeSemantics 规避 CarLeftPlayerPanel 频繁响应 player 更新
                   // 导致的 Windows AXTree 竞态崩溃（Flutter Windows 引擎 bug）
                   ExcludeSemantics(
+                    excluding:
+                        !kIsWeb &&
+                        defaultTargetPlatform == TargetPlatform.windows,
                     child: CarLeftPlayerPanel(
                       player: widget.player,
                       auth: widget.auth,
@@ -337,8 +512,7 @@ class _AppShellState extends State<AppShell>
                               theme: widget.theme,
                               downloads: widget.downloads,
                               localMusic: widget.localMusic,
-                              onSwitchToMyTab: () =>
-                                  setState(() => _index = 0),
+                              onSwitchToMyTab: () => setState(() => _index = 0),
                             );
 
                             final radioPage = RadioPage(
@@ -402,8 +576,9 @@ class _AppShellState extends State<AppShell>
       );
     }
 
-    // Original Portrait Layout
+    // Original Portrait / Desktop Layout
     final useNavRail = size.width >= 720;
+    final useDesktopBar = useNavRail && AdaptiveLayout.isDesktop;
     final portraitIndex = _getPortraitIndex();
 
     final homePage = HomePage(
@@ -437,12 +612,12 @@ class _AppShellState extends State<AppShell>
 
     final pages = [homePage, rankPage, radioPage, libraryPage];
 
-    Widget mainContent = Stack(
+    Widget pageArea = Stack(
       children: [
         Positioned.fill(
           child: _LazyIndexedStack(index: portraitIndex, children: pages),
         ),
-        if (useNavRail)
+        if (useNavRail && !useDesktopBar)
           Positioned(
             left: 0,
             right: 0,
@@ -453,21 +628,90 @@ class _AppShellState extends State<AppShell>
               onOpenPlayer: _openPlayer,
             ),
           ),
+        if (useDesktopBar && _desktopQueueVisible) ...[
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _desktopQueueVisible = false),
+              child: ColoredBox(color: Colors.black.withValues(alpha: .28)),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            right: 0,
+            bottom: 0,
+            width: 360,
+            child: Material(
+              elevation: 16,
+              color: colorScheme.surface,
+              child: SafeArea(
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                      child: Row(
+                        children: [
+                          Text(
+                            '播放队列',
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '关闭队列 (Esc)',
+                            icon: const Icon(Icons.close_rounded, size: 20),
+                            onPressed: () =>
+                                setState(() => _desktopQueueVisible = false),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: PlayerQueueView(
+                        player: widget.player,
+                        auth: widget.auth,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ],
     );
 
+    Widget mainContent = pageArea;
     if (useNavRail) {
-      mainContent = Row(
+      final railAndContent = Row(
         children: [
           _KaNavigationRail(
             currentIndex: portraitIndex,
             auth: widget.auth,
             onTap: _setPortraitIndex,
+            onSearch: useDesktopBar ? () => _openSearch(context) : null,
             onSettings: () => _openSettings(context),
           ),
-          Expanded(child: mainContent),
+          Expanded(child: pageArea),
         ],
       );
+      mainContent = useDesktopBar
+          ? Column(
+              children: [
+                Expanded(child: railAndContent),
+                DesktopPlayerBar(
+                  player: widget.player,
+                  auth: widget.auth,
+                  onOpenPlayer: _openPlayer,
+                  queueOpen: _desktopQueueVisible,
+                  onToggleQueue: () => setState(
+                    () => _desktopQueueVisible = !_desktopQueueVisible,
+                  ),
+                ),
+              ],
+            )
+          : railAndContent;
     }
 
     return _wrapPlayerOverlay(
@@ -499,7 +743,7 @@ class _AppShellState extends State<AppShell>
   }
 
   void _openSettings(BuildContext context) {
-    Navigator.of(context).push(
+    _activeNavigator(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SettingsPage(
           api: widget.api,
@@ -723,19 +967,41 @@ class _RelativeTextScaler extends TextScaler {
   String toString() => '$base × $multiplier';
 }
 
-/// 全局快捷键作用域（桌面端）：空格播放/暂停，左右键切歌。
+/// 全局快捷键作用域（桌面端）：
+/// - 空格播放/暂停、左右键切歌（在文本输入框聚焦时自动禁用放行，避免吞空格和方向键）
+/// - Esc 关闭播放页或队列抽屉
+/// - Cmd/Ctrl+Up/Down 调节应用内音量
+/// - Cmd/Ctrl+F 搜索，Cmd+, 打开设置
 class AppShortcutScope extends StatelessWidget {
   const AppShortcutScope({
     super.key,
     required this.player,
     required this.child,
+    this.navigatorKey,
+    this.onEscape,
+    this.onOpenSearch,
+    this.onOpenSettings,
   });
 
   final PlayerController player;
   final Widget child;
+  final GlobalKey<NavigatorState>? navigatorKey;
+  final VoidCallback? onEscape;
+  final VoidCallback? onOpenSearch;
+  final VoidCallback? onOpenSettings;
+
+  void _handleEscape() {
+    final nav = navigatorKey?.currentState;
+    if (nav != null && nav.canPop()) {
+      unawaited(nav.maybePop());
+      return;
+    }
+    onEscape?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final isMac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
     return Shortcuts(
       shortcuts: {
         const SingleActivator(LogicalKeyboardKey.space):
@@ -744,35 +1010,100 @@ class AppShortcutScope extends StatelessWidget {
             const _NextIntent(),
         const SingleActivator(LogicalKeyboardKey.arrowLeft):
             const _PreviousIntent(),
+        if (AdaptiveLayout.isDesktop) ...{
+          const SingleActivator(LogicalKeyboardKey.escape):
+              const _EscapeIntent(),
+          SingleActivator(
+            LogicalKeyboardKey.arrowUp,
+            meta: isMac,
+            control: !isMac,
+          ): const _VolumeUpIntent(),
+          SingleActivator(
+            LogicalKeyboardKey.arrowDown,
+            meta: isMac,
+            control: !isMac,
+          ): const _VolumeDownIntent(),
+          SingleActivator(
+            LogicalKeyboardKey.keyF,
+            meta: isMac,
+            control: !isMac,
+          ): const _OpenSearchIntent(),
+          if (isMac)
+            const SingleActivator(LogicalKeyboardKey.comma, meta: true):
+                const _OpenSettingsIntent(),
+        },
       },
       child: Actions(
         actions: {
-          _PlayPauseIntent: CallbackAction<_PlayPauseIntent>(
+          _PlayPauseIntent: _NonEditingCallbackAction<_PlayPauseIntent>(
+            onInvoke: () => unawaited(player.togglePlay()),
+          ),
+          _NextIntent: _NonEditingCallbackAction<_NextIntent>(
+            onInvoke: () => unawaited(player.next()),
+          ),
+          _PreviousIntent: _NonEditingCallbackAction<_PreviousIntent>(
+            onInvoke: () => unawaited(player.previous()),
+          ),
+          _EscapeIntent: CallbackAction<_EscapeIntent>(
             onInvoke: (_) {
-              // 输入框聚焦时不拦截空格。
-              final focused = FocusManager.instance.primaryFocus;
-              final editing = focused?.context
-                  ?.findAncestorWidgetOfExactType<EditableText>();
-              if (editing == null) player.togglePlay();
+              _handleEscape();
               return null;
             },
           ),
-          _NextIntent: CallbackAction<_NextIntent>(
+          _VolumeUpIntent: CallbackAction<_VolumeUpIntent>(
             onInvoke: (_) {
-              player.next();
+              unawaited(player.adjustVolume(0.05));
               return null;
             },
           ),
-          _PreviousIntent: CallbackAction<_PreviousIntent>(
+          _VolumeDownIntent: CallbackAction<_VolumeDownIntent>(
             onInvoke: (_) {
-              player.previous();
+              unawaited(player.adjustVolume(-0.05));
+              return null;
+            },
+          ),
+          _OpenSearchIntent: CallbackAction<_OpenSearchIntent>(
+            onInvoke: (_) {
+              onOpenSearch?.call();
+              return null;
+            },
+          ),
+          _OpenSettingsIntent: CallbackAction<_OpenSettingsIntent>(
+            onInvoke: (_) {
+              onOpenSettings?.call();
               return null;
             },
           ),
         },
-        child: Focus(autofocus: true, child: child),
+        child: Focus(
+          autofocus: true,
+          skipTraversal: AdaptiveLayout.isDesktop,
+          child: child,
+        ),
       ),
     );
+  }
+}
+
+/// 仅在非文本编辑态启用的快捷键 Action：输入框聚焦时返回 `isEnabled = false`，
+/// 令 Flutter 放行按键事件给平台输入法，不吞掉空格与方向键。
+class _NonEditingCallbackAction<T extends Intent> extends Action<T> {
+  _NonEditingCallbackAction({required this.onInvoke});
+
+  final VoidCallback onInvoke;
+
+  @override
+  bool isEnabled(T intent) {
+    final focused = FocusManager.instance.primaryFocus;
+    final editing = focused?.context
+        ?.findAncestorWidgetOfExactType<EditableText>();
+    return editing == null;
+  }
+
+  @override
+  Object? invoke(T intent) {
+    onInvoke();
+    return null;
   }
 }
 
@@ -788,6 +1119,26 @@ class _PreviousIntent extends Intent {
   const _PreviousIntent();
 }
 
+class _EscapeIntent extends Intent {
+  const _EscapeIntent();
+}
+
+class _VolumeUpIntent extends Intent {
+  const _VolumeUpIntent();
+}
+
+class _VolumeDownIntent extends Intent {
+  const _VolumeDownIntent();
+}
+
+class _OpenSearchIntent extends Intent {
+  const _OpenSearchIntent();
+}
+
+class _OpenSettingsIntent extends Intent {
+  const _OpenSettingsIntent();
+}
+
 /// 桌面主导航：参考 Levyra 的窄侧栏结构，使用 BitChord 的中性选中态。
 class _KaNavigationRail extends StatelessWidget {
   const _KaNavigationRail({
@@ -795,17 +1146,20 @@ class _KaNavigationRail extends StatelessWidget {
     required this.auth,
     required this.onTap,
     required this.onSettings,
+    this.onSearch,
   });
 
   final int currentIndex;
   final AuthController auth;
   final ValueChanged<int> onTap;
   final VoidCallback onSettings;
+  final VoidCallback? onSearch;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final profile = auth.profile;
+    final isMac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
     return Container(
       width: 88,
       decoration: BoxDecoration(
@@ -817,7 +1171,7 @@ class _KaNavigationRail extends StatelessWidget {
           builder: (context, constraints) {
             return Column(
               children: [
-                const SizedBox(height: 14),
+                SizedBox(height: isMac ? 4 : 14),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(AppRadius.lg),
                   child: Image.asset(
@@ -833,6 +1187,16 @@ class _KaNavigationRail extends StatelessWidget {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (onSearch != null) ...[
+                          _KaRailDestination(
+                            label: '搜索',
+                            icon: Icons.search_rounded,
+                            selectedIcon: Icons.search_rounded,
+                            selected: false,
+                            onTap: onSearch!,
+                          ),
+                          const SizedBox(height: 4),
+                        ],
                         _KaRailDestination(
                           label: '首页',
                           icon: Icons.home_outlined,
@@ -1071,10 +1435,7 @@ class _KaBottomDock extends StatelessWidget {
 
 /// 底栏中央圆形黑胶唱片封面与环形进度条控制器。
 class _CenterPlayerDisc extends StatefulWidget {
-  const _CenterPlayerDisc({
-    required this.player,
-    required this.onOpenPlayer,
-  });
+  const _CenterPlayerDisc({required this.player, required this.onOpenPlayer});
 
   final PlayerController player;
   final VoidCallback onOpenPlayer;
@@ -1167,15 +1528,12 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                           widget.player.positionNotifier,
                         ]),
                         builder: (context, _) {
-                          final position =
-                              widget.player.positionNotifier.value;
+                          final position = widget.player.positionNotifier.value;
                           final durationMs =
                               widget.player.duration.inMilliseconds;
                           final positionMs = position.inMilliseconds;
                           final progress =
-                              (durationMs > 0
-                                      ? (positionMs / durationMs)
-                                      : 0.0)
+                              (durationMs > 0 ? (positionMs / durationMs) : 0.0)
                                   .clamp(0.0, 1.0);
                           return BadgeAwareProgressRing(
                             progress: hasSong ? progress : 0.0,
@@ -1283,10 +1641,7 @@ class _KaDockDestination extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 5,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.center,

@@ -22,16 +22,20 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   void initState() {
     super.initState();
     _settings = widget.player.desktopLyricsSettings;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.player.setDesktopLyricsPreviewVisible(true);
-      }
-    });
+    if (widget.player.isDesktopLyricsStyleSupported) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.player.setDesktopLyricsPreviewVisible(true);
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
-    widget.player.setDesktopLyricsPreviewVisible(false);
+    if (widget.player.isDesktopLyricsStyleSupported) {
+      widget.player.setDesktopLyricsPreviewVisible(false);
+    }
     super.dispose();
   }
 
@@ -43,6 +47,42 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+
+    if (!widget.player.isDesktopLyricsStyleSupported) {
+      return AnimatedBuilder(
+        animation: widget.player,
+        builder: (context, _) {
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('状态栏歌词设置'),
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+            ),
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+              children: [
+                const _SectionHeader(title: '系统状态栏'),
+                const SizedBox(height: 8),
+                _SettingsCard(
+                  children: [
+                    _SwitchTile(
+                      icon: Icons.lyrics_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '状态栏歌词',
+                      subtitle:
+                          'macOS 状态栏歌词自动遵循系统顶部菜单栏外观与深浅模式，不支持悬浮窗透明度、颜色或锁定位置。',
+                      value: widget.player.desktopLyricsEnabled,
+                      onChanged: (v) =>
+                          widget.player.setDesktopLyricsEnabled(v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(

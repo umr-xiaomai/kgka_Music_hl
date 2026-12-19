@@ -86,6 +86,38 @@ class PlaybackAudioSession {
     await _updateAttenuatedVolume();
   }
 
+  /// 更新用户主动设置的播放音量（0.0~1.0），在切歌静音或系统压低音量期间
+  /// 同步刷新恢复基准值，避免临时衰减结束后覆盖用户音量。
+  Future<void> setUserVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 1.0);
+    double? current;
+    try {
+      current = _player.volume;
+    } catch (_) {
+      current = null;
+    }
+    if (_isSwitchMuted || _isDucking) {
+      _volumeBeforeAttenuation = clamped;
+      final target = _isSwitchMuted ? 0.0 : clamped / 2;
+      _appliedAttenuation = target;
+      if (current != null && (current - target).abs() < 0.0001) return;
+      try {
+        await _player.setVolume(target);
+      } catch (error) {
+        debugPrint('[KA Music][playback] set volume failed: $error');
+      }
+      return;
+    }
+    _volumeBeforeAttenuation = null;
+    _appliedAttenuation = null;
+    if (current != null && (current - clamped).abs() < 0.0001) return;
+    try {
+      await _player.setVolume(clamped);
+    } catch (error) {
+      debugPrint('[KA Music][playback] set volume failed: $error');
+    }
+  }
+
   Future<void> _updateAttenuatedVolume() async {
     final current = _player.volume;
     // 切歌静音和系统压低音量共用一个原值，避免把临时音量当作原值。

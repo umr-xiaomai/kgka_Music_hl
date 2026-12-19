@@ -300,6 +300,18 @@ class PlaylistSummary {
         (sourceListId != null && sourceListId!.isNotEmpty);
   }
 
+  factory PlaylistSummary.fromAlbum(ArtistAlbum album, {String? artistName}) {
+    final author = album.authorName?.trim();
+    final creator = author == null || author.isEmpty ? artistName : author;
+    return PlaylistSummary(
+      id: album.id,
+      title: album.name,
+      subtitle: creator,
+      creatorName: creator,
+      coverUrl: album.coverUrl,
+    );
+  }
+
   factory PlaylistSummary.fromRecommend(Map<String, dynamic> json) {
     final globalCollectionId = asString(json['global_collection_id']);
     final id = globalCollectionId ?? asString(json['specialid']) ?? '';

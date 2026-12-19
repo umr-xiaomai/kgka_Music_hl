@@ -53,7 +53,7 @@ class DownloadEntry {
   final bool discovered;
   final DownloadOwnership? ownership;
 
-  /// 用户确认恢复时的播放校验值，不能用于删除文件。
+  /// 恢复关联时的播放校验值，不能用于删除文件。
   final String? playbackSha256;
 
   DownloadEntry copyWith({

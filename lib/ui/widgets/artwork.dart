@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -23,13 +26,23 @@ class Artwork extends StatelessWidget {
     final child = imageUrl == null
         ? _Fallback(icon: icon)
         : imageUrl.startsWith('content://')
-            ? _ContentUriImage(
-                uri: imageUrl,
-                size: size,
-                borderRadius: borderRadius,
-                icon: icon,
-              )
-            : RetryableNetworkImage(
+        ? _ContentUriImage(
+            uri: imageUrl,
+            size: size,
+            borderRadius: borderRadius,
+            icon: icon,
+          )
+        : (!kIsWeb && imageUrl.startsWith('file://'))
+        ? Image.file(
+            File.fromUri(Uri.parse(imageUrl)),
+            fit: BoxFit.cover,
+            width: size.isFinite ? size : null,
+            height: size.isFinite ? size : null,
+            cacheWidth: size.isFinite ? (size * 2).round() : 1024,
+            cacheHeight: size.isFinite ? (size * 2).round() : 1024,
+            errorBuilder: (_, _, _) => _Fallback(icon: icon),
+          )
+        : RetryableNetworkImage(
                 url: imageUrl,
                 // 固定尺寸的封面按 2 倍图取；铺满容器的大封面取 1024，
                 // 宽高交给外层 SizedBox 约束，不在这里写死 infinity。

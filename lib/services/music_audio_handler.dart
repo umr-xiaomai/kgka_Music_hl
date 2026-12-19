@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../models/music_models.dart';
+import 'cover_service.dart';
 import 'local_playback_path.dart';
 import 'playback_guard.dart';
 
@@ -309,9 +310,33 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   Future<void> _setSource(String url) {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      return audioPlayer.setUrl(url);
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        url.startsWith('content://')) {
+      return audioPlayer.setAudioSource(AudioSource.uri(Uri.parse(url)));
     }
+    final remote = url.startsWith('http://') || url.startsWith('https://');
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      // AVPlayer 的估算定位可能让 FLAC 跳到错误的音频帧，即使返回的时间正确。
+      // 用 just_audio 自身的 URI 分类保留 HLS/DASH，缓存文件和网络流走同一时间轴。
+      final source = remote
+          ? AudioSource.uri(Uri.parse(url))
+          : AudioSource.file(url);
+      if (source is ProgressiveAudioSource) {
+        return audioPlayer.setAudioSource(
+          ProgressiveAudioSource(
+            source.uri,
+            options: const ProgressiveAudioSourceOptions(
+              darwinAssetOptions: DarwinAssetOptions(
+                preferPreciseDurationAndTiming: true,
+              ),
+            ),
+          ),
+        );
+      }
+      return audioPlayer.setAudioSource(source);
+    }
+    if (remote) return audioPlayer.setUrl(url);
     return audioPlayer.setAudioSource(AudioSource.file(url));
   }
 
@@ -458,13 +483,15 @@ class MusicAudioHandler extends BaseAudioHandler
         ? lyricText
         : song.title;
 
+    final art = _artFor(song);
     final updated = MediaItem(
       id: song.hash.isEmpty ? song.id : song.hash,
       album: song.albumName,
       title: title,
       artist: song.artist,
       duration: song.duration,
-      artUri: song.coverUrl == null ? null : Uri.tryParse(song.coverUrl!),
+      artUri: art.uri,
+      artHeaders: art.headers,
       extras: extras,
     );
     mediaItem.add(updated);
@@ -518,11 +545,11 @@ class MusicAudioHandler extends BaseAudioHandler
     final sessionId = ++_playSessionId;
     Object? lastError;
 
-    final isMobileOrMac =
+    // audio_session 在 macOS 上无原生 AVAudioSession 实现，仅移动端激活会话。
+    final isMobile =
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
-            defaultTargetPlatform == TargetPlatform.iOS ||
-            defaultTargetPlatform == TargetPlatform.macOS);
+            defaultTargetPlatform == TargetPlatform.iOS);
 
     // iOS 首次设置音源后，just_audio 可能短暂发出 playing=true，
     // 随后因音频会话激活还未稳定而回落为 false。只等到第一个 true
@@ -535,7 +562,7 @@ class MusicAudioHandler extends BaseAudioHandler
           '[KA Music][playback] start-attempt=${attempt + 1} '
           'state=${audioPlayer.processingState.name}',
         );
-        if (isMobileOrMac) {
+        if (isMobile) {
           try {
             final session = await AudioSession.instance;
             await session.setActive(true);
@@ -630,14 +657,40 @@ class MusicAudioHandler extends BaseAudioHandler
     await audioPlayer.dispose();
   }
 
+  ({Uri? uri, Map<String, String>? headers}) _artFor(Song song) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final url = song.coverUrl;
+      return (uri: url == null ? null : Uri.tryParse(url), headers: null);
+    }
+    final raw = song.coverUrl?.trim();
+    if (raw == null || raw.isEmpty) {
+      return (uri: null, headers: null);
+    }
+    if (raw.startsWith('file://')) {
+      return (uri: Uri.tryParse(raw), headers: null);
+    }
+    if (raw.startsWith('/')) {
+      return (uri: Uri.file(raw), headers: null);
+    }
+    if (CoverService.isNeteaseImage(raw)) {
+      final https = raw.startsWith('http://')
+          ? 'https://${raw.substring(7)}'
+          : raw;
+      return (uri: Uri.tryParse(https), headers: CoverService.imageHeaders);
+    }
+    return (uri: Uri.tryParse(raw), headers: null);
+  }
+
   MediaItem _mediaItemFor(Song song) {
+    final art = _artFor(song);
     return MediaItem(
       id: song.hash.isEmpty ? song.id : song.hash,
       album: song.albumName,
       title: song.title,
       artist: song.artist,
       duration: song.duration,
-      artUri: song.coverUrl == null ? null : Uri.tryParse(song.coverUrl!),
+      artUri: art.uri,
+      artHeaders: art.headers,
       extras: {'hash': song.hash, 'songId': song.id},
     );
   }

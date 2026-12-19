@@ -121,6 +121,16 @@ class DownloadService {
         Directory(custom).absolute.uri.normalizePath().toFilePath(),
       if (Platform.isAndroid) _publicRoot,
     };
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          roots.add(_joinPath(downloads.path, AppConfig.downloadDirName));
+        }
+      } on Exception catch (error) {
+        debugPrint('[Download] 无法读取系统下载目录: $error');
+      }
+    }
     try {
       final docs = await getApplicationDocumentsDirectory();
       roots.add(_joinPath(docs.path, AppConfig.downloadDirName));
@@ -128,7 +138,11 @@ class DownloadService {
       debugPrint('[Download] 无法读取应用目录: $error');
     }
     if (roots.isEmpty) return (songs: <Song>[], partial: true);
-    final result = await scanDownloadFiles(roots, known);
+    final result = await scanDownloadFiles(
+      roots,
+      known,
+      recursive: Platform.isMacOS,
+    );
     if (custom != null &&
         custom.isNotEmpty &&
         !await Directory(custom).exists()) {
@@ -145,6 +159,14 @@ class DownloadService {
         (await Permission.manageExternalStorage.isGranted ||
             await Permission.storage.isGranted)) {
       return _publicRoot;
+    }
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          return _joinPath(downloads.path, AppConfig.downloadDirName);
+        }
+      } catch (_) {}
     }
     final docs = await getApplicationDocumentsDirectory();
     return _joinPath(docs.path, AppConfig.downloadDirName);
@@ -182,6 +204,20 @@ class DownloadService {
         }
       } catch (e) {
         debugPrint('[KA Music] Failed to access public Download dir: $e');
+      }
+    }
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          final dir = Directory(_joinPath(downloads.path, AppConfig.downloadDirName));
+          if (!dir.existsSync()) {
+            await dir.create(recursive: true);
+          }
+          return dir;
+        }
+      } catch (e) {
+        debugPrint('[KA Music] Failed to access macOS Downloads dir: $e');
       }
     }
     final base = await getApplicationDocumentsDirectory();

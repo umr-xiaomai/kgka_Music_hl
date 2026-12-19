@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +32,7 @@ import 'ui/adaptive_layout.dart';
 import 'ui/app_theme.dart';
 import 'ui/pages/app_shell.dart';
 import 'ui/pages/login_page.dart';
+import 'ui/widgets/macos_window_drag_area.dart';
 import 'ui/widgets/toast.dart';
 
 Future<void> main() async {
@@ -98,6 +101,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   late final ThemeController _theme;
   late final WidgetSyncService _widgetSync;
   late final LocalMusicController _localMusic;
+  late final Future<void> _playbackRestored;
 
   @override
   void initState() {
@@ -109,11 +113,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _downloadService = DownloadService();
     _downloads = DownloadController(_downloadService, _api);
     _auth = AuthController(_api, _cacheService);
-    _localMusic = LocalMusicController();
+    _localMusic = LocalMusicController(
+      downloads: !kIsWeb && Platform.isMacOS ? _downloads : null,
+    );
     _player = PlayerController(_api, widget.audioHandler)
       ..downloadController = kIsWeb ? null : _downloads
       ..cacheService = _cacheService
-      ..localMusic = _localMusic;
+      ..localMusic = _localMusic
+      ..onUnavailableQueueFile = Toast.error;
     _theme = widget.themeController;
     _wireSystemMediaFavorite();
     _auth.restore();
@@ -121,11 +128,9 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 先清理上次的播放别名缓存，再恢复播放：clearCache 会整目录删除别名，
     // 若与恢复播放并发，可能把恢复过程中刚建好的别名删掉导致首次播放失败。
     // 别名只是符号链接/副本，删掉不影响源文件。
-    unawaited(
-      LocalPlaybackPath.clearCache().whenComplete(() {
-        if (mounted) _restorePlaybackState();
-      }),
-    );
+    _playbackRestored = LocalPlaybackPath.clearCache().whenComplete(() async {
+      if (mounted) await _restorePlaybackState();
+    });
     DeepLinkService.initialize(
       player: _player,
       api: _api,
@@ -134,7 +139,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       onOpenSearch: AppEvents.requestSearch,
     );
     _widgetSync = WidgetSyncService(player: _player, auth: _auth);
-    if (!kIsWeb) _widgetSync.start();
+    _widgetSync.start();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -239,7 +244,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       return;
     }
     if (restoredSong != null) {
-      if (!identical(_player.currentSong, restoredSong)) return;
+      if (!identical(_player.currentSong, restoredSong) ||
+          _player.playAttemptSerial != 0) {
+        return;
+      }
       unawaited(_player.prepareRestoredSong(expectedSong: restoredSong));
       return;
     }
@@ -275,8 +283,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 退出前保存播放状态
     _player.persistCurrentStateSync();
     _player.dispose();
-    _downloads.dispose();
     _localMusic.dispose();
+    _downloads.dispose();
     _downloadService.dispose();
     _widgetSync.dispose();
     _client.close();
@@ -307,6 +315,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     _theme.applyOrientations(AdaptiveLayout.isTablet(context));
+    final desktop = AdaptiveLayout.isDesktop;
     return AnimatedBuilder(
       animation: _theme,
       builder: (context, _) {
@@ -314,6 +323,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           title: AppConfig.appName,
           debugShowCheckedModeBanner: false,
           navigatorKey: Toast.navigatorKey,
+          locale: desktop ? const Locale('zh', 'CN') : null,
+          supportedLocales: desktop
+              ? const [Locale('zh', 'CN'), Locale('en', 'US')]
+              : const [Locale('en', 'US')],
+          localizationsDelegates: desktop
+              ? GlobalMaterialLocalizations.delegates
+              : null,
+          scrollBehavior: desktop ? const _AppScrollBehavior() : null,
           themeMode: _theme.themeMode,
           theme: AppTheme.light(
             seedColor: _theme.seedColor,
@@ -327,14 +344,26 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
             // 全局字体大小（保留系统无障碍缩放）。
             final baseScale = MediaQuery.textScalerOf(context).scale(1.0);
             final textScaler = TextScaler.linear(baseScale * _theme.fontScale);
+            final background = _AppBackground(
+              themeController: _theme,
+              child: _SystemUiOverlay(child: child ?? const SizedBox.shrink()),
+            );
             return MediaQuery(
               data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-              child: _AppBackground(
-                themeController: _theme,
-                child: _SystemUiOverlay(
-                  child: child ?? const SizedBox.shrink(),
-                ),
-              ),
+              child: desktop
+                  ? AppShortcutScope(
+                      player: _player,
+                      navigatorKey: Toast.navigatorKey,
+                      onEscape: AppEvents.requestEscape,
+                      onOpenSearch: () {
+                        if (_auth.isLoggedIn) AppEvents.requestSearch('');
+                      },
+                      onOpenSettings: () {
+                        if (_auth.isLoggedIn) AppEvents.requestOpenSettings();
+                      },
+                      child: MacosWindowFrame(child: background),
+                    )
+                  : background,
             );
           },
           home: AnimatedBuilder(
@@ -352,6 +381,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
                 downloads: _downloads,
                 theme: _theme,
                 localMusic: _localMusic,
+                playbackRestored: _playbackRestored,
               );
             },
           ),
@@ -464,6 +494,19 @@ class _AppBackgroundState extends State<_AppBackground> {
       ],
     );
   }
+}
+
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+  };
 }
 
 class _SystemUiOverlay extends StatelessWidget {

@@ -2,6 +2,8 @@
 
 修改功能前，从[用户场景](../product/music-flows.md)确定入口，沿下表找到状态的写入点、读取方和失败时需要保留的数据。下文先描述当前实现，最后列出后续改动的建议。
 
+Android 与 macOS 共用播放、队列、下载和账号状态。平台入口及验收边界见 [ADR 0002](decisions/0002-shared-playback.md)。
+
 ## 应用如何启动
 
 [main.dart](../../lib/main.dart) 创建 `ApiClient`、`MusicApi`、`MusicAudioHandler` 和主题，加载启动偏好。`_KaMusicAppState.initState` 创建缓存和下载服务及各业务控制器，把下载、本地音乐和数据缓存接入播放器。

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../adaptive_layout.dart';
@@ -249,19 +251,26 @@ class AppearanceSettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        SettingsSwitchTile(
-                          icon: Icons.screen_rotation_rounded,
-                          title: '横屏模式',
-                          subtitle: '允许手机横屏时自动旋转（平板默认开启）',
-                          value: theme.landscapeEnabled,
-                          onChanged: (value) {
-                            theme.setLandscapeEnabled(
-                              value,
-                              AdaptiveLayout.isTablet(context),
-                            );
-                          },
-                        ),
-                        const SettingsDivider(),
+                        if (kIsWeb ||
+                            (defaultTargetPlatform != TargetPlatform.macOS &&
+                                defaultTargetPlatform !=
+                                    TargetPlatform.windows &&
+                                defaultTargetPlatform !=
+                                    TargetPlatform.linux)) ...[
+                          SettingsSwitchTile(
+                            icon: Icons.screen_rotation_rounded,
+                            title: '横屏模式',
+                            subtitle: '允许手机横屏时自动旋转（平板默认开启）',
+                            value: theme.landscapeEnabled,
+                            onChanged: (value) {
+                              theme.setLandscapeEnabled(
+                                value,
+                                AdaptiveLayout.isTablet(context),
+                              );
+                            },
+                          ),
+                          const SettingsDivider(),
+                        ],
                         SettingsSwitchTile(
                           icon: Icons.directions_car_rounded,
                           title: '车机模式',

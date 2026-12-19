@@ -2148,7 +2148,8 @@ List<LyricLine> _parseLrc(String content) {
     }
   }
 
-  lines.sort((a, b) => a.time.compareTo(b.time));
+  // 同一时间戳下原文在先、译文在后，合并前必须保留文件顺序。
+  mergeSort(lines, compare: (a, b) => a.time.compareTo(b.time));
   return lines;
 }
 

@@ -11,7 +11,7 @@ import '../controllers/player_controller.dart';
 import '../models/music_models.dart';
 import 'cover_service.dart';
 
-/// 桌面小部件状态同步。
+/// Android 桌面小部件状态同步。
 ///
 /// 监听播放器与登录态变化，把「当前歌曲 / 播放态 / 进度 / 封面 / 收藏」
 /// 经 `kgka_music_hl/widget` 通道推给原生，由原生写入 SharedPreferences 并刷新
@@ -40,7 +40,10 @@ class WidgetSyncService {
   String? _coverPath;
 
   void start() {
-    if (_started) return;
+    // 仅 MainActivity 注册该通道。其他平台不订阅状态，不定时取封面。
+    if (_started || kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
     _started = true;
     player.addListener(_schedulePush);
     auth.addListener(_schedulePush);
@@ -51,6 +54,8 @@ class WidgetSyncService {
   }
 
   void dispose() {
+    if (!_started) return;
+    _started = false;
     player.removeListener(_schedulePush);
     auth.removeListener(_schedulePush);
     _debounce?.cancel();
@@ -91,7 +96,7 @@ class WidgetSyncService {
       debugPrint('[WidgetSync] push failed: $e');
     } finally {
       _pushing = false;
-      if (_pushQueued) {
+      if (_started && _pushQueued) {
         _pushQueued = false;
         _schedulePush();
       }

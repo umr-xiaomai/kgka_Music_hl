@@ -322,12 +322,7 @@ class _SearchPageState extends State<SearchPage> {
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
-          playlist: PlaylistSummary(
-            id: album.id,
-            title: album.name,
-            subtitle: album.authorName ?? '',
-            coverUrl: album.coverUrl,
-          ),
+          playlist: PlaylistSummary.fromAlbum(album),
         ),
       ),
     );
@@ -1630,21 +1625,6 @@ class _SearchResults extends StatelessWidget {
                                     title: '查看歌手',
                                     onTap: () => onViewArtist(song),
                                   ),
-                                  if (player.downloadController != null)
-                                    SongSheetAction(
-                                      icon:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? Icons.download_done_rounded
-                                          : Icons.download_rounded,
-                                      title:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? '已下载'
-                                          : '下载',
-                                      onTap: () => player.downloadController!
-                                          .download(song, player.downloadQuality),
-                                    ),
                                 ],
                                 SongSheetAction(
                                   icon: Icons.info_outline_rounded,
@@ -1671,7 +1651,7 @@ class _SearchResults extends StatelessWidget {
                                         ? '已下载'
                                         : '下载',
                                     onTap: () => player.downloadController!
-                                        .download(song, player.audioQuality),
+                                        .download(song, player.downloadQuality),
                                   ),
                               ],
                             );

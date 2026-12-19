@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import '../design_tokens.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
 import 'artwork.dart';
 import 'favorite_button.dart';
 import 'marquee_text.dart';
@@ -201,80 +203,11 @@ class CarLeftPlayerPanel extends StatelessWidget {
                     // Progress Bar
                     // 高频 position 独立订阅，不随进度全量重建车载面板；
                     // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                    RepaintBoundary(
-                      child: ListenableBuilder(
-                        listenable: Listenable.merge([
-                          player,
-                          player.positionNotifier,
-                        ]),
-                        builder: (context, _) {
-                          final position = player.positionNotifier.value;
-                          final duration = player.duration;
-                          final max = duration.inMilliseconds <= 0
-                              ? 1.0
-                              : duration.inMilliseconds.toDouble();
-                          final value = position.inMilliseconds
-                              .clamp(0, max.toInt())
-                              .toDouble();
-
-                          return Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 2,
-                                  thumbShape: const RoundSliderThumbShape(
-                                    enabledThumbRadius: 3,
-                                  ),
-                                  overlayShape: const RoundSliderOverlayShape(
-                                    overlayRadius: 9,
-                                  ),
-                                  activeTrackColor: colorScheme.onSurface,
-                                  inactiveTrackColor: isDark
-                                      ? Colors.white.withValues(alpha: .20)
-                                      : Colors.black.withValues(alpha: .12),
-                                  thumbColor: colorScheme.onSurface,
-                                ),
-                                child: Slider(
-                                  value: value,
-                                  max: max,
-                                  onChanged: (val) => player.previewSeek(
-                                    Duration(milliseconds: val.round()),
-                                  ),
-                                  onChangeEnd: (val) => player.seek(
-                                    Duration(milliseconds: val.round()),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    _formatDuration(position),
-                                    style: Theme.of(context).textTheme.bodySmall
-                                        ?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                  ),
-                                  Text(
-                                    _formatDuration(duration),
-                                    style: Theme.of(context).textTheme.bodySmall
-                                        ?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          );
-                        },
-                      ),
+                    _CarProgressBar(
+                      player: player,
+                      colorScheme: colorScheme,
+                      isDark: isDark,
+                      formatDuration: _formatDuration,
                     ),
                     SizedBox(height: progressGap),
                     SizedBox(
@@ -422,5 +355,133 @@ class CarLeftPlayerPanel extends StatelessWidget {
     final minutes = d.inMinutes.toString().padLeft(2, '0');
     final seconds = (d.inSeconds % 60).toString().padLeft(2, '0');
     return '$minutes:$seconds';
+  }
+}
+
+class _CarProgressBar extends StatefulWidget {
+  const _CarProgressBar({
+    required this.player,
+    required this.colorScheme,
+    required this.isDark,
+    required this.formatDuration,
+  });
+
+  final PlayerController player;
+  final ColorScheme colorScheme;
+  final bool isDark;
+  final String Function(Duration) formatDuration;
+
+  @override
+  State<_CarProgressBar> createState() => _CarProgressBarState();
+}
+
+class _CarProgressBarState extends State<_CarProgressBar> {
+  Song? _draggingSong;
+  int? _draggingRequestSerial;
+
+  bool _sameTrack(Song? a, Song? b) {
+    if (a == null || b == null) return false;
+    return a.source == b.source && a.id == b.id && a.hash == b.hash;
+  }
+
+  bool _isDragValid() {
+    return _draggingSong != null &&
+        _sameTrack(_draggingSong, widget.player.currentSong) &&
+        _draggingRequestSerial == widget.player.playRequestSerial;
+  }
+
+  void _clearDrag() {
+    _draggingSong = null;
+    _draggingRequestSerial = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = widget.player;
+    return RepaintBoundary(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([player, player.positionNotifier]),
+        builder: (context, _) {
+          final position = player.positionNotifier.value;
+          final duration = player.duration;
+          final max = duration.inMilliseconds <= 0
+              ? 1.0
+              : duration.inMilliseconds.toDouble();
+          final value = position.inMilliseconds
+              .clamp(0, max.toInt())
+              .toDouble();
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 2,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 3),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
+                  activeTrackColor: widget.colorScheme.onSurface,
+                  inactiveTrackColor: widget.isDark
+                      ? Colors.white.withValues(alpha: .20)
+                      : Colors.black.withValues(alpha: .12),
+                  thumbColor: widget.colorScheme.onSurface,
+                ),
+                child: Slider(
+                  value: value,
+                  max: max,
+                  onChangeStart: (_) {
+                    _draggingSong = player.currentSong;
+                    _draggingRequestSerial = player.playRequestSerial;
+                  },
+                  onChanged: (val) {
+                    if (_draggingSong == null) {
+                      _draggingSong = player.currentSong;
+                      _draggingRequestSerial = player.playRequestSerial;
+                    }
+                    if (!_isDragValid()) return;
+                    player.previewSeek(Duration(milliseconds: val.round()));
+                  },
+                  onChangeEnd: (val) {
+                    final dragSong = _draggingSong;
+                    final dragSerial = _draggingRequestSerial;
+                    final valid = _isDragValid();
+                    _clearDrag();
+                    if (!valid) return;
+                    unawaited(
+                      player.seek(
+                        Duration(milliseconds: val.round()),
+                        expectedSong: dragSong,
+                        expectedPlayRequest: dragSerial,
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    widget.formatDuration(position),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: widget.colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  Text(
+                    widget.formatDuration(duration),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: widget.colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 }

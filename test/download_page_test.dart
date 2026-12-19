@@ -25,6 +25,8 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 
   @override
   int playRequestSerial = 0;
+  @override
+  int get playAttemptSerial => playRequestSerial;
   List<Song>? playedQueue;
   @override
   String? errorMessage;

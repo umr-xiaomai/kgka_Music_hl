@@ -14,6 +14,7 @@ class AppEvents {
 
   /// 冷启动竞态：深链可能在 AppShell 挂载前到达，先记账，挂载后消费。
   static bool _pendingOpenPlayer = false;
+  static bool get hasPendingOpenPlayer => _pendingOpenPlayer;
 
   static void requestOpenPlayer() {
     _pendingOpenPlayer = true;
@@ -26,4 +27,14 @@ class AppEvents {
     _pendingOpenPlayer = false;
     return pending;
   }
+
+  /// 全局快捷键请求打开设置页（如 macOS `Cmd+,`）。
+  static final ValueNotifier<int> openSettingsRequest = ValueNotifier<int>(0);
+
+  static void requestOpenSettings() => openSettingsRequest.value++;
+
+  /// 全局 `Esc` 快捷键在无顶层路由可 pop 时通知 AppShell 关闭覆盖层/队列抽屉。
+  static final ValueNotifier<int> escapeRequest = ValueNotifier<int>(0);
+
+  static void requestEscape() => escapeRequest.value++;
 }

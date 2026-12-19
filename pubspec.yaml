@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   audio_service: ^0.18.18
   audio_session: ^0.2.4
   audio_metadata_reader: ^1.8.0

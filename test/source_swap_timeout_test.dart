@@ -15,6 +15,7 @@ class _WedgedPlayer extends Fake implements AudioPlayer {
   bool stopped = false;
   int urlAttempts = 0;
   int pauseCalls = 0;
+  AudioSource? lastSource;
 
   /// 为 true 时 [setUrl] 永久挂起。
   bool wedge = true;
@@ -80,6 +81,7 @@ class _WedgedPlayer extends Fake implements AudioPlayer {
     int? initialIndex,
     Duration? initialPosition,
   }) async {
+    lastSource = source;
     urlAttempts++;
     if (wedge) {
       await Completer<void>().future;
@@ -115,6 +117,56 @@ void main() {
   tearDown(() async {
     debugDefaultTargetPlatformOverride = null;
     await Future<void>.delayed(Duration.zero);
+  });
+
+  Future<void> load(String url) {
+    player.wedge = false;
+    return handler.loadSong(
+      song: _song,
+      url: url,
+      queueSongs: const [_song],
+      queueIndex: 0,
+    );
+  }
+
+  test('macOS 在线和本地渐进音源均以精确时间定位，保留地址参数', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    const remote = 'https://example.com/music?id=7&format=flac';
+    const local = '/tmp/测试 歌曲.flac';
+    for (final address in [remote, local]) {
+      await load(address);
+      expect(player.lastSource, isA<ProgressiveAudioSource>());
+      final source = player.lastSource! as ProgressiveAudioSource;
+      expect(source.uri, address == remote ? Uri.parse(remote) : Uri.file(local));
+      expect(
+        source.options?.darwinAssetOptions?.preferPreciseDurationAndTiming,
+        isTrue,
+      );
+    }
+  });
+
+  test('macOS 保留 HLS 和 DASH 的音源类型', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    await load('https://example.com/a.m3u8?id=7');
+    expect(player.lastSource, isA<HlsAudioSource>());
+    await load('https://example.com/a.mpd');
+    expect(player.lastSource, isA<DashAudioSource>());
+  });
+
+  test('Android 无损播放继续使用原网络和文件入口', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await load('https://example.com/a.flac');
+    expect(player.urlAttempts, 1);
+    expect(player.lastSource, isNull);
+    await load('/tmp/song.flac');
+    expect((player.lastSource! as ProgressiveAudioSource).options, isNull);
+  });
+
+  test('Android 媒体库 URI 保留 content 协议', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const uri = 'content://media/external/audio/media/42';
+    await load(uri);
+    expect((player.lastSource! as ProgressiveAudioSource).uri, Uri.parse(uri));
   });
 
   test('音源加载卡死时抛出可识别的超时异常，而不是永久挂起', () async {

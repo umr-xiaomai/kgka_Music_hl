@@ -85,11 +85,7 @@ class DownloadFileVerifier {
     return stem.replaceFirst(RegExp(r' \(\d+\)$'), '').endsWith(suffix);
   }
 
-  Future<String?> legacyPlaybackDigest(
-    DownloadEntry entry,
-    String expected,
-  ) async {
-    final path = entry.filePath!;
+  Future<String?> playbackDigest(String path, String expected) async {
     try {
       if (await _service.downloadStamp(path).timeout(timeout) != expected) {
         return null;
@@ -105,6 +101,45 @@ class DownloadFileVerifier {
       // 读取失败、路径变更或符号链接仍只读，保留原记录。
       return null;
     }
+  }
+
+  /// 只在存在带摘要的失联记录时核对文件。字节数用于缩小范围，
+  /// 匹配必须基于完整内容；多个副本或读取不完整时不自动选路径。
+  Future<Map<String, ({String path, String stamp})>> findMovedFiles(
+    Map<String, DownloadEntry> missing,
+    Iterable<String> paths, {
+    required bool Function() isCurrent,
+  }) async {
+    final sizes = <int>{};
+    for (final entry in missing.values) {
+      final stamp = _index.stampFor(DownloadIndex.keyFor(entry.song));
+      final size = int.tryParse(stamp?.split(':').first ?? '');
+      if (size == null || size <= 0) {
+        sizes.clear();
+        break;
+      }
+      sizes.add(size);
+    }
+    final unique = <String, ({String path, String stamp})>{};
+    final seen = <String>{};
+    for (final path in paths) {
+      if (!isCurrent()) return {};
+      final stamp = await _service.downloadStamp(path).timeout(timeout);
+      if (stamp == null) return {};
+      if (sizes.isNotEmpty &&
+          !sizes.contains(int.tryParse(stamp.split(':').first))) {
+        continue;
+      }
+      final digest = await playbackDigest(path, stamp);
+      if (digest == null) return {};
+      if (!missing.containsKey(digest)) continue;
+      if (seen.add(digest)) {
+        unique[digest] = (path: path, stamp: stamp);
+      } else {
+        unique.remove(digest);
+      }
+    }
+    return unique;
   }
 
   Future<int?> size(String path) async {

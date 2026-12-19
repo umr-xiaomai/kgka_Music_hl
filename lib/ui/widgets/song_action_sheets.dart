@@ -30,6 +30,87 @@ class SongSheetAction {
   final FutureOr<void> Function() onTap;
 }
 
+Future<void> showDesktopSongContextMenu({
+  required BuildContext context,
+  required Offset globalPosition,
+  required Song song,
+  required List<SongSheetAction> actions,
+}) async {
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+  if (overlay == null || actions.isEmpty) return;
+  final colorScheme = Theme.of(context).colorScheme;
+  final selected = await showMenu<SongSheetAction>(
+    context: context,
+    position: RelativeRect.fromRect(
+      Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+      Offset.zero & overlay.size,
+    ),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+    ),
+    items: [
+      PopupMenuItem<SongSheetAction>(
+        enabled: false,
+        height: 36,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              song.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colorScheme.onSurface,
+              ),
+            ),
+            Text(
+              song.artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const PopupMenuDivider(height: 8),
+      for (final action in actions)
+        PopupMenuItem<SongSheetAction>(
+          value: action,
+          height: 38,
+          child: Row(
+            children: [
+              Icon(
+                action.icon,
+                size: 18,
+                color: action.danger
+                    ? colorScheme.error
+                    : colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  action.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: action.danger ? colorScheme.error : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+  if (selected != null) {
+    await selected.onTap();
+  }
+}
+
 Future<void> showSongActionSheet({
   required BuildContext context,
   required Song song,

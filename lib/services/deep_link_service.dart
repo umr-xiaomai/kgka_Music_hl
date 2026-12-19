@@ -123,6 +123,18 @@ class DeepLinkService {
         // 小部件封面/长按：打开播放页。
         onOpenPlayer?.call();
       } else if (actionHost == 'favorite') {
+        // 仅 Android 桌面小部件使用此内部入口；在 macOS 等桌面平台，任意网页或外部进程
+        // 均可触发自定义 URL Scheme，必须阻断未经确认的远端收藏写操作。
+        final allowExternalFavorite =
+            !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+        if (!allowExternalFavorite) {
+          debugPrint(
+            '[DeepLinkService] blocked external favorite mutation on '
+            '${defaultTargetPlatform.name}',
+          );
+          Toast.info('为防止外部链接误改收藏，请在应用内点击收藏');
+          return;
+        }
         // 小部件收藏按钮：切换当前歌曲收藏。
         // 冷启动场景：队列与会话恢复是异步的，深链可能在恢复完成前到达。
         // 等待两者就绪（最多 5 秒），避免 currentSong 为 null 静默失败、

@@ -1,6 +1,7 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
+import '../../services/platform_file_dialog.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
 import '../widgets/status_bar_overlay.dart';
@@ -128,22 +129,24 @@ class SettingsPage extends StatelessWidget {
                           value: player.smartQualityEnabled,
                           onChanged: player.setSmartQualityEnabled,
                         ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.network_check_rounded,
-                          title: '按网络自动降档',
-                          subtitle: '移动网络或蓝牙输出时，无损自动降到 320K',
-                          value: player.adaptiveQualityEnabled,
-                          onChanged: player.setAdaptiveQualityEnabled,
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.bluetooth_rounded,
-                          title: '蓝牙也播放无损',
-                          subtitle: '关闭时蓝牙耳机最高 320K（A2DP 链路本身有损，收益有限）',
-                          value: player.allowLosslessOnBluetooth,
-                          onChanged: player.setAllowLosslessOnBluetooth,
-                        ),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.network_check_rounded,
+                            title: '按网络自动降档',
+                            subtitle: '移动网络或蓝牙输出时，无损自动降到 320K',
+                            value: player.adaptiveQualityEnabled,
+                            onChanged: player.setAdaptiveQualityEnabled,
+                          ),
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.bluetooth_rounded,
+                            title: '蓝牙也播放无损',
+                            subtitle: '关闭时蓝牙耳机最高 320K（A2DP 链路本身有损，收益有限）',
+                            value: player.allowLosslessOnBluetooth,
+                            onChanged: player.setAllowLosslessOnBluetooth,
+                          ),
+                        ],
                         const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.power_settings_new_rounded,
@@ -151,14 +154,16 @@ class SettingsPage extends StatelessWidget {
                           subtitle: _startupBehaviorLabel(player),
                           onTap: () => _selectStartupBehavior(context),
                         ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.bluetooth_audio_rounded,
-                          title: '连接新音频设备自动播放',
-                          subtitle: '连接蓝牙或耳机时自动恢复播放',
-                          value: player.autoPlayOnDeviceConnected,
-                          onChanged: player.setAutoPlayOnDeviceConnected,
-                        ),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.bluetooth_audio_rounded,
+                            title: '连接新音频设备自动播放',
+                            subtitle: '连接蓝牙或耳机时自动恢复播放',
+                            value: player.autoPlayOnDeviceConnected,
+                            onChanged: player.setAutoPlayOnDeviceConnected,
+                          ),
+                        ],
                         if (player.isBluetoothLyricsSupported) ...[
                           const SettingsDivider(),
                           SettingsSwitchTile(
@@ -180,32 +185,41 @@ class SettingsPage extends StatelessWidget {
                             ),
                           ],
                         ],
-                        const SettingsDivider(),
-                        SettingsTile(
-                          icon: Icons.graphic_eq_rounded,
-                          title: '音效',
-                          subtitle: player.audioEffectsLabel,
-                          onTap: () => showAudioEffectsSheet(
-                            context: context,
-                            player: player,
+                        if (player.isAudioEffectsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsTile(
+                            icon: Icons.graphic_eq_rounded,
+                            title: '音效',
+                            subtitle: player.audioEffectsLabel,
+                            onTap: () => showAudioEffectsSheet(
+                              context: context,
+                              player: player,
+                            ),
                           ),
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.volume_up_rounded,
-                          title: '音量均衡',
-                          subtitle: '降低各首歌曲音量差异，自动控制音量',
-                          value: player.volumeNormalizationEnabled,
-                          onChanged: player.setVolumeNormalizationEnabled,
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.stay_current_portrait_rounded,
-                          title: '播放页面保持屏幕常亮',
-                          subtitle: '开启后全屏播放页保持常亮，关闭后跟随系统自动休眠',
-                          value: player.keepScreenOnEnabled,
-                          onChanged: player.setKeepScreenOnEnabled,
-                        ),
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.volume_up_rounded,
+                            title: '音量均衡',
+                            subtitle: '降低各首歌曲音量差异，自动控制音量',
+                            value: player.volumeNormalizationEnabled,
+                            onChanged: player.setVolumeNormalizationEnabled,
+                          ),
+                        ],
+                        if (player.isKeepScreenOnSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.stay_current_portrait_rounded,
+                            title: defaultTargetPlatform == TargetPlatform.macOS
+                                ? '播放页面阻止屏幕休眠'
+                                : '播放页面保持屏幕常亮',
+                            subtitle:
+                                defaultTargetPlatform == TargetPlatform.macOS
+                                ? '开启后打开全屏播放页时阻止显示器自动休眠'
+                                : '开启后全屏播放页保持常亮，关闭后跟随系统自动休眠',
+                            value: player.keepScreenOnEnabled,
+                            onChanged: player.setKeepScreenOnEnabled,
+                          ),
+                        ],
                         const SettingsDivider(),
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
@@ -214,18 +228,20 @@ class SettingsPage extends StatelessWidget {
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
-                        const SettingsDivider(),
-                        SettingsTile(
-                          icon: Icons.block_rounded,
-                          title: '与其他应用同时播放',
-                          subtitle: _audioInterruptionSummary(player),
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  AudioInterruptionSettingsPage(player: player),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsTile(
+                            icon: Icons.block_rounded,
+                            title: '与其他应用同时播放',
+                            subtitle: _audioInterruptionSummary(player),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    AudioInterruptionSettingsPage(player: player),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                         const SettingsDivider(),
                         SettingsSwitchTile(
                           icon: Icons.sports_esports_rounded,
@@ -245,8 +261,13 @@ class SettingsPage extends StatelessWidget {
                         if (player.isDesktopLyricsSupported) ...[
                           SettingsSwitchTile(
                             icon: Icons.lyrics_rounded,
-                            title: '桌面歌词',
-                            subtitle: '在其他应用上方显示歌词悬浮窗',
+                            title: defaultTargetPlatform == TargetPlatform.macOS
+                                ? '状态栏歌词'
+                                : '桌面歌词',
+                            subtitle:
+                                defaultTargetPlatform == TargetPlatform.macOS
+                                ? '在系统顶部菜单栏实时显示当前歌词与快捷播控'
+                                : '在其他应用上方显示歌词悬浮窗',
                             value: player.desktopLyricsEnabled,
                             onChanged: (value) async {
                               await player.setDesktopLyricsEnabled(value);
@@ -255,7 +276,8 @@ class SettingsPage extends StatelessWidget {
                               }
                             },
                           ),
-                          if (player.desktopLyricsEnabled) ...[
+                          if (player.desktopLyricsEnabled &&
+                              player.isDesktopLyricsStyleSupported) ...[
                             const SettingsDivider(),
                             SettingsTile(
                               icon: Icons.tune_rounded,
@@ -480,7 +502,7 @@ class SettingsPage extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '歌词比声音慢时调大（延后），比声音快时调小（提前）。',
+                      '歌词比声音慢时向左调（提前），比声音快时向右调（延后）。',
                       style: Theme.of(sheetContext).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
@@ -1002,7 +1024,9 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         ),
                       TextButton(
                         onPressed: () async {
-                          final selected = await FilePicker.getDirectoryPath();
+                          final selected = await PlatformFileDialog.pickDirectory(
+                            dialogTitle: '选择下载目录',
+                          );
                           if (selected != null && selected.isNotEmpty) {
                             await _changeDownloadDir(selected);
                           }

@@ -8,12 +8,14 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/macos_system_service.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
 import '../adaptive_layout.dart';
 import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/song_action_sheets.dart';
 import '../widgets/status_bar_overlay.dart';
 import '../widgets/toast.dart';
 
@@ -443,9 +445,10 @@ class _DownloadedSongRow extends StatelessWidget {
         song,
         queue: group.map((item) => item.song).toList(),
       );
-      final request = player.playRequestSerial;
+      final attempt = player.playAttemptSerial;
       await pending;
-      if (!context.mounted || request != player.playRequestSerial ||
+      if (!context.mounted ||
+          attempt != player.playAttemptSerial ||
           ModalRoute.of(context)?.isCurrent != true ||
           player.errorMessage?.isNotEmpty != true) {
         return;
@@ -458,8 +461,21 @@ class _DownloadedSongRow extends StatelessWidget {
     final isCurrent = player.currentSong?.hash == song.hash;
     final colorScheme = Theme.of(context).colorScheme;
 
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapUp: (details) {
+        final actions = _buildContextActions(context, song, play);
+        if (actions.isNotEmpty) {
+          showDesktopSongContextMenu(
+            context: context,
+            globalPosition: details.globalPosition,
+            song: song,
+            actions: actions,
+          );
+        }
+      },
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
       minVerticalPadding: 8,
       leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
       title: Text(
@@ -491,7 +507,55 @@ class _DownloadedSongRow extends StatelessWidget {
         ],
       ),
       onTap: play,
+      ),
     );
+  }
+
+  List<SongSheetAction> _buildContextActions(
+    BuildContext context,
+    Song song,
+    Future<void> Function() onPlay,
+  ) {
+    final filePath = entry.filePath;
+    return [
+      SongSheetAction(
+        icon: Icons.play_arrow_rounded,
+        title: '立即播放',
+        onTap: onPlay,
+      ),
+      if (filePath != null && filePath.isNotEmpty) ...[
+        SongSheetAction(
+          icon: Icons.folder_open_rounded,
+          title: Platform.isMacOS ? '在访达中显示' : '打开文件夹',
+          onTap: () => _openContainingFolder(filePath),
+        ),
+        SongSheetAction(
+          icon: Icons.copy_rounded,
+          title: '复制文件路径',
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: filePath));
+            Toast.success('路径已复制到剪贴板');
+          },
+        ),
+      ],
+      if (!entry.discovered)
+        SongSheetAction(
+          icon: Icons.delete_outline_rounded,
+          title: entry.ownership == null ? '移除下载记录' : '删除下载',
+          danger: true,
+          onTap: () async {
+            try {
+              final deleted = await downloads.deleteDownload(
+                song,
+                expected: entry,
+              );
+              if (!deleted) Toast.info('已保留本地文件');
+            } catch (_) {
+              Toast.error('删除失败，请检查文件权限后重试');
+            }
+          },
+        ),
+    ];
   }
 
   void _showActions(BuildContext context, Song song) {
@@ -526,7 +590,7 @@ class _DownloadedSongRow extends StatelessWidget {
             if (filePath != null && filePath.isNotEmpty) ...[
               ListTile(
                 leading: const Icon(Icons.folder_open_rounded),
-                title: const Text('打开文件夹'),
+                title: Text(Platform.isMacOS ? '在访达中显示' : '打开文件夹'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _openContainingFolder(filePath);
@@ -563,9 +627,12 @@ class _DownloadedSongRow extends StatelessWidget {
     final dir = file.parent.path;
 
     if (Platform.isWindows) {
-      await Process.run('explorer', [dir]);
+      await Process.run('explorer', ['/select,', filePath]);
     } else if (Platform.isMacOS) {
-      await Process.run('open', [dir]);
+      final ok = await MacosSystemService.revealInFinder(filePath);
+      if (!ok) {
+        await Process.run('open', ['-R', filePath]);
+      }
     } else if (Platform.isLinux) {
       await Process.run('xdg-open', [dir]);
     } else if (Platform.isAndroid) {

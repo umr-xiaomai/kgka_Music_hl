@@ -69,13 +69,17 @@ class DownloadIndex {
   static const _downloadsIndexKey = 'ka_music_downloads_index';
   static const _playCacheIndexKey = 'ka_music_play_cache_index';
   static const _canonicalDirTimeout = Duration(milliseconds: 400);
-  late final Map<String, DownloadEntry> downloads = _TrackedDownloadMap(
-    _invalidateProtectedIndex,
-  ); // key = hash
+  late final Map<String, DownloadEntry> downloads = _TrackedDownloadMap(() {
+    _invalidateProtectedIndex();
+    _filesRevision++;
+  }); // key = hash
   final Map<String, PlayCacheEntry> playCache = {}; // key = hash_quality
   // 暂不可用的索引仍参与持久化，外部发现的歌曲只保留在内存中。
   final _unavailable = <String, DownloadEntry>{};
   final discovered = <String, DownloadEntry>{};
+  // 只有文件集合变化才刷新本地音乐，下载进度通知不触发重新合并。
+  int _filesRevision = 0;
+  int get filesRevision => _filesRevision;
   // 首次观察旧记录时只保存变更线索，绝不补写 ownership。
   final _playbackStamps = <String, String>{};
   bool _playCacheDirty = false;
@@ -253,6 +257,11 @@ class DownloadIndex {
     (entry) => discovered.containsKey(entry.filePath),
   );
 
+  bool canRecoverMovedFile(String key) {
+    final entry = _unavailable[key];
+    return entry?.ownership?.audio != null || entry?.playbackSha256 != null;
+  }
+
   bool get hasUnavailable => _unavailable.isNotEmpty;
   Map<String, DownloadEntry> get scanEntries => {...downloads, ..._unavailable};
   String? stampFor(String key) => _playbackStamps[key];
@@ -348,6 +357,7 @@ class DownloadIndex {
   void replaceDiscovered(List<Song> songs, Set<String> pending) {
     // 扫描期间可能有任务开始或完成，按此时的路径再次排除。
     final occupied = occupiedPaths(pending);
+    _filesRevision++;
     discovered.clear();
     for (final song in songs) {
       if (occupied.contains(song.id)) continue;
@@ -397,6 +407,36 @@ class DownloadIndex {
       return false;
     }
     complete(key, stamp, entry.copyWith(playbackSha256: digest));
+    return true;
+  }
+
+  /// 新路径只能继承歌曲身份和播放摘要，不能继承原路径的音频或歌词删除权。
+  bool restoreMoved(
+    DownloadEntry entry,
+    String path,
+    String stamp,
+    String digest,
+  ) {
+    final key = keyFor(entry.song);
+    if (!identical(_unavailable[key], entry) ||
+        downloads[key]?.status == DownloadStatus.downloading ||
+        !discovered.containsKey(path) ||
+        path == entry.filePath ||
+        digest != (entry.ownership?.audio ?? entry.playbackSha256)) {
+      return false;
+    }
+    complete(
+      key,
+      stamp,
+      DownloadEntry(
+        song: entry.song,
+        quality: entry.quality,
+        status: DownloadStatus.downloaded,
+        filePath: path,
+        downloadedAt: entry.downloadedAt,
+        playbackSha256: digest,
+      ),
+    );
     return true;
   }
 

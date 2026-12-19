@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
+import '../../services/platform_file_dialog.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_section.dart';
@@ -1137,7 +1137,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           ? await _requestAllSongs()
           : await widget.api.playlistSongsForExport(widget.playlist.id);
       if (!mounted) return;
-      final savedUri = await FilePicker.saveFile(
+      final savedUri = await PlatformFileDialog.saveFile(
         fileName: playlistExportFileName(info.title),
         bytes: encodePlaylistExport(songs),
         mimeType: 'text/plain',
@@ -1387,10 +1387,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               children: [
                 // Windows 平台滚动时 sliver item 回收重建会产生大量语义节点更新，
                 // 触发 Flutter Windows 引擎 AXTree 更新 bug（console 提示
-                // "Failed to update ui::AXTree"）。在 Windows 上排除语义树消除提示，
-                // 移动端保留无障碍功能。
+                // "Failed to update ui::AXTree"）。仅在 Windows 上排除语义树，
+                // 其余平台（含 macOS VoiceOver 与移动端）保留无障碍功能。
                 ExcludeSemantics(
-                  excluding: kIsWeb || !Platform.isWindows,
+                  excluding: !kIsWeb && Platform.isWindows,
                   child: _refreshable(CustomScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     controller: _scrollController,
@@ -2542,7 +2542,61 @@ class _SongRow extends StatelessWidget {
                 ? activeColor.withValues(alpha: .72)
                 : colorScheme.onSurfaceVariant,
           );
-          return InkWell(
+          List<SongSheetAction> buildSongActions() => [
+            SongSheetAction(
+              icon: Icons.play_arrow_rounded,
+              title: '立即播放',
+              onTap: onTap,
+            ),
+            SongSheetAction(
+              icon: Icons.queue_music_rounded,
+              title: '下一首播放',
+              onTap: () => addSongToQueueWithFeedback(
+                context: context,
+                player: player,
+                song: song,
+              ),
+            ),
+            SongSheetAction(
+              icon: Icons.playlist_add_rounded,
+              title: '添加到歌单',
+              onTap: onAddToPlaylist,
+            ),
+            SongSheetAction(
+              icon: Icons.person_rounded,
+              title: '查看歌手',
+              onTap: onViewArtist,
+            ),
+            if (canDelete)
+              SongSheetAction(
+                icon: Icons.delete_outline_rounded,
+                title: '从歌单删除',
+                danger: true,
+                onTap: onDelete,
+              ),
+            if (player.downloadController != null)
+              SongSheetAction(
+                icon: player.downloadController!.isDownloaded(song)
+                    ? Icons.download_done_rounded
+                    : Icons.download_rounded,
+                title: player.downloadController!.isDownloaded(song)
+                    ? '已下载'
+                    : '下载',
+                onTap: () => player.downloadController!
+                    .download(song, player.downloadQuality),
+              ),
+          ];
+
+          return GestureDetector(
+            onSecondaryTapUp: selectionMode
+                ? null
+                : (details) => showDesktopSongContextMenu(
+                    context: context,
+                    globalPosition: details.globalPosition,
+                    song: song,
+                    actions: buildSongActions(),
+                  ),
+            child: InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: selectionMode ? onToggleSelect : onTap,
             child: AnimatedContainer(
@@ -2645,51 +2699,7 @@ class _SongRow extends StatelessWidget {
                         showSongActionSheet(
                           context: context,
                           song: song,
-                          actions: [
-                            SongSheetAction(
-                              icon: Icons.queue_music_rounded,
-                              title: '下一首播放',
-                              onTap: () => addSongToQueueWithFeedback(
-                                context: context,
-                                player: player,
-                                song: song,
-                              ),
-                            ),
-                            SongSheetAction(
-                              icon: Icons.playlist_add_rounded,
-                              title: '添加到歌单',
-                              onTap: onAddToPlaylist,
-                            ),
-                            SongSheetAction(
-                              icon: Icons.person_rounded,
-                              title: '查看歌手',
-                              onTap: onViewArtist,
-                            ),
-                            if (canDelete)
-                              SongSheetAction(
-                                icon: Icons.delete_outline_rounded,
-                                title: '从歌单删除',
-                                danger: true,
-                                onTap: onDelete,
-                              ),
-                            if (player.downloadController != null)
-                              SongSheetAction(
-                                icon:
-                                    player.downloadController!.isDownloaded(
-                                      song,
-                                    )
-                                    ? Icons.download_done_rounded
-                                    : Icons.download_rounded,
-                                title:
-                                    player.downloadController!.isDownloaded(
-                                      song,
-                                    )
-                                    ? '已下载'
-                                    : '下载',
-                                onTap: () => player.downloadController!
-                                    .download(song, player.downloadQuality),
-                              ),
-                          ],
+                          actions: buildSongActions().skip(1).toList(),
                         );
                       },
                       icon: const Icon(Icons.more_vert_rounded, size: 20),
@@ -2698,6 +2708,7 @@ class _SongRow extends StatelessWidget {
                 ],
               ),
             ),
+          ),
           );
         },
       ),

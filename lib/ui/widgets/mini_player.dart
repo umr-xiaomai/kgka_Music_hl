@@ -28,7 +28,7 @@ class MiniPlayer extends StatelessWidget {
   final VoidCallback? onOpenPlayer;
 
   void _openPlayerByRoute(BuildContext context) {
-    Navigator.of(context).push(_PlayerRoute(player, auth));
+    Navigator.of(context).push(PlayerRoute(player, auth));
   }
 
   @override
@@ -245,8 +245,8 @@ class MiniPlayer extends StatelessWidget {
 }
 
 /// 与首页覆盖层使用同一套位移和拖动逻辑。路由仍由 Navigator 管理返回栈。
-class _PlayerRoute extends PageRoute<void> {
-  _PlayerRoute(this.player, this.auth);
+class PlayerRoute extends PageRoute<void> {
+  PlayerRoute(this.player, this.auth);
 
   final PlayerController player;
   final AuthController auth;
@@ -273,11 +273,14 @@ class _PlayerRoute extends PageRoute<void> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return PlayerPage(
-      player: player,
-      auth: auth,
-      onClose: _close,
-      transition: controller,
+    return PlayerRouteSemantics(
+      animation: animation,
+      child: PlayerPage(
+        player: player,
+        auth: auth,
+        onClose: _close,
+        transition: controller,
+      ),
     );
   }
 }

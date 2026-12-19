@@ -70,7 +70,14 @@ class DesktopLyricsService {
   }
 
   static bool get isSupportedPlatform {
-    return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    return !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.macOS);
+  }
+
+  /// macOS 顶部状态栏歌词在前台与后台均可常驻展示；Android 悬浮窗仅切后台展示。
+  static bool get showsInForeground {
+    return !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
   }
 
   void setVisibilityChangedHandler(DesktopLyricsVisibilityChanged? handler) {

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -236,6 +238,13 @@ Future<ui.Image> _bakeCover({
 }
 
 ImageProvider _resolveProvider(String url, int decodeWidth, int decodeHeight) {
+  if (!kIsWeb && url.startsWith('file://')) {
+    return ResizeImage(
+      FileImage(File.fromUri(Uri.parse(url))),
+      width: decodeWidth,
+      height: decodeHeight,
+    );
+  }
   final targetSize = decodeWidth / 2;
   final resolvedUrl = CoverService.sized(url, targetSize) ?? url;
   if (CoverService.isNeteaseImage(resolvedUrl)) {
