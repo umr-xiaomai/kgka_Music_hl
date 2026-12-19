@@ -268,10 +268,12 @@ class DownloadOwnership {
     );
   }
 
-  /// 音频被替换时也保留伴随歌词。
+  /// 音频被替换时也保留伴随歌词；音频删除成功后伴随歌词异常不反向破坏结果。
   Future<bool> remove(String path) async {
     if (!await _deleteMatching(path, audio)) return false;
-    await removeLyrics(path, lyrics);
+    try {
+      await removeLyrics(path, lyrics);
+    } catch (_) {}
     return true;
   }
 }

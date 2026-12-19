@@ -94,7 +94,11 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> setPlayCacheLimit(int limitInBytes) async {
     _playCacheLimit = limitInBytes;
-    if (limitInBytes == 0) await cancelActivePlayCache();
+    if (limitInBytes != -1 &&
+        limitInBytes <= 0 &&
+        _activePlayCacheQuality != AudioQuality.lossless) {
+      await cancelActivePlayCache();
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_playCacheLimitKey, limitInBytes);
     notifyListeners();
@@ -104,6 +108,12 @@ class DownloadController extends ChangeNotifier {
   /// 设置无损缓存独立预算（P2）。
   Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
     _playLosslessCacheLimit = limitInBytes;
+    if (limitInBytes != -1 &&
+        limitInBytes <= 0 &&
+        (_activePlayCacheQuality == null ||
+            _activePlayCacheQuality == AudioQuality.lossless)) {
+      await cancelActivePlayCache();
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_playLosslessCacheLimitKey, limitInBytes);
     notifyListeners();
@@ -146,13 +156,20 @@ class DownloadController extends ChangeNotifier {
       debugPrint('[KA Music] Failed to restore play cache: $error');
     }
     await scan;
+    while (_discoveryDone != null) {
+      await _discoveryDone!.future;
+    }
   }
 
   /// 切换目录或权限时允许发起新扫描，旧结果不得覆盖新结果。
   Future<void> rescanDownloads() async {
     if (!_downloadIndexReady.isCompleted) {
-      await initialize();
-      return;
+      if (_initializationFuture == null) {
+        await initialize();
+        return;
+      }
+      // 初始化已在进行中时，等索引恢复后继续执行本次请求的重扫，避免并发启动时误跳过。
+      await _downloadIndexReady.future;
     }
     final revision = ++_scanRevision;
     _discoveryDone ??= Completer<void>();
@@ -294,21 +311,56 @@ class DownloadController extends ChangeNotifier {
     _scanning = true;
     notifyListeners();
     var restored = 0;
+    final applied =
+        <
+          ({
+            DownloadEntry unavailable,
+            DownloadEntry? previousDownload,
+            DownloadEntry? previousDiscovered,
+            String? previousStamp,
+          })
+        >[];
     try {
       for (final item in candidates.entries) {
         final entry = item.key;
         final digest = await _files.playbackDigest(entry.filePath!, item.value);
         if (revision != _scanRevision) break;
+        final key = DownloadIndex.keyFor(entry.song);
+        final prevDownload = _index.downloads[key];
+        final prevDiscovered = entry.filePath != null
+            ? _index.discovered[entry.filePath!]
+            : null;
+        final prevStamp = _index.stampFor(key);
         if (digest == null || !_index.relink(entry, item.value, digest)) {
           continue;
         }
+        applied.add((
+          unavailable: entry,
+          previousDownload: prevDownload,
+          previousDiscovered: prevDiscovered,
+          previousStamp: prevStamp,
+        ));
         restored++;
       }
-      if (restored != 0) await _index.persistDownloads();
+      if (restored != 0) {
+        try {
+          await _index.persistDownloads();
+        } catch (_) {
+          for (final record in applied.reversed) {
+            _index.rollbackRelink(
+              originalUnavailable: record.unavailable,
+              previousDownload: record.previousDownload,
+              previousDiscovered: record.previousDiscovered,
+              previousStamp: record.previousStamp,
+            );
+          }
+          rethrow;
+        }
+      }
+      if (revision == _scanRevision) _relinkable = const {};
       return restored;
     } finally {
       if (revision == _scanRevision) {
-        _relinkable = const {};
         _scanning = false;
         notifyListeners();
       }
@@ -505,37 +557,39 @@ class DownloadController extends ChangeNotifier {
 
   Future<int> _removeDownloads(Map<String, DownloadEntry> entries) async {
     var retained = 0;
+    Object? firstError;
     try {
       for (final item in entries.entries) {
         final entry = item.value;
         if (!identical(_index.downloads[item.key], entry)) continue;
-        final deleted = await entry.ownership?.remove(entry.filePath!) ?? false;
-        if (!deleted) retained++;
-        _index.removeCompleted(item.key, entry);
+        try {
+          final deleted =
+              await entry.ownership?.remove(entry.filePath!) ?? false;
+          if (!deleted) retained++;
+          _index.removeCompleted(item.key, entry);
+        } catch (error) {
+          // 单文件权限/占用异常不阻断其余下载项删除，保留该条记录供用户重试。
+          firstError ??= error;
+          debugPrint('[Download] 删除下载失败 (${entry.filePath}): $error');
+        }
       }
     } finally {
       notifyListeners();
       await _index.persistDownloads();
       if (retained > 0) await rescanDownloads();
     }
+    if (firstError != null) throw firstError;
     return retained;
   }
 
   // ===== 播放缓存 =====
 
   String? _activePlayCacheKey;
+  AudioQuality? _activePlayCacheQuality;
   int _cacheRevision = 0;
   final Map<int, String> _inflightCachePaths = {};
-  Future<void> _playCachePersistTail = Future<void>.value();
 
-  Future<void> _persistPlayCache() {
-    final next = _playCachePersistTail.then(
-      (_) => _index.persistPlayCache(),
-      onError: (_) => _index.persistPlayCache(),
-    );
-    _playCachePersistTail = next.catchError((_) {});
-    return next;
-  }
+  Future<void> _persistPlayCache() => _index.persistPlayCache();
 
   Future<void> _onDownloadPathClaimed(String path) async {
     if (!await _index.evictPlayCacheForPath(path)) return;
@@ -621,6 +675,7 @@ class DownloadController extends ChangeNotifier {
   Future<void> cancelActivePlayCache() async {
     final activeKey = _activePlayCacheKey;
     _activePlayCacheKey = null;
+    _activePlayCacheQuality = null;
     _cacheRevision++;
     if (activeKey != null) {
       _service.cancelCache(activeKey);
@@ -670,6 +725,7 @@ class DownloadController extends ChangeNotifier {
     if (previous != null) _service.cancelCache(previous);
     final revision = ++_cacheRevision;
     _activePlayCacheKey = key;
+    _activePlayCacheQuality = quality;
 
     try {
       final path = await _service.cacheForPlayback(
@@ -717,6 +773,7 @@ class DownloadController extends ChangeNotifier {
       _inflightCachePaths.remove(revision);
       if (_cacheRevision == revision) {
         _activePlayCacheKey = null;
+        _activePlayCacheQuality = null;
       }
     }
   }
@@ -729,19 +786,29 @@ class DownloadController extends ChangeNotifier {
     Future<String>? cacheDirFuture;
     Future<String> resolveCacheDir() =>
         cacheDirFuture ??= _service.playCacheDir().then((d) => d.path);
+    Object? firstError;
     try {
       await _forEachCacheIo(
         _index.playCache.values.toList(),
-        (entry) => _removeCachedFile(
-          entry,
-          dirCache: dirCache,
-          resolveCacheDirPath: resolveCacheDir,
-        ),
+        (entry) async {
+          try {
+            await _removeCachedFile(
+              entry,
+              dirCache: dirCache,
+              resolveCacheDirPath: resolveCacheDir,
+            );
+          } catch (error) {
+            firstError ??= error;
+            debugPrint('[Download] 删除播放缓存失败 (${entry.filePath}): $error');
+          }
+        },
       );
     } finally {
       notifyListeners();
       await _persistPlayCache();
     }
+    final error = firstError;
+    if (error != null) throw error;
   }
 
   /// 删除单首播放缓存。

@@ -9,7 +9,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    if !flag {
+    if !flag || mainFlutterWindow?.isVisible != true || mainFlutterWindow?.isMiniaturized == true {
       showMainWindow()
     }
     return true
@@ -32,11 +32,16 @@ class AppDelegate: FlutterAppDelegate {
   func showMainWindow() {
     NSApp.activate(ignoringOtherApps: true)
     if let window = mainFlutterWindow {
+      (window as? MainFlutterWindow)?.cancelPendingHideAfterFullScreen()
       if window.isMiniaturized {
         window.deminiaturize(nil)
       }
       window.makeKeyAndOrderFront(nil)
     }
+  }
+
+  @IBAction func showMainWindowAction(_ sender: Any?) {
+    showMainWindow()
   }
 
   // MARK: - MainMenu IBActions

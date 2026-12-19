@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 
 import '../controllers/auth_controller.dart';
 import '../controllers/player_controller.dart';
-import '../models/music_models.dart';
 import '../services/music_api.dart';
 import '../services/playback_guard.dart';
 import '../ui/widgets/toast.dart';
@@ -18,7 +17,8 @@ import '../ui/widgets/toast.dart';
 /// - kgka://control?action=next | prev | toggle | play | pause (控制播控)
 /// - kgka://search?keyword=周杰伦 (打开搜索)
 /// - kgka://player (打开播放页，小部件长按/封面点击使用)
-/// - kgka://favorite (收藏/取消收藏当前歌曲，小部件收藏按钮使用)
+/// - kgka://favorite (已停用：桌面小部件收藏统一走后台 MediaSession 自定义动作，
+///   外部 URL Scheme 不允许直接触发收藏写操作)
 class DeepLinkService {
   static const _channel = MethodChannel('kgka_music_hl/deep_link');
   static bool _initialized = false;
@@ -28,6 +28,7 @@ class DeepLinkService {
     required PlayerController player,
     required MusicApi api,
     AuthController? auth,
+    Future<void>? playbackRestored,
     VoidCallback? onOpenPlayer,
     ValueChanged<String>? onOpenSearch,
   }) {
@@ -43,6 +44,7 @@ class DeepLinkService {
             player: player,
             api: api,
             auth: auth,
+            playbackRestored: playbackRestored,
             onOpenPlayer: onOpenPlayer,
             onOpenSearch: onOpenSearch,
           );
@@ -59,6 +61,7 @@ class DeepLinkService {
             player: player,
             api: api,
             auth: auth,
+            playbackRestored: playbackRestored,
             onOpenPlayer: onOpenPlayer,
             onOpenSearch: onOpenSearch,
           );
@@ -73,6 +76,7 @@ class DeepLinkService {
     required PlayerController player,
     required MusicApi api,
     AuthController? auth,
+    Future<void>? playbackRestored,
     VoidCallback? onOpenPlayer,
     ValueChanged<String>? onOpenSearch,
   }) async {
@@ -86,6 +90,18 @@ class DeepLinkService {
       if (actionHost == 'search') {
         onOpenSearch?.call(params['keyword']?.trim() ?? '');
       } else if (actionHost == 'play') {
+        if (auth != null) {
+          if (auth.isRestoring) {
+            try {
+              await auth.localCredentialsRestored
+                  .timeout(const Duration(seconds: 5));
+            } catch (_) {}
+          }
+          if (!auth.isLoggedIn) {
+            Toast.info('请先登录后再通过外部链接点播');
+            return;
+          }
+        }
         final query = params['keyword'] ?? params['song'] ?? params['q'] ?? params['title'];
         if (query != null && query.trim().isNotEmpty) {
           final songs = await api.searchSongs(query.trim(), pageSize: 10);
@@ -100,6 +116,11 @@ class DeepLinkService {
           }
         }
       } else if (actionHost == 'control') {
+        if (playbackRestored != null && player.currentSong == null) {
+          try {
+            await playbackRestored.timeout(const Duration(seconds: 5));
+          } catch (_) {}
+        }
         final cmd = (params['action'] ?? params['cmd'])?.toLowerCase();
         switch (cmd) {
           case 'next':
@@ -123,38 +144,14 @@ class DeepLinkService {
         // 小部件封面/长按：打开播放页。
         onOpenPlayer?.call();
       } else if (actionHost == 'favorite') {
-        // 仅 Android 桌面小部件使用此内部入口；在 macOS 等桌面平台，任意网页或外部进程
-        // 均可触发自定义 URL Scheme，必须阻断未经确认的远端收藏写操作。
-        final allowExternalFavorite =
-            !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-        if (!allowExternalFavorite) {
-          debugPrint(
-            '[DeepLinkService] blocked external favorite mutation on '
-            '${defaultTargetPlatform.name}',
-          );
-          Toast.info('为防止外部链接误改收藏，请在应用内点击收藏');
-          return;
-        }
-        // 小部件收藏按钮：切换当前歌曲收藏。
-        // 冷启动场景：队列与会话恢复是异步的，深链可能在恢复完成前到达。
-        // 等待两者就绪（最多 5 秒），避免 currentSong 为 null 静默失败、
-        // 或 auth 未恢复而误报「未登录」。
-        Song? song = player.currentSong;
-        var loggedIn = auth?.isLoggedIn ?? false;
-        for (var i = 0; i < 25 && (song == null || !loggedIn); i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-          song = player.currentSong;
-          loggedIn = auth?.isLoggedIn ?? false;
-        }
-        if (song == null) {
-          Toast.info('没有正在播放的歌曲');
-          return;
-        }
-        if (auth == null || !auth.isLoggedIn) {
-          Toast.info('请先在 App 内登录后再收藏');
-          return;
-        }
-        await auth.toggleLike(song);
+        // Android 桌面小部件已迁移到后台 MediaSession 自定义动作（WidgetFavoriteReceiver），
+        // 外部 URL Scheme（含浏览器、第三方 App 与桌面命令）一律禁止触发远端收藏写操作。
+        debugPrint(
+          '[DeepLinkService] blocked external favorite mutation on '
+          '${defaultTargetPlatform.name}',
+        );
+        Toast.info('为防止外部链接误改收藏，请在应用内点击收藏');
+        return;
       }
     } on PlaylistWriteUnconfirmed catch (error) {
       Toast.info(error.message);

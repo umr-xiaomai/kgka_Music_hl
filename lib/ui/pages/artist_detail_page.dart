@@ -122,7 +122,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
       final results = await Future.wait([
         widget.api.artistDetail(artistId),
-        widget.api.artistAudios(
+        widget.api.artistAudiosPage(
           artistId,
           page: 1,
           pageSize: _pageSize,
@@ -137,17 +137,17 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       if (!mounted) return;
 
       final detail = results[0] as ArtistDetail;
-      final songs = results[1] as List<Song>;
+      final songPage = results[1] as SongPage;
       final albumPage = results[2] as ArtistAlbumPage;
       setState(() {
         _detail = detail;
-        _songs.addAll(songs);
+        _songs.addAll(songPage.songs);
         _albums.addAll(albumPage.albums);
         // 用接口分页元数据判断是否还有更多专辑：按预览条目数判断会被
         // 脏数据/不足一页的歌手误判，导致「查看全部」按钮消失。
         _hasMoreAlbums = albumPage.hasMore;
         _nextPage = 2;
-        _hasMore = songs.length == _pageSize;
+        _hasMore = songPage.rawItemCount == _pageSize;
         _isInitialLoading = false;
       });
     } catch (error) {
@@ -160,7 +160,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   }
 
   void _maybeLoadMore() {
-    if (!_scrollController.hasClients || !_hasMore || _isLoadingMore) {
+    if (!_scrollController.hasClients ||
+        !_hasMore ||
+        _isLoadingMore ||
+        _loadMoreError != null) {
       return;
     }
 
@@ -179,7 +182,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     });
 
     try {
-      final songs = await widget.api.artistAudios(
+      final songPage = await widget.api.artistAudiosPage(
         _resolvedArtistId ?? widget.artist.id,
         page: _nextPage,
         pageSize: _pageSize,
@@ -188,9 +191,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       if (!mounted) return;
 
       setState(() {
-        _songs.addAll(songs);
+        _songs.addAll(songPage.songs);
         _nextPage++;
-        _hasMore = songs.length == _pageSize;
+        _hasMore = songPage.rawItemCount == _pageSize;
         _isLoadingMore = false;
       });
     } catch (error) {

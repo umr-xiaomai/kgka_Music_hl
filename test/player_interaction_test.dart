@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -260,9 +261,13 @@ void main() {
     await player.setLyricOffsetMs(500);
     await player.seek(const Duration(seconds: 16));
     await tester.pumpAndSettle();
-    final controller = tester
-        .widget<LyricView>(find.byType(LyricView))
-        .controller;
+    final lyricFinder = find.byWidgetPredicate(
+      (w) => w is LyricView || w is BlurredLyricView,
+    );
+    final lyricWidget = tester.widget(lyricFinder);
+    final controller = lyricWidget is LyricView
+        ? lyricWidget.controller
+        : (lyricWidget as BlurredLyricView).controller;
     controller.notifyEvent(LyricEvent.tapLine, 10);
     await tester.pumpAndSettle();
     expect(player.position, const Duration(milliseconds: 30500));
@@ -805,9 +810,9 @@ void main() {
       onClose: () => closed++,
     );
     expect(find.byType(PageView), findsNothing);
-    expect(find.byType(LyricView), findsOneWidget);
+    expect(panel, findsOneWidget);
     final artwork = tester.getRect(find.byType(SongArtwork).first);
-    final lyric = tester.getRect(find.byType(LyricView));
+    final lyric = tester.getRect(panel);
     expect(artwork.center.dx, lessThan(422));
     expect(lyric.center.dx, greaterThan(422));
     expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
@@ -816,6 +821,47 @@ void main() {
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     expect(closed, 1);
+  });
+
+  testWidgets('Android 横屏/车机暂停浏览保持选行且显示回到当前歌词，更多菜单不展示无效音乐游戏开关', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final player = await openPlayer(
+        tester,
+        size: const Size(960, 440),
+      );
+      await player.seek(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      expect(find.byType(BlurredLyricView), findsOneWidget);
+      final controller = tester
+          .widget<BlurredLyricView>(find.byType(BlurredLyricView))
+          .controller;
+      await tester.drag(
+        find.byType(BlurredLyricView),
+        const Offset(0, 220),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.isSelectingNotifier.value, isTrue);
+      // 暂停态等待超过自动回弹超时后仍应停留在浏览位置（LYRIC-02）。
+      await tester.pump(const Duration(seconds: 5));
+      expect(controller.isSelectingNotifier.value, isTrue);
+      expect(find.byTooltip('回到当前歌词'), findsOneWidget);
+      await tester.tap(find.byTooltip('回到当前歌词'));
+      await tester.pumpAndSettle();
+      expect(controller.isSelectingNotifier.value, isFalse);
+
+      // Android 横屏更多菜单中「进入音乐游戏」与「播放页音乐游戏」保持一致隐藏。
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      expect(find.text('进入音乐游戏'), findsNothing);
+      expect(find.text('播放页音乐游戏'), findsNothing);
+      Navigator.of(tester.element(find.byType(PlayerPage))).pop();
+      await tester.pumpAndSettle();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('覆盖层跟手下拉，短拖回弹，翻页与歌词滚动不收起', (tester) async {

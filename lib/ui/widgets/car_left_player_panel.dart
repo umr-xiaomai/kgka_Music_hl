@@ -86,27 +86,47 @@ class CarLeftPlayerPanel extends StatelessWidget {
             final sysPadding = MediaQuery.paddingOf(context);
             final availableHeight = height - sysPadding.top - sysPadding.bottom;
 
-            final isShortScreen = height < 500;
-            final verticalPadding = isShortScreen ? 8.0 : 20.0;
-            final bottomGap = isShortScreen ? 10.0 : 32.0;
-            final controlsHeight = isShortScreen ? 68.0 : 80.0;
+            final isShortScreen = availableHeight < 500;
+            final isVeryShortScreen = availableHeight < 360;
+            final verticalPadding = isVeryShortScreen
+                ? 6.0
+                : (isShortScreen ? 8.0 : 20.0);
+            final bottomGap = isVeryShortScreen
+                ? 4.0
+                : (isShortScreen ? 10.0 : 32.0);
+            final controlsHeight = isVeryShortScreen
+                ? 56.0
+                : (isShortScreen ? 64.0 : 80.0);
 
-            final artworkSizeSubtractor = isShortScreen ? 250.0 : 310.0;
+            final artworkSizeSubtractor = isVeryShortScreen
+                ? 220.0
+                : (isShortScreen ? 250.0 : 310.0);
+            final showArtwork = availableHeight >= 260;
             final artworkSize = math
                 .min(
                   panelWidth - panelPadding * 2,
                   availableHeight - artworkSizeSubtractor,
                 )
-                .clamp(80.0, 310.0)
+                .clamp(56.0, 310.0)
                 .toDouble();
 
-            final gapSize = isShortScreen ? 10.0 : 20.0;
-            final titleGap = isShortScreen ? 14.0 : 24.0;
-            final progressGap = isShortScreen ? 16.0 : 28.0;
+            final gapSize = isVeryShortScreen
+                ? 6.0
+                : (isShortScreen ? 10.0 : 20.0);
+            final titleGap = isVeryShortScreen
+                ? 8.0
+                : (isShortScreen ? 14.0 : 24.0);
+            final progressGap = isVeryShortScreen
+                ? 8.0
+                : (isShortScreen ? 14.0 : 28.0);
 
             final buttonMinWidth = isSmallScreen ? 42.0 : 52.0;
-            final playBtnSize = isSmallScreen ? 56.0 : 64.0;
-            final playIconSize = isSmallScreen ? 32.0 : 40.0;
+            final playBtnSize = isVeryShortScreen
+                ? 48.0
+                : (isSmallScreen ? 56.0 : 64.0);
+            final playIconSize = isVeryShortScreen
+                ? 28.0
+                : (isSmallScreen ? 32.0 : 40.0);
 
             return Container(
               width: panelWidth,
@@ -118,197 +138,232 @@ class CarLeftPlayerPanel extends StatelessWidget {
                 sysPadding.bottom + verticalPadding,
               ),
               color: colorScheme.surface,
-              child: ClipRect(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildHeader(context, colorScheme),
-                    const Spacer(),
-                    // Album Art
-                    Center(
-                      child: GestureDetector(
-                        onTap: onOpenPlayer,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(AppRadius.xl),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: .24),
-                                blurRadius: 30,
-                                offset: const Offset(0, 16),
-                              ),
-                            ],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(AppRadius.xl),
-                            child: Artwork(
-                              url: song.coverUrl,
-                              size: artworkSize,
-                              borderRadius: AppRadius.xl,
-                            ),
-                          ),
-                        ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  return SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.maxHeight,
                       ),
-                    ),
-                    SizedBox(height: gapSize),
-                    // Title + Artist + Heart
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildHeader(context, colorScheme),
+                          Column(
                             mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              MarqueeText(
-                                text: song.title,
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 18,
+                              if (showArtwork) ...[
+                                Center(
+                                  child: GestureDetector(
+                                    onTap: onOpenPlayer,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.xl,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: .24,
+                                            ),
+                                            blurRadius: 30,
+                                            offset: const Offset(0, 16),
+                                          ),
+                                        ],
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.xl,
+                                        ),
+                                        child: Artwork(
+                                          url: song.coverUrl,
+                                          size: artworkSize,
+                                          borderRadius: AppRadius.xl,
+                                        ),
+                                      ),
                                     ),
+                                  ),
+                                ),
+                                SizedBox(height: gapSize),
+                              ],
+                              // Title + Artist + Heart
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        MarqueeText(
+                                          text: song.title,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: isVeryShortScreen
+                                                    ? 16
+                                                    : 18,
+                                              ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          song.artist,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.copyWith(
+                                                color: colorScheme
+                                                    .onSurfaceVariant,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed:
+                                        FavoriteAction.canToggle(song) &&
+                                            !auth.isLikePending(song)
+                                        ? () => FavoriteAction.toggle(
+                                            context,
+                                            auth,
+                                            song,
+                                          )
+                                        : null,
+                                    icon: Icon(
+                                      liked
+                                          ? Icons.favorite_rounded
+                                          : Icons.favorite_border_rounded,
+                                      color: liked
+                                          ? Colors.redAccent
+                                          : colorScheme.onSurfaceVariant,
+                                      size: 26,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                song.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodyMedium
-                                    ?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                              SizedBox(height: titleGap),
+                              // Progress Bar
+                              // 高频 position 独立订阅，不随进度全量重建车载面板；
+                              // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
+                              _CarProgressBar(
+                                player: player,
+                                colorScheme: colorScheme,
+                                isDark: isDark,
+                                formatDuration: _formatDuration,
+                              ),
+                              SizedBox(height: progressGap),
+                              SizedBox(
+                                height: controlsHeight,
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: isSmallScreen ? 4 : 8,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      // Loop mode
+                                      PlaybackModeButton(
+                                        player: player,
+                                        color: colorScheme.onSurface,
+                                        iconSize: isSmallScreen ? 24 : 28,
+                                        constraints: BoxConstraints(
+                                          minWidth: buttonMinWidth,
+                                          minHeight: buttonMinWidth,
+                                        ),
+                                      ),
+                                      // Prev
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: BoxConstraints(
+                                          minWidth: buttonMinWidth,
+                                          minHeight: buttonMinWidth,
+                                        ),
+                                        icon: Icon(
+                                          Icons.skip_previous_rounded,
+                                          size: isSmallScreen ? 30 : 36,
+                                          color: colorScheme.onSurface,
+                                        ),
+                                        onPressed: player.isPreparing
+                                            ? null
+                                            : player.previous,
+                                      ),
+                                      // Play/Pause (large circle/white or themed)
+                                      Container(
+                                        width: playBtnSize,
+                                        height: playBtnSize,
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? Colors.white
+                                              : const Color(0xFF111216),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: IconButton(
+                                          padding: EdgeInsets.zero,
+                                          icon: Icon(
+                                            player.isPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                            color: isDark
+                                                ? const Color(0xFF111216)
+                                                : Colors.white,
+                                            size: playIconSize,
+                                          ),
+                                          onPressed: player.isPreparing
+                                              ? null
+                                              : player.togglePlay,
+                                        ),
+                                      ),
+                                      // Next
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: BoxConstraints(
+                                          minWidth: buttonMinWidth,
+                                          minHeight: buttonMinWidth,
+                                        ),
+                                        icon: Icon(
+                                          Icons.skip_next_rounded,
+                                          size: isSmallScreen ? 30 : 36,
+                                          color: colorScheme.onSurface,
+                                        ),
+                                        onPressed: player.isPreparing
+                                            ? null
+                                            : player.next,
+                                      ),
+                                      // Queue
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: BoxConstraints(
+                                          minWidth: buttonMinWidth,
+                                          minHeight: buttonMinWidth,
+                                        ),
+                                        icon: Icon(
+                                          Icons.queue_music_rounded,
+                                          size: isSmallScreen ? 24 : 28,
+                                          color: colorScheme.onSurface,
+                                        ),
+                                        onPressed: () => _showQueue(context),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ],
                           ),
-                        ),
-                        IconButton(
-                          onPressed:
-                              FavoriteAction.canToggle(song) &&
-                                  !auth.isLikePending(song)
-                              ? () => FavoriteAction.toggle(context, auth, song)
-                              : null,
-                          icon: Icon(
-                            liked
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
-                            color: liked
-                                ? Colors.redAccent
-                                : colorScheme.onSurfaceVariant,
-                            size: 26,
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: titleGap),
-                    // Progress Bar
-                    // 高频 position 独立订阅，不随进度全量重建车载面板；
-                    // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                    _CarProgressBar(
-                      player: player,
-                      colorScheme: colorScheme,
-                      isDark: isDark,
-                      formatDuration: _formatDuration,
-                    ),
-                    SizedBox(height: progressGap),
-                    SizedBox(
-                      height: controlsHeight,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isSmallScreen ? 4 : 8,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Loop mode
-                            PlaybackModeButton(
-                              player: player,
-                              color: colorScheme.onSurface,
-                              iconSize: isSmallScreen ? 24 : 28,
-                              constraints: BoxConstraints(
-                                minWidth: buttonMinWidth,
-                                minHeight: buttonMinWidth,
-                              ),
-                            ),
-                            // Prev
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: BoxConstraints(
-                                minWidth: buttonMinWidth,
-                                minHeight: buttonMinWidth,
-                              ),
-                              icon: Icon(
-                                Icons.skip_previous_rounded,
-                                size: isSmallScreen ? 30 : 36,
-                                color: colorScheme.onSurface,
-                              ),
-                              onPressed: player.isPreparing
-                                  ? null
-                                  : player.previous,
-                            ),
-                            // Play/Pause (large circle/white or themed)
-                            Container(
-                              width: playBtnSize,
-                              height: playBtnSize,
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? Colors.white
-                                    : const Color(0xFF111216),
-                                shape: BoxShape.circle,
-                              ),
-                              child: IconButton(
-                                padding: EdgeInsets.zero,
-                                icon: Icon(
-                                  player.isPlaying
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  color: isDark
-                                      ? const Color(0xFF111216)
-                                      : Colors.white,
-                                  size: playIconSize,
-                                ),
-                                onPressed: player.isPreparing
-                                    ? null
-                                    : player.togglePlay,
-                              ),
-                            ),
-                            // Next
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: BoxConstraints(
-                                minWidth: buttonMinWidth,
-                                minHeight: buttonMinWidth,
-                              ),
-                              icon: Icon(
-                                Icons.skip_next_rounded,
-                                size: isSmallScreen ? 30 : 36,
-                                color: colorScheme.onSurface,
-                              ),
-                              onPressed: player.isPreparing
-                                  ? null
-                                  : player.next,
-                            ),
-                            // Queue
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: BoxConstraints(
-                                minWidth: buttonMinWidth,
-                                minHeight: buttonMinWidth,
-                              ),
-                              icon: Icon(
-                                Icons.queue_music_rounded,
-                                size: isSmallScreen ? 24 : 28,
-                                color: colorScheme.onSurface,
-                              ),
-                              onPressed: () => _showQueue(context),
-                            ),
-                          ],
-                        ),
+                          SizedBox(height: bottomGap),
+                        ],
                       ),
                     ),
-                    const Spacer(),
-                    SizedBox(height: bottomGap),
-                  ],
-                ),
+                  );
+                },
               ),
             );
           },

@@ -363,6 +363,18 @@ class FileCacheStore {
     try {
       final dir = await _tryDirectory();
       if (dir == null || !dir.existsSync()) return 0;
+      // 先等待所有匹配 key 的在途写操作完成，避免删完后又被并发写回。
+      final awaited = <Future<void>>{};
+      while (true) {
+        final pending = <Future<void>>[];
+        for (final entry in _chains.entries) {
+          if (test(entry.key) && awaited.add(entry.value)) {
+            pending.add(entry.value.catchError((Object _) {}));
+          }
+        }
+        if (pending.isEmpty) break;
+        await Future.wait(pending);
+      }
       var removed = 0;
       await for (final entity in dir.list()) {
         if (entity is! File) continue;

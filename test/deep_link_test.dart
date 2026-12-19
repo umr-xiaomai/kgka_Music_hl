@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/local_music_controller.dart';
@@ -15,9 +18,14 @@ import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/deep_link_service.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/app_shell.dart';
+import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/pages/search_page.dart';
+import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/silent_audio_player.dart';
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
@@ -36,6 +44,35 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   final positionNotifier = ValueNotifier(Duration.zero);
   @override
   Duration get duration => Duration.zero;
+}
+
+
+class _SilentHandler extends Fake implements MusicAudioHandler {
+  @override
+  final AudioPlayer audioPlayer = SilentAudioPlayer();
+  @override
+  void attachTransportControls({
+    Future<void> Function()? onNext,
+    Future<void> Function()? onPrevious,
+    void Function()? onPause,
+    void Function()? onPlay,
+    void Function()? onSystemPlayStarted,
+    Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
+  }) {}
+  @override
+  void attachPlaybackGate(dynamic decide) {}
+  @override
+  void attachGateReady(Future<void> Function() ready) {}
+  @override
+  void setBluetoothLyricsTitleSync(bool enabled) {}
+  @override
+  void detachTransportControls() {}
+  @override
+  Future<void> pause({bool userInitiated = true}) async {}
+  @override
+  Future<void> close() async {}
 }
 
 class _FavoriteAuth extends Fake implements AuthController {
@@ -124,27 +161,104 @@ void main() {
   });
 
   for (final platform in [TargetPlatform.macOS, TargetPlatform.android]) {
-    test('$platform 登录且有当前曲时，仅 Android 小部件可以切换收藏', () async {
+    test('$platform 外部 kgka://favorite 一律阻断，禁止绕过应用内收藏', () async {
       debugDefaultTargetPlatformOverride = platform;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
+        final client = ApiClient(
+          client: MockClient((_) async => http.Response('{}', 200)),
+        );
+        addTearDown(client.close);
+        final auth = _FavoriteAuth();
+        const song = Song(id: 'a', title: 'A', artist: '歌手', hash: 'hash-a');
+        final player = _Player()..currentSong = song;
+        addTearDown(player.dispose);
+        await DeepLinkService.handleLink(
+          'kgka://favorite',
+          player: player,
+          api: MusicApi(client),
+          auth: auth,
+        );
+        expect(auth.toggles, isEmpty);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets('Android kgka://player 等待队列恢复并在二级页之上打开播放页', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final client = ApiClient(
         client: MockClient((_) async => http.Response('{}', 200)),
       );
       addTearDown(client.close);
-      final auth = _FavoriteAuth();
-      const song = Song(id: 'a', title: 'A', artist: '歌手', hash: 'hash-a');
-      final player = _Player()..currentSong = song;
+      final api = MusicApi(client);
+      const song = Song(id: 'p1', title: '播放页曲', artist: '歌手', hash: 'hash-p1');
+      final player = PlayerController(api, _SilentHandler());
+      await player.settingsRestored;
+      final auth = AuthController(api, CacheService());
+      auth.session = const LoginSession(token: 'test');
+      await auth.restore();
+      final service = DownloadService();
+      final downloads = DownloadController(service, api);
+      final theme = ThemeController();
+      final restore = Completer<void>();
+      addTearDown(service.dispose);
+      addTearDown(downloads.dispose);
+      addTearDown(auth.dispose);
+      addTearDown(theme.dispose);
       addTearDown(player.dispose);
+      addTearDown(AppEvents.consumePendingOpenPlayer);
+      addTearDown(() => AppEvents.pendingSearch.value = null);
+
       await DeepLinkService.handleLink(
-        'kgka://favorite',
+        'kgka://player',
         player: player,
-        api: MusicApi(client),
-        auth: auth,
+        api: api,
+        onOpenPlayer: AppEvents.requestOpenPlayer,
       );
-      expect(
-        auth.toggles,
-        platform == TargetPlatform.android ? [song] : isEmpty,
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: Toast.navigatorKey,
+          home: AppShell(
+            player: player,
+            api: api,
+            auth: auth,
+            theme: theme,
+            cache: CacheService(),
+            downloads: downloads,
+            localMusic: LocalMusicController(),
+            playbackRestored: restore.future,
+          ),
+        ),
       );
-    });
-  }
+      await tester.pump();
+      // 尚未完成 playbackRestored 时，不提前消费深链或误弹空播放页。
+      expect(AppEvents.hasPendingOpenPlayer, isTrue);
+      expect(find.byType(PlayerPage), findsNothing);
+
+      // 模拟先进入二级搜索页，再完成队列恢复。
+      AppEvents.requestSearch('');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(SearchPage), findsOneWidget);
+
+      player.restoreFromServerQueue(const [song]);
+      restore.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(AppEvents.hasPendingOpenPlayer, isFalse);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }

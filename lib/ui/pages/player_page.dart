@@ -142,9 +142,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _syncKeepScreenOn() {
     final desired =
-        widget.player.keepScreenOnEnabled &&
-        (defaultTargetPlatform == TargetPlatform.android ||
-            (_isAppVisible && _isRouteCurrent));
+        widget.player.keepScreenOnEnabled && _isAppVisible && _isRouteCurrent;
     if (_isScreenOn == desired) return;
     _isScreenOn = desired;
     unawaited(_setKeepScreenOn(desired));
@@ -1131,16 +1129,17 @@ class _LandscapeHeader extends StatelessWidget {
               ),
             ),
           ),
-        SongSheetAction(
-          icon: Icons.sports_esports_outlined,
-          title: '播放页音乐游戏',
-          subtitle: player.playerGameEnabled ? '已开启（点击隐藏）' : '已关闭（点击开启）',
-          onTap: () async {
-            final next = !player.playerGameEnabled;
-            await player.setPlayerGameEnabled(next);
-            Toast.info(next ? '已开启播放页音乐游戏入口' : '已隐藏播放页音乐游戏入口');
-          },
-        ),
+        if (!isAndroid)
+          SongSheetAction(
+            icon: Icons.sports_esports_outlined,
+            title: '播放页音乐游戏',
+            subtitle: player.playerGameEnabled ? '已开启（点击隐藏）' : '已关闭（点击开启）',
+            onTap: () async {
+              final next = !player.playerGameEnabled;
+              await player.setPlayerGameEnabled(next);
+              Toast.info(next ? '已开启播放页音乐游戏入口' : '已隐藏播放页音乐游戏入口');
+            },
+          ),
         if (player.isDesktopLyricsSupported) ...[
           SongSheetAction(
             icon: player.desktopLyricsEnabled
@@ -1383,7 +1382,6 @@ class _PlayerLyricController extends LyricController {
 
   void syncPosition(PlayerController player) {
     setProgress(player.lyricPosition);
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return;
     final jump =
         player.isScrubbing ||
         _seekRevision != player.seekRevision ||
@@ -1415,7 +1413,11 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   late final Ticker _ticker;
   late bool _playing;
   final _selectedCenter = ValueNotifier<double?>(null);
-  bool get _isMac => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  bool get _useBlurredLandscapeView =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   /// 已加载歌词的快照：用于区分"歌词为空但准备中"与"歌词为空且加载完成"。
   List<LyricLine> _loadedLyrics = const [];
@@ -1437,7 +1439,9 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     _loadLyricPreferences();
     _lyricController = _PlayerLyricController();
     _lyricController.setOnTapLineCallback(_jumpToLine);
-    if (!_isMac) _lyricController.isSelectingNotifier.addListener(_syncTicker);
+    if (!_useBlurredLandscapeView) {
+      _lyricController.isSelectingNotifier.addListener(_syncTicker);
+    }
     // 横屏分栏布局下，歌词并非由父级 rebuild 传入（_PlayerPage 仅在
     // currentSong 变化时 setState），切歌后 isPreparing/lyrics 的后续变化
     // 必须由本组件自己监听 player，否则歌词会一直卡在"正在准备音乐..."。
@@ -1529,7 +1533,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     final changed =
         !listEquals(current, _loadedLyrics) ||
         _lastPreparing != widget.player.isPreparing;
-    if (changed || (_isMac && _playing != widget.player.isPlaying)) {
+    if (changed || (_useBlurredLandscapeView && _playing != widget.player.isPlaying)) {
       setState(() {
         _playing = widget.player.isPlaying;
         if (changed) {
@@ -1559,15 +1563,16 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
 
   void _syncTicker() {
     final player = widget.player;
-    if (_loadedLyrics.isNotEmpty && (_isMac || !player.isScrubbing)) {
+    if (_loadedLyrics.isNotEmpty &&
+        (_useBlurredLandscapeView || !player.isScrubbing)) {
       _lyricController.syncPosition(player);
     }
     final shouldTick =
         widget.player.isPlaying &&
         _loadedLyrics.isNotEmpty &&
         !widget.player.isScrubbing &&
-        // macOS 浏览时只固定视口，实际播放行和逐字高亮继续按音频时间更新。
-        (_isMac || !_lyricController.isSelectingNotifier.value);
+        // 浏览歌词时只固定视口，实际播放行和逐字高亮继续按音频时间更新。
+        (_useBlurredLandscapeView || !_lyricController.isSelectingNotifier.value);
     if (shouldTick && !_ticker.isActive) {
       _ticker.start();
     } else if (!shouldTick && _ticker.isActive) {
@@ -1629,7 +1634,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
       contentPadding: EdgeInsets.fromLTRB(
         24,
         widget.compact ? 16 : 32,
-        _isMac ? 78 : 24,
+        _useBlurredLandscapeView ? 78 : 24,
         widget.compact ? 16 : 32,
       ),
       fadeRange: FadeRange(top: 32, bottom: 32),
@@ -1644,7 +1649,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     );
     return Stack(
       children: [
-        if (_isMac)
+        if (_useBlurredLandscapeView)
           _withLyricSelection(
             controller: _lyricController,
             player: player,
@@ -1672,7 +1677,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_isMac)
+              if (_useBlurredLandscapeView)
                 ValueListenableBuilder<bool>(
                   valueListenable: _lyricController.isSelectingNotifier,
                   builder: (_, selecting, _) => selecting

@@ -11,6 +11,7 @@ import '../widgets/artwork.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
 import '../widgets/song_action_sheets.dart';
+import '../widgets/toast.dart';
 import 'artist_detail_page.dart';
 import '../adaptive_layout.dart';
 
@@ -80,7 +81,7 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
         _songs.addAll(page.songs);
         _nextPage = 2;
         _hasMore =
-            page.songs.length == _pageSize &&
+            page.itemCount == _pageSize &&
             (_info?.totalCount == null || _songs.length < _info!.totalCount!);
         _isInitialLoading = false;
       });
@@ -94,7 +95,10 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
   }
 
   void _maybeLoadMore() {
-    if (!_scrollController.hasClients || !_hasMore || _isLoadingMore) {
+    if (!_scrollController.hasClients ||
+        !_hasMore ||
+        _isLoadingMore ||
+        _loadMoreError != null) {
       return;
     }
     final position = _scrollController.position;
@@ -121,7 +125,7 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
         _songs.addAll(page.songs);
         _nextPage++;
         _hasMore =
-            page.songs.length == _pageSize &&
+            page.itemCount == _pageSize &&
             (_info?.totalCount == null || _songs.length < _info!.totalCount!);
         _isLoadingMore = false;
       });
@@ -135,6 +139,14 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),

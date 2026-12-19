@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../models/music_models.dart';
 import 'local_song_matcher.dart';
 import 'music_api.dart';
@@ -56,6 +58,7 @@ class PlaylistImportService {
     required Set<String> existingHashes,
     required void Function(PlaylistImportProgress) onProgress,
     required bool Function() shouldCancel,
+    Future<void>? cancelSignal,
   }) async {
     final hashes = existingHashes.map((hash) => hash.toLowerCase()).toSet();
     final unmatched = <String>[];
@@ -76,7 +79,23 @@ class PlaylistImportService {
     for (final track in tracks) {
       if (shouldCancel()) break;
       try {
-        final song = await match(track);
+        final matchFuture = match(track);
+        final Song? song;
+        if (cancelSignal != null) {
+          // 检索为只读请求：用户点停止时立即唤醒退出，避免干等 20 秒超时。
+          final cancelledSentinel = Object();
+          final winner = await Future.any<Object?>([
+            matchFuture,
+            cancelSignal.then<Object?>((_) => cancelledSentinel),
+          ]);
+          if (identical(winner, cancelledSentinel) || shouldCancel()) {
+            unawaited(matchFuture.then<void>((_) {}, onError: (_) {}));
+            break;
+          }
+          song = winner as Song?;
+        } else {
+          song = await matchFuture;
+        }
         if (shouldCancel()) break;
         if (song == null) {
           unmatched.add(track.displayName);
@@ -100,6 +119,7 @@ class PlaylistImportService {
           }
         }
       } catch (_) {
+        if (shouldCancel()) break;
         failed.add(track.displayName);
       }
       processed++;

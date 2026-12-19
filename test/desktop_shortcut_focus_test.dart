@@ -17,6 +17,7 @@ import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/app_shell.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
+import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -83,6 +84,8 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
     Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
   }) {}
 
   @override
@@ -190,23 +193,87 @@ void main() {
         expect(settingsCount, 1);
         expect(player.volume, closeTo(0.95, 0.001));
 
-        // 输入框聚焦态：空格与方向键必须放行，不得误触播放/切歌。
+        // 输入框聚焦态：空格、方向键与 Cmd+Up/Down 必须放行，不得误触播放/切歌/音量。
         await tester.tap(find.byType(TextField));
         await tester.pump();
 
         await tester.sendKeyEvent(LogicalKeyboardKey.space);
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
         await tester.pump();
 
         expect(player.toggleCount, 1);
         expect(player.nextCount, 1);
         expect(player.previousCount, 1);
+        expect(player.volume, closeTo(0.95, 0.001));
+
+        // 中文 IME 组合输入态下按 Esc 必须放行给原生输入法，不能关闭页面或失焦。
+        textController.value = const TextEditingValue(
+          text: 'nihao',
+          selection: TextSelection.collapsed(offset: 5),
+          composing: TextRange(start: 0, end: 5),
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(escapeCount, 1);
+
+        // 非组合编辑态首次 Esc 仅失焦输入框，二次 Esc 才触发退出页面。
+        textController.value = const TextEditingValue(
+          text: '你好',
+          selection: TextSelection.collapsed(offset: 2),
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(escapeCount, 1);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(escapeCount, 2);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
     },
   );
+
+  testWidgets('MacosWindowDragArea 单击立即触发窗口拖拽、双击触发缩放', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    const channel = MethodChannel('kgka_music_hl/macos_system');
+    final methods = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      methods.add(call.method);
+      return null;
+    });
+    try {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(width: 400, height: 32, child: MacosWindowDragArea()),
+          ),
+        ),
+      );
+      final center = tester.getCenter(find.byType(MacosWindowDragArea));
+      final g1 = await tester.startGesture(center);
+      await g1.up();
+      await tester.pump(const Duration(milliseconds: 80));
+      final g2 = await tester.startGesture(center);
+      await g2.up();
+      await tester.pump();
+      expect(methods, ['startWindowDrag', 'toggleWindowZoom']);
+    } finally {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      );
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 
   testWidgets(
     'root AppShortcutScope in MaterialApp.builder handles Space on pushed secondary pages and Esc closes MiniPlayer PlayerPage',

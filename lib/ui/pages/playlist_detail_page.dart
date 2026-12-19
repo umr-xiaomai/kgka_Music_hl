@@ -792,7 +792,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         });
         return;
       }
-      // 有缓存数据，保持不报错（降级），继续走自动定位。
+      // 有缓存数据，保持不报错（降级）；离线快照关闭滚动分页，避免从第 1 页重复错乱拉取。
+      setState(() {
+        _hasMore = false;
+        _isInitialLoading = false;
+      });
     }
     unawaited(_loadSimilarPlaylists());
     if (widget.player.currentSong != null) {
@@ -812,7 +816,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   void _maybeLoadMore() {
     if (_initialLoadFuture != null ||
-        !_scrollController.hasClients || !_hasMore || _isLoadingMore) {
+        !_scrollController.hasClients ||
+        !_hasMore ||
+        _isLoadingMore ||
+        _loadMoreError != null) {
       return;
     }
 
@@ -1072,6 +1079,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),

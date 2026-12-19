@@ -1,7 +1,6 @@
 package com.hoilai.mm.music
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.Context
@@ -9,20 +8,21 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.util.Size
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.DynamicsProcessing
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
@@ -33,12 +33,13 @@ import com.hchen.superlyricapi.SuperLyricHelper
 import com.hchen.superlyricapi.SuperLyricData
 import com.hchen.superlyricapi.SuperLyricLine
 import com.hchen.superlyricapi.SuperLyricWord
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import kotlin.math.max
 
 class MainActivity : AudioServiceActivity() {
-    private val updateDownloads = mutableMapOf<Long, String>()
-    private var downloadReceiverRegistered = false
     private var lyricsStateReceiverRegistered = false
     private var desktopLyricsChannel: MethodChannel? = null
     private var superLyricChannel: MethodChannel? = null
@@ -53,6 +54,7 @@ class MainActivity : AudioServiceActivity() {
     private var deepLinkChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
     private var initialDeepLink: String? = null
+    private val localMusicExecutor = Executors.newSingleThreadExecutor()
 
     companion object {
         private const val REQUEST_READ_AUDIO = 1001
@@ -60,34 +62,40 @@ class MainActivity : AudioServiceActivity() {
         private const val TAG_BLUETOOTH_LYRICS = "BluetoothLyrics"
     }
 
-    private val downloadReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-            val fileName = updateDownloads.remove(downloadId) ?: return
-            if (isDownloadSuccessful(downloadId)) {
-                installDownloadedApk(fileName)
-            }
-        }
-    }
-
     private val lyricsStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != LyricsOverlayService.ACTION_VISIBILITY_CHANGED) {
-                return
-            }
-            desktopLyricsChannel?.invokeMethod(
-                "onVisibilityChanged",
-                mapOf(
-                    "visible" to intent.getBooleanExtra(
-                        LyricsOverlayService.EXTRA_VISIBLE,
-                        false
-                    ),
-                    "userClosed" to intent.getBooleanExtra(
-                        LyricsOverlayService.EXTRA_USER_CLOSED,
-                        false
+            when (intent.action) {
+                LyricsOverlayService.ACTION_VISIBILITY_CHANGED -> {
+                    desktopLyricsChannel?.invokeMethod(
+                        "onVisibilityChanged",
+                        mapOf(
+                            "visible" to intent.getBooleanExtra(
+                                LyricsOverlayService.EXTRA_VISIBLE,
+                                false
+                            ),
+                            "userClosed" to intent.getBooleanExtra(
+                                LyricsOverlayService.EXTRA_USER_CLOSED,
+                                false
+                            )
+                        )
                     )
-                )
-            )
+                }
+                LyricsOverlayService.ACTION_SETTINGS_CHANGED -> {
+                    desktopLyricsChannel?.invokeMethod(
+                        "onSettingsChanged",
+                        mapOf(
+                            "locked" to intent.getBooleanExtra(
+                                LyricsOverlayService.EXTRA_LOCKED,
+                                false
+                            ),
+                            "passthrough" to intent.getBooleanExtra(
+                                LyricsOverlayService.EXTRA_PASSTHROUGH,
+                                false
+                            )
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -183,34 +191,12 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
 
-        // 车机检测：isAutomotive 判别车机。
+        // 设备信息：isAutomotive 判别车机，sdkInt 供存储权限按 Android API 分流。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kgka_music_hl/device")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isAutomotive" -> result.success(isAutomotiveDevice())
-                    else -> result.notImplemented()
-                }
-            }
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kgka_music_hl/update")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "downloadAndInstallApk" -> {
-                        val url = call.argument<String>("url")
-                        val fileName = call.argument<String>("fileName") ?: "ka_music_update.apk"
-                        if (url.isNullOrBlank()) {
-                            result.error("invalid_url", "APK download url is empty", null)
-                            return@setMethodCallHandler
-                        }
-
-                        runCatching {
-                            enqueueApkDownload(url, fileName)
-                        }.onSuccess {
-                            result.success(null)
-                        }.onFailure { error ->
-                            result.error("download_failed", error.message, null)
-                        }
-                    }
+                    "sdkInt" -> result.success(Build.VERSION.SDK_INT)
                     else -> result.notImplemented()
                 }
             }
@@ -283,6 +269,7 @@ class MainActivity : AudioServiceActivity() {
                         if (hasReadAudioPermission()) {
                             result.success(true)
                         } else {
+                            pendingPermissionResult?.success(false)
                             pendingPermissionResult = result
                             requestAudioPermission()
                         }
@@ -292,26 +279,34 @@ class MainActivity : AudioServiceActivity() {
                             result.error("no_permission", "READ_MEDIA_AUDIO permission not granted", null)
                             return@setMethodCallHandler
                         }
-                        runCatching {
-                            queryLocalSongs()
-                        }.onSuccess { songs ->
-                            result.success(songs)
-                        }.onFailure { error ->
-                            result.error("query_failed", error.message, null)
+                        localMusicExecutor.execute {
+                            val outcome = runCatching { queryLocalSongs() }
+                            runOnUiThread {
+                                outcome.onSuccess { songs ->
+                                    result.success(songs)
+                                }.onFailure { error ->
+                                    result.error("query_failed", error.message, null)
+                                }
+                            }
                         }
                     }
                     "getAlbumArt" -> {
                         val albumId = call.argument<Number>("albumId")?.toLong()
+                        val sizePx = (call.argument<Number>("sizePx")?.toInt() ?: 512)
+                            .coerceIn(64, 1024)
                         if (albumId == null || albumId <= 0) {
                             result.success(null)
                             return@setMethodCallHandler
                         }
-                        runCatching {
-                            getAlbumArtBytes(albumId)
-                        }.onSuccess { bytes ->
-                            result.success(bytes)
-                        }.onFailure { error ->
-                            result.error("album_art_failed", error.message, null)
+                        localMusicExecutor.execute {
+                            val outcome = runCatching { getAlbumArtBytes(albumId, sizePx) }
+                            runOnUiThread {
+                                outcome.onSuccess { bytes ->
+                                    result.success(bytes)
+                                }.onFailure { error ->
+                                    result.error("album_art_failed", error.message, null)
+                                }
+                            }
                         }
                     }
                     else -> result.notImplemented()
@@ -345,56 +340,75 @@ class MainActivity : AudioServiceActivity() {
                         val title = call.argument<String>("title") ?: ""
                         val artist = call.argument<String>("artist") ?: ""
                         val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_UPDATE_LYRICS
+                            action = LyricsOverlayService.ACTION_SHOW
                             putExtra(LyricsOverlayService.EXTRA_TITLE, title)
                             putExtra(LyricsOverlayService.EXTRA_ARTIST, artist)
-                            putExtra(LyricsOverlayService.EXTRA_CURRENT_LYRIC, "")
-                            putExtra(LyricsOverlayService.EXTRA_NEXT_LYRIC, "")
+                            putExtra(LyricsOverlayService.EXTRA_CURRENT_LYRIC, call.argument<String>("current") ?: "")
+                            putExtra(LyricsOverlayService.EXTRA_NEXT_LYRIC, call.argument<String>("next") ?: "")
+                            putExtra(LyricsOverlayService.EXTRA_IS_PLAYING, call.argument<Boolean>("isPlaying") ?: false)
                         }
-                        startService(intent)
-                        result.success(null)
+                        try {
+                            ContextCompat.startForegroundService(this, intent)
+                            result.success(null)
+                        } catch (error: IllegalStateException) {
+                            Log.w("LyricsOverlay", "show startForegroundService blocked: ${error.message}")
+                            result.error("service_start_blocked", error.message, null)
+                        } catch (error: SecurityException) {
+                            Log.w("LyricsOverlay", "show startForegroundService denied: ${error.message}")
+                            result.error("service_start_denied", error.message, null)
+                        }
                     }
                     "hide" -> {
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_HIDE
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_HIDE
+                            }
+                            if (!dispatchToRunningOverlay(intent)) {
+                                stopService(Intent(this, LyricsOverlayService::class.java))
+                            }
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     "updateLyrics" -> {
-                        val current = call.argument<String>("current") ?: ""
-                        val next = call.argument<String>("next") ?: ""
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_UPDATE_LYRICS
-                            putExtra(LyricsOverlayService.EXTRA_CURRENT_LYRIC, current)
-                            putExtra(LyricsOverlayService.EXTRA_NEXT_LYRIC, next)
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val current = call.argument<String>("current") ?: ""
+                            val next = call.argument<String>("next") ?: ""
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_UPDATE_LYRICS
+                                putExtra(LyricsOverlayService.EXTRA_CURRENT_LYRIC, current)
+                                putExtra(LyricsOverlayService.EXTRA_NEXT_LYRIC, next)
+                            }
+                            dispatchToRunningOverlay(intent)
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     "updatePlayState" -> {
-                        val isPlaying = call.argument<Boolean>("isPlaying") ?: false
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_UPDATE_PLAY_STATE
-                            putExtra(LyricsOverlayService.EXTRA_IS_PLAYING, isPlaying)
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_UPDATE_PLAY_STATE
+                                putExtra(LyricsOverlayService.EXTRA_IS_PLAYING, isPlaying)
+                            }
+                            dispatchToRunningOverlay(intent)
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     "isVisible" -> {
-                        result.success(LyricsOverlayService.isRunning(this))
+                        result.success(LyricsOverlayService.isOverlayShowing)
                     }
                     "updateKaraokeProgress" -> {
-                        val progress = call.argument<Double>("progress")?.toFloat() ?: 0f
-                        val lineDurationMs = call.argument<Int>("lineDurationMs") ?: 0
-                        val isPlaying = call.argument<Boolean>("isPlaying") ?: false
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_UPDATE_KARAOKE
-                            putExtra(LyricsOverlayService.EXTRA_PROGRESS, progress)
-                            putExtra(LyricsOverlayService.EXTRA_LINE_DURATION_MS, lineDurationMs)
-                            putExtra(LyricsOverlayService.EXTRA_IS_PLAYING, isPlaying)
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val progress = call.argument<Double>("progress")?.toFloat() ?: 0f
+                            val lineDurationMs = call.argument<Int>("lineDurationMs") ?: 0
+                            val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_UPDATE_KARAOKE
+                                putExtra(LyricsOverlayService.EXTRA_PROGRESS, progress)
+                                putExtra(LyricsOverlayService.EXTRA_LINE_DURATION_MS, lineDurationMs)
+                                putExtra(LyricsOverlayService.EXTRA_IS_PLAYING, isPlaying)
+                            }
+                            dispatchToRunningOverlay(intent)
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     "updateSettings" -> {
@@ -407,25 +421,40 @@ class MainActivity : AudioServiceActivity() {
                         val backgroundColorLong =
                             (call.argument<Number>("backgroundColor"))?.toLong() ?: 0xFF1A1A2EL
                         val fontSize = call.argument<Double>("fontSize")?.toFloat() ?: 16f
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_UPDATE_SETTINGS
-                            putExtra(LyricsOverlayService.EXTRA_OPACITY, opacity)
-                            putExtra(LyricsOverlayService.EXTRA_LOCKED, locked)
-                            putExtra(LyricsOverlayService.EXTRA_PASSTHROUGH, passthrough)
-                            putExtra(LyricsOverlayService.EXTRA_TEXT_COLOR, textColorLong.toInt())
-                            putExtra(LyricsOverlayService.EXTRA_BACKGROUND_COLOR, backgroundColorLong.toInt())
-                            putExtra(LyricsOverlayService.EXTRA_FONT_SIZE, fontSize)
+                        LyricsOverlayService.saveSettingsToPrefs(
+                            context = this,
+                            opacity = opacity,
+                            locked = locked,
+                            passthrough = passthrough,
+                            textColor = textColorLong.toInt(),
+                            backgroundColor = backgroundColorLong.toInt(),
+                            fontSizeSp = fontSize,
+                        )
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_UPDATE_SETTINGS
+                                putExtra(LyricsOverlayService.EXTRA_OPACITY, opacity)
+                                putExtra(LyricsOverlayService.EXTRA_LOCKED, locked)
+                                putExtra(LyricsOverlayService.EXTRA_PASSTHROUGH, passthrough)
+                                putExtra(LyricsOverlayService.EXTRA_TEXT_COLOR, textColorLong.toInt())
+                                putExtra(LyricsOverlayService.EXTRA_BACKGROUND_COLOR, backgroundColorLong.toInt())
+                                putExtra(LyricsOverlayService.EXTRA_FONT_SIZE, fontSize)
+                            }
+                            dispatchToRunningOverlay(intent)
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     "setAppForeground" -> {
                         val isForeground = call.argument<Boolean>("isForeground") ?: false
-                        val intent = Intent(this, LyricsOverlayService::class.java).apply {
-                            action = LyricsOverlayService.ACTION_SET_APP_FOREGROUND
-                            putExtra(LyricsOverlayService.EXTRA_IS_FOREGROUND, isForeground)
+                        if (LyricsOverlayService.isServiceRunning) {
+                            val intent = Intent(this, LyricsOverlayService::class.java).apply {
+                                action = LyricsOverlayService.ACTION_SET_APP_FOREGROUND
+                                putExtra(LyricsOverlayService.EXTRA_IS_FOREGROUND, isForeground)
+                            }
+                            if (!dispatchToRunningOverlay(intent) && isForeground) {
+                                stopService(Intent(this, LyricsOverlayService::class.java))
+                            }
                         }
-                        startService(intent)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -451,40 +480,33 @@ class MainActivity : AudioServiceActivity() {
                 }
                 "registerPublisher" -> {
                     runCatching {
-                        if (!superLyricRegistered) {
-                            SuperLyricHelper.registerPublisher()
-                            superLyricRegistered = true
-                        }
-                        // 以系统服务里的真实注册状态为准（本地标志位可能过期）
-                        val registered = runCatching {
-                            SuperLyricHelper.isPublisherRegistered()
-                        }.getOrNull() ?: superLyricRegistered
+                        val registered = ensureSuperLyricRegistered()
                         Log.d(TAG_SUPER_LYRIC, "registerPublisher: registered=$registered")
                         result.success(registered)
                     }.onFailure { error ->
+                        superLyricRegistered = false
                         Log.w(TAG_SUPER_LYRIC, "registerPublisher failed: ${error.message}")
                         result.success(false)
                     }
                 }
                 "unregisterPublisher" -> {
                     runCatching {
-                        if (superLyricRegistered) {
+                        val registered = superLyricRegistered ||
+                            runCatching { SuperLyricHelper.isPublisherRegistered() }.getOrDefault(false)
+                        if (registered) {
                             SuperLyricHelper.unregisterPublisher()
-                            superLyricRegistered = false
                         }
+                        superLyricRegistered = false
                         result.success(null)
                     }.onFailure {
+                        superLyricRegistered = false
                         result.success(null)
                     }
                 }
                 "sendLyric" -> {
                     runCatching {
-                        // 自愈：启动时注册可能因系统服务未就绪而失败，
-                        // 这里在首次发送前补注册一次（幂等，服务端按 UID 去重）
-                        if (!superLyricRegistered) {
-                            SuperLyricHelper.registerPublisher()
-                            superLyricRegistered = true
-                        }
+                        // 自愈：以系统服务的真实注册状态为准，未注册或服务重启后自动补注册。
+                        ensureSuperLyricRegistered()
                         val title = call.argument<String>("title") ?: ""
                         val artist = call.argument<String>("artist") ?: ""
                         val album = call.argument<String>("album") ?: ""
@@ -549,10 +571,7 @@ class MainActivity : AudioServiceActivity() {
                 }
                 "sendStop" -> {
                     runCatching {
-                        if (!superLyricRegistered) {
-                            SuperLyricHelper.registerPublisher()
-                            superLyricRegistered = true
-                        }
+                        ensureSuperLyricRegistered()
                         SuperLyricHelper.sendStop(SuperLyricData())
                         Log.d(TAG_SUPER_LYRIC, "sendStop ok")
                         result.success(true)
@@ -813,11 +832,30 @@ class MainActivity : AudioServiceActivity() {
         return songs
     }
 
+    private fun dispatchToRunningOverlay(intent: Intent): Boolean {
+        if (!LyricsOverlayService.isServiceRunning) {
+            return false
+        }
+        return try {
+            startService(intent)
+            true
+        } catch (error: IllegalStateException) {
+            Log.w("LyricsOverlay", "dispatchToRunningOverlay blocked: ${error.message}")
+            false
+        } catch (error: SecurityException) {
+            Log.w("LyricsOverlay", "dispatchToRunningOverlay denied: ${error.message}")
+            false
+        }
+    }
+
     private fun registerLyricsStateReceiver() {
         if (lyricsStateReceiverRegistered) {
             return
         }
-        val filter = IntentFilter(LyricsOverlayService.ACTION_VISIBILITY_CHANGED)
+        val filter = IntentFilter().apply {
+            addAction(LyricsOverlayService.ACTION_VISIBILITY_CHANGED)
+            addAction(LyricsOverlayService.ACTION_SETTINGS_CHANGED)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(lyricsStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -827,23 +865,46 @@ class MainActivity : AudioServiceActivity() {
         lyricsStateReceiverRegistered = true
     }
 
+    private fun ensureSuperLyricRegistered(): Boolean {
+        val alreadyRegistered = runCatching {
+            SuperLyricHelper.isPublisherRegistered()
+        }.getOrDefault(false)
+        if (alreadyRegistered) {
+            superLyricRegistered = true
+            return true
+        }
+        SuperLyricHelper.registerPublisher()
+        val confirmed = runCatching {
+            SuperLyricHelper.isPublisherRegistered()
+        }.getOrDefault(false)
+        superLyricRegistered = confirmed
+        return confirmed
+    }
+
     private fun equalizerConfig(audioSessionId: Int?): Map<String, Any>? {
         if (audioSessionId == null || audioSessionId <= 0) {
             return null
         }
-        val effect = ensureEqualizer(audioSessionId)
-        val range = effect.bandLevelRange
-        val bands = (0 until effect.numberOfBands).map { index ->
-            val band = index.toShort()
-            mapOf(
-                "centerHz" to effect.getCenterFreq(band) / 1000,
-                "level" to effect.getBandLevel(band).toInt()
+        val existing = if (equalizerSessionId == audioSessionId) equalizer else null
+        val effect = existing ?: Equalizer(0, audioSessionId)
+        try {
+            val range = effect.bandLevelRange
+            val bands = (0 until effect.numberOfBands).map { index ->
+                val band = index.toShort()
+                mapOf(
+                    "centerHz" to effect.getCenterFreq(band) / 1000,
+                    "level" to effect.getBandLevel(band).toInt()
+                )
+            }
+            return mapOf(
+                "range" to listOf(range[0].toInt(), range[1].toInt()),
+                "bands" to bands
             )
+        } finally {
+            if (existing == null) {
+                effect.runCatching { release() }
+            }
         }
-        return mapOf(
-            "range" to listOf(range[0].toInt(), range[1].toInt()),
-            "bands" to bands
-        )
     }
 
     private fun configureEqualizer(
@@ -937,11 +998,12 @@ class MainActivity : AudioServiceActivity() {
             releaseDynamicsProcessing()
             return true
         }
-        if (audioSessionId == null || audioSessionId <= 0) {
-            return false
-        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return false
+        }
+        if (audioSessionId == null || audioSessionId <= 0) {
+            // API 28+ 尚未起播时先接受开关，待音频会话就绪后再挂载 DynamicsProcessing。
+            return true
         }
 
         try {
@@ -1015,81 +1077,6 @@ class MainActivity : AudioServiceActivity() {
         dynamicsProcessingSessionId = null
     }
 
-    private fun enqueueApkDownload(url: String, fileName: String) {
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle("KA Music 更新包")
-            .setDescription("正在下载新版本")
-            .setMimeType("application/vnd.android.package-archive")
-            .setAllowedOverMetered(true)
-            .setAllowedOverRoaming(true)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
-
-        val downloadManager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        val downloadId = downloadManager.enqueue(request)
-        updateDownloads[downloadId] = fileName
-        registerDownloadReceiver()
-    }
-
-    private fun registerDownloadReceiver() {
-        if (downloadReceiverRegistered) {
-            return
-        }
-        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(downloadReceiver, filter)
-        }
-        downloadReceiverRegistered = true
-    }
-
-    private fun isDownloadSuccessful(downloadId: Long): Boolean {
-        val downloadManager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        val query = DownloadManager.Query().setFilterById(downloadId)
-        var cursor: Cursor? = null
-        return try {
-            cursor = downloadManager.query(query)
-            cursor != null &&
-                cursor.moveToFirst() &&
-                cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) ==
-                DownloadManager.STATUS_SUCCESSFUL
-        } finally {
-            cursor?.close()
-        }
-    }
-
-    private fun installDownloadedApk(fileName: String) {
-        val apkFile = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
-        if (!apkFile.exists()) {
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !packageManager.canRequestPackageInstalls()
-        ) {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            return
-        }
-
-        val apkUri = FileProvider.getUriForFile(
-            this,
-            "$packageName.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(apkUri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(installIntent)
-    }
-
     /// 是否为 Android Automotive 车机设备。
     /// 仅依赖官方 FEATURE_AUTOMOTIVE 标记：国产定制 AOSP 车机通常未声明，
     /// 会判为 false，需用户在设置→个性化手动开启车机模式。
@@ -1097,15 +1084,101 @@ class MainActivity : AudioServiceActivity() {
         return packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
     }
 
-    private fun getAlbumArtBytes(albumId: Long): ByteArray? {
-        val uri = ContentUris.withAppendedId(
+    private fun getAlbumArtBytes(albumId: Long, targetPx: Int = 512): ByteArray? {
+        val albumUri = ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"),
             albumId
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val size = Size(targetPx, targetPx)
+            val fromAlbum = runCatching {
+                contentResolver.loadThumbnail(albumUri, size, null)
+            }.getOrNull()
+            if (fromAlbum != null) {
+                return compressAndRecycleBitmap(fromAlbum, targetPx)
+            }
+            val audioUri = findFirstAudioUriForAlbum(albumId)
+            if (audioUri != null) {
+                val fromAudio = runCatching {
+                    contentResolver.loadThumbnail(audioUri, size, null)
+                }.getOrNull()
+                if (fromAudio != null) {
+                    return compressAndRecycleBitmap(fromAudio, targetPx)
+                }
+            }
+        }
         return try {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } catch (e: Exception) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(albumUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null
+            }
+            var sample = 1
+            val maxDim = max(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > targetPx * 2) {
+                sample *= 2
+            }
+            val decoded = contentResolver.openInputStream(albumUri)?.use { input ->
+                BitmapFactory.decodeStream(
+                    input,
+                    null,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            } ?: return null
+            compressAndRecycleBitmap(decoded, targetPx)
+        } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun findFirstAudioUriForAlbum(albumId: Long): Uri? {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        return runCatching {
+            contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.Audio.Media.ALBUM_ID} = ?",
+                arrayOf(albumId.toString()),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    ContentUris.withAppendedId(collection, id)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun compressAndRecycleBitmap(bitmap: Bitmap, maxEdge: Int): ByteArray? {
+        var scaled: Bitmap = bitmap
+        try {
+            val maxDim = max(bitmap.width, bitmap.height)
+            if (maxDim > maxEdge && maxDim > 0) {
+                val ratio = maxEdge.toFloat() / maxDim.toFloat()
+                val w = max(1, (bitmap.width * ratio).toInt())
+                val h = max(1, (bitmap.height * ratio).toInt())
+                scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            return out.toByteArray()
+        } catch (_: Exception) {
+            return null
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
         }
     }
 
@@ -1120,15 +1193,15 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        pendingPermissionResult?.success(false)
+        pendingPermissionResult = null
+        localMusicExecutor.shutdownNow()
         releaseEqualizer()
         releaseBassBoost()
+        releaseDynamicsProcessing()
         if (superLyricRegistered) {
             runCatching { SuperLyricHelper.unregisterPublisher() }
             superLyricRegistered = false
-        }
-        if (downloadReceiverRegistered) {
-            unregisterReceiver(downloadReceiver)
-            downloadReceiverRegistered = false
         }
         if (lyricsStateReceiverRegistered) {
             unregisterReceiver(lyricsStateReceiver)

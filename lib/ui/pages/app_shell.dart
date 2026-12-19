@@ -70,6 +70,8 @@ class _AppShellState extends State<AppShell>
   bool _playerVisible = false;
   bool _waitingForPlayback = false;
   PlayerRoute? _linkedPlayerRoute;
+  Route<void>? _settingsRoute;
+  Route<void>? _searchRoute;
   bool _desktopQueueVisible = false;
   late final AnimationController _playerController;
   double _playerDragStartValue = 1.0; // 手势开始时动画值
@@ -89,47 +91,11 @@ class _AppShellState extends State<AppShell>
     AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
     AppEvents.openSettingsRequest.addListener(_onOpenSettingsRequest);
     AppEvents.escapeRequest.addListener(_onEscapeRequest);
-    // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
-    if (MacosSystemService.isMacOS) {
-      widget.auth.addListener(_onOpenPlayerRequest);
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _onOpenPlayerRequest(),
-      );
-    } else if (AppEvents.consumePendingOpenPlayer()) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openPlayer();
-      });
-    }
-    MacosSystemService.setMenuCommandHandler(_handleMacosMenuCommand);
-  }
-
-  void _handleMacosMenuCommand(String command) {
-    if (!mounted) return;
-    switch (command) {
-      case 'openPreferences':
-        _closePlayer();
-        _openSettings(context);
-      case 'openSearch':
-        _openSearch(context);
-      case 'togglePlay':
-        unawaited(widget.player.togglePlay());
-      case 'next':
-        unawaited(widget.player.next());
-      case 'previous':
-        unawaited(widget.player.previous());
-      case 'volumeUp':
-        unawaited(widget.player.adjustVolume(0.05));
-      case 'volumeDown':
-        unawaited(widget.player.adjustVolume(-0.05));
-      case 'toggleMute':
-        unawaited(widget.player.toggleMute());
-      case 'toggleLyrics':
-        unawaited(
-          widget.player.setDesktopLyricsEnabled(
-            !widget.player.desktopLyricsEnabled,
-          ),
-        );
-    }
+    // 冷启动深链（如小部件点击或外部链接）可能早于本组件挂载：统一等待会话与队列恢复。
+    widget.auth.addListener(_onOpenPlayerRequest);
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _onOpenPlayerRequest(),
+    );
   }
 
   NavigatorState _activeNavigator(BuildContext context) {
@@ -141,16 +107,24 @@ class _AppShellState extends State<AppShell>
   void _openSearch(BuildContext context, {String initialKeyword = ''}) {
     final navigator = _activeNavigator(context);
     _closePlayer();
-    navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => SearchPage(
-          api: widget.api,
-          auth: widget.auth,
-          player: widget.player,
-          initialKeyword: initialKeyword,
-        ),
+    if (_searchRoute?.isCurrent == true && initialKeyword.isEmpty) {
+      return;
+    }
+    final route = MaterialPageRoute<void>(
+      builder: (_) => SearchPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+        initialKeyword: initialKeyword,
       ),
     );
+    final future = _searchRoute?.isCurrent == true
+        ? navigator.pushReplacement(route)
+        : navigator.push(route);
+    _searchRoute = route;
+    future.whenComplete(() {
+      if (identical(_searchRoute, route)) _searchRoute = null;
+    });
   }
 
   void _onSearchRequest() {
@@ -161,29 +135,12 @@ class _AppShellState extends State<AppShell>
         !widget.auth.isLoggedIn) {
       return;
     }
-    // 车机使用内层导航，普通手机与桌面使用根导航器。
-    final navigator = _activeNavigator(context);
     AppEvents.pendingSearch.value = null;
-    _closePlayer();
-    navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => SearchPage(
-          api: widget.api,
-          auth: widget.auth,
-          player: widget.player,
-          initialKeyword: keyword,
-        ),
-      ),
-    );
+    _openSearch(context, initialKeyword: keyword);
   }
 
   void _onOpenPlayerRequest() {
     if (!mounted || !AppEvents.hasPendingOpenPlayer) return;
-    if (!MacosSystemService.isMacOS) {
-      AppEvents.consumePendingOpenPlayer();
-      _openPlayer();
-      return;
-    }
     if (widget.auth.isRestoring ||
         !widget.auth.isLoggedIn ||
         _waitingForPlayback) {
@@ -209,7 +166,9 @@ class _AppShellState extends State<AppShell>
         !AppEvents.consumePendingOpenPlayer()) {
       return;
     }
-    unawaited(MacosSystemService.showMainWindow());
+    if (MacosSystemService.isMacOS) {
+      unawaited(MacosSystemService.showMainWindow());
+    }
     // 二级页在首页覆盖层之上，使用迷你播放器路由，返回时保留原页面。
     if (widget.player.currentSong != null &&
         ModalRoute.of(context)?.isCurrent == false) {
@@ -237,7 +196,6 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
-    MacosSystemService.setMenuCommandHandler(null);
     widget.auth.removeListener(_onSearchRequest);
     widget.auth.removeListener(_onOpenPlayerRequest);
     AppEvents.pendingSearch.removeListener(_onSearchRequest);
@@ -337,49 +295,49 @@ class _AppShellState extends State<AppShell>
             ),
           ),
         ),
-        // 左缘手势条：opaque 独占左缘触摸（Stack 命中测试自上而下，命中后
-        // 不再交给下层 PageView），保证"从屏幕左边向右滑动关闭"一定生效。
-        Positioned(
-          left: 0,
-          top: topBarBottom,
-          bottom: bottomControlsHeight,
-          width: isWatch ? 24 : 60,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onHorizontalDragStart: (details) {
-              _playerDragStartValue = _playerController.value;
-              _playerScreenWidth = MediaQuery.sizeOf(context).width;
-              _playerDragDistance = 0;
-            },
-            onHorizontalDragUpdate: (details) {
-              final delta = details.primaryDelta ?? 0;
-              _playerDragDistance += delta;
-              final maxDrag = _playerScreenWidth;
-              final progress =
-                  (_playerDragStartValue - (_playerDragDistance / maxDrag))
-                      .clamp(0.0, 1.0);
-              _playerController.value = progress;
-            },
-            onHorizontalDragEnd: (details) {
-              final velocity = details.primaryVelocity ?? 0;
-              final shouldClose =
-                  _playerDragDistance > _playerScreenWidth * 0.25 ||
-                  (velocity > 200 && _playerDragDistance > 0);
-              _playerDragDistance = 0;
-              if (shouldClose) {
-                _closePlayer();
-              } else {
-                _playerController.animateBack(1.0);
-              }
-            },
-            onHorizontalDragCancel: () {
-              _playerDragDistance = 0;
-              if (_playerController.value < 1.0) {
-                _playerController.animateBack(1.0);
-              }
-            },
+        // 左缘手势条：仅触屏移动端使用，避免桌面横屏左侧 60px 区域被隐形遮挡。
+        if (!AdaptiveLayout.isDesktop)
+          Positioned(
+            left: 0,
+            top: topBarBottom,
+            bottom: bottomControlsHeight,
+            width: isWatch ? 24 : 60,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (details) {
+                _playerDragStartValue = _playerController.value;
+                _playerScreenWidth = MediaQuery.sizeOf(context).width;
+                _playerDragDistance = 0;
+              },
+              onHorizontalDragUpdate: (details) {
+                final delta = details.primaryDelta ?? 0;
+                _playerDragDistance += delta;
+                final maxDrag = _playerScreenWidth;
+                final progress =
+                    (_playerDragStartValue - (_playerDragDistance / maxDrag))
+                        .clamp(0.0, 1.0);
+                _playerController.value = progress;
+              },
+              onHorizontalDragEnd: (details) {
+                final velocity = details.primaryVelocity ?? 0;
+                final shouldClose =
+                    _playerDragDistance > _playerScreenWidth * 0.25 ||
+                    (velocity > 200 && _playerDragDistance > 0);
+                _playerDragDistance = 0;
+                if (shouldClose) {
+                  _closePlayer();
+                } else {
+                  _playerController.animateBack(1.0);
+                }
+              },
+              onHorizontalDragCancel: () {
+                _playerDragDistance = 0;
+                if (_playerController.value < 1.0) {
+                  _playerController.animateBack(1.0);
+                }
+              },
+            ),
           ),
-        ),
       ],
     );
   }
@@ -743,19 +701,22 @@ class _AppShellState extends State<AppShell>
   }
 
   void _openSettings(BuildContext context) {
-    _activeNavigator(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(
-          api: widget.api,
-          auth: widget.auth,
-          player: widget.player,
-          theme: widget.theme,
-          downloads: widget.downloads,
-          cache: widget.cache,
-          localMusic: widget.localMusic,
-        ),
+    if (_settingsRoute?.isCurrent == true) return;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => SettingsPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+        theme: widget.theme,
+        downloads: widget.downloads,
+        cache: widget.cache,
+        localMusic: widget.localMusic,
       ),
     );
+    _settingsRoute = route;
+    _activeNavigator(context).push(route).whenComplete(() {
+      if (identical(_settingsRoute, route)) _settingsRoute = null;
+    });
   }
 
   Widget _buildCarTopNavBar(BuildContext context, ColorScheme colorScheme) {
@@ -972,7 +933,7 @@ class _RelativeTextScaler extends TextScaler {
 /// - Esc 关闭播放页或队列抽屉
 /// - Cmd/Ctrl+Up/Down 调节应用内音量
 /// - Cmd/Ctrl+F 搜索，Cmd+, 打开设置
-class AppShortcutScope extends StatelessWidget {
+class AppShortcutScope extends StatefulWidget {
   const AppShortcutScope({
     super.key,
     required this.player,
@@ -990,13 +951,26 @@ class AppShortcutScope extends StatelessWidget {
   final VoidCallback? onOpenSearch;
   final VoidCallback? onOpenSettings;
 
+  @override
+  State<AppShortcutScope> createState() => _AppShortcutScopeState();
+}
+
+class _AppShortcutScopeState extends State<AppShortcutScope> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'AppShortcutScope');
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
   void _handleEscape() {
-    final nav = navigatorKey?.currentState;
+    final nav = widget.navigatorKey?.currentState;
     if (nav != null && nav.canPop()) {
       unawaited(nav.maybePop());
       return;
     }
-    onEscape?.call();
+    widget.onEscape?.call();
   }
 
   @override
@@ -1036,49 +1010,42 @@ class AppShortcutScope extends StatelessWidget {
       child: Actions(
         actions: {
           _PlayPauseIntent: _NonEditingCallbackAction<_PlayPauseIntent>(
-            onInvoke: () => unawaited(player.togglePlay()),
+            onInvoke: () => unawaited(widget.player.togglePlay()),
           ),
           _NextIntent: _NonEditingCallbackAction<_NextIntent>(
-            onInvoke: () => unawaited(player.next()),
+            onInvoke: () => unawaited(widget.player.next()),
           ),
           _PreviousIntent: _NonEditingCallbackAction<_PreviousIntent>(
-            onInvoke: () => unawaited(player.previous()),
+            onInvoke: () => unawaited(widget.player.previous()),
           ),
-          _EscapeIntent: CallbackAction<_EscapeIntent>(
-            onInvoke: (_) {
-              _handleEscape();
-              return null;
-            },
+          _EscapeIntent: _EscapeCallbackAction(
+            onEscape: _handleEscape,
+            scopeFocusNode: _focusNode,
           ),
-          _VolumeUpIntent: CallbackAction<_VolumeUpIntent>(
-            onInvoke: (_) {
-              unawaited(player.adjustVolume(0.05));
-              return null;
-            },
+          _VolumeUpIntent: _NonEditingCallbackAction<_VolumeUpIntent>(
+            onInvoke: () => unawaited(widget.player.adjustVolume(0.05)),
           ),
-          _VolumeDownIntent: CallbackAction<_VolumeDownIntent>(
-            onInvoke: (_) {
-              unawaited(player.adjustVolume(-0.05));
-              return null;
-            },
+          _VolumeDownIntent: _NonEditingCallbackAction<_VolumeDownIntent>(
+            onInvoke: () => unawaited(widget.player.adjustVolume(-0.05)),
           ),
           _OpenSearchIntent: CallbackAction<_OpenSearchIntent>(
             onInvoke: (_) {
-              onOpenSearch?.call();
+              widget.onOpenSearch?.call();
               return null;
             },
           ),
           _OpenSettingsIntent: CallbackAction<_OpenSettingsIntent>(
             onInvoke: (_) {
-              onOpenSettings?.call();
+              widget.onOpenSettings?.call();
               return null;
             },
           ),
         },
         child: Focus(
+          focusNode: _focusNode,
           autofocus: true,
           skipTraversal: AdaptiveLayout.isDesktop,
-          child: child,
+          child: widget.child,
         ),
       ),
     );
@@ -1103,6 +1070,55 @@ class _NonEditingCallbackAction<T extends Intent> extends Action<T> {
   @override
   Object? invoke(T intent) {
     onInvoke();
+    return null;
+  }
+}
+
+/// 桌面端 Esc 动作：
+/// - 处于中文/日文 IME 组合输入态时放行给原生输入法取消候选词；
+/// - 处于普通文本编辑聚焦态时先失焦，二次按 Esc 再关闭弹窗或退出当前页。
+class _EscapeCallbackAction extends Action<_EscapeIntent> {
+  _EscapeCallbackAction({
+    required this.onEscape,
+    required this.scopeFocusNode,
+  });
+
+  final VoidCallback onEscape;
+  final FocusNode scopeFocusNode;
+
+  EditableTextState? _focusedEditable() {
+    final focused = FocusManager.instance.primaryFocus;
+    return focused?.context?.findAncestorStateOfType<EditableTextState>();
+  }
+
+  @override
+  bool isEnabled(_EscapeIntent intent) {
+    final editable = _focusedEditable();
+    if (editable != null) {
+      final composing = editable.textEditingValue.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  Object? invoke(_EscapeIntent intent) {
+    final focused = FocusManager.instance.primaryFocus;
+    final editable = _focusedEditable();
+    if (editable != null && focused != null) {
+      final enclosing = focused.enclosingScope;
+      final staysInsideScope = enclosing != null &&
+          (enclosing == scopeFocusNode ||
+              enclosing.ancestors.contains(scopeFocusNode));
+      focused.unfocus();
+      if (!staysInsideScope) {
+        scopeFocusNode.requestFocus();
+      }
+      return null;
+    }
+    onEscape();
     return null;
   }
 }

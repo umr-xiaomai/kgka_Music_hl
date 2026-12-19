@@ -124,13 +124,19 @@ class DownloadIndex {
 
   static String keyFor(Song song) => song.hash.trim().toLowerCase();
 
+  static bool get _caseInsensitivePaths =>
+      Platform.isWindows || Platform.isMacOS || Platform.isAndroid;
+
+  static String pathKey(String path) =>
+      _caseInsensitivePaths ? path.toLowerCase() : path;
+
   static int _lastSep(String path) => Platform.isWindows
       ? math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
       : path.lastIndexOf('/');
 
   static String _baseName(String path) {
     final name = path.substring(_lastSep(path) + 1);
-    return Platform.isWindows ? name.toLowerCase() : name;
+    return _caseInsensitivePaths ? name.toLowerCase() : name;
   }
 
   static String _dirPart(String path) {
@@ -147,9 +153,9 @@ class DownloadIndex {
           normalized.endsWith(Platform.pathSeparator)) {
         normalized = normalized.substring(0, normalized.length - 1);
       }
-      return Platform.isWindows ? normalized.toLowerCase() : normalized;
+      return _caseInsensitivePaths ? normalized.toLowerCase() : normalized;
     } catch (_) {
-      return Platform.isWindows ? raw.toLowerCase() : raw;
+      return _caseInsensitivePaths ? raw.toLowerCase() : raw;
     }
   }
 
@@ -206,8 +212,6 @@ class DownloadIndex {
     for (final candidate in candidates) {
       _debugPathComparisons++;
       if (candidate == path) return true;
-      final cut = _lastSep(candidate);
-      if (candidate.length - cut - 1 != targetName.length) continue;
       if (_baseName(candidate) != targetName) continue;
       dirA ??= _dirPart(path);
       final dirB = _dirPart(candidate);
@@ -356,11 +360,11 @@ class DownloadIndex {
 
   void replaceDiscovered(List<Song> songs, Set<String> pending) {
     // 扫描期间可能有任务开始或完成，按此时的路径再次排除。
-    final occupied = occupiedPaths(pending);
+    final occupied = occupiedPaths(pending).map(pathKey).toSet();
     _filesRevision++;
     discovered.clear();
     for (final song in songs) {
-      if (occupied.contains(song.id)) continue;
+      if (occupied.contains(pathKey(song.id))) continue;
       discovered[song.id] = DownloadEntry(
         song: song,
         quality: AudioQuality.standard,
@@ -399,8 +403,10 @@ class DownloadIndex {
 
   bool relink(DownloadEntry entry, String stamp, String digest) {
     final key = keyFor(entry.song);
+    final existing = downloads[key];
     if (!identical(_unavailable[key], entry) ||
-        downloads.containsKey(key) ||
+        existing?.status == DownloadStatus.downloading ||
+        existing?.status == DownloadStatus.downloaded ||
         !discovered.containsKey(entry.filePath) ||
         entry.ownership != null ||
         entry.playbackSha256 != null) {
@@ -408,6 +414,33 @@ class DownloadIndex {
     }
     complete(key, stamp, entry.copyWith(playbackSha256: digest));
     return true;
+  }
+
+  /// 持久化失败时回滚一次 [relink] 变更，恢复原 `_unavailable`、先前 `downloads` 与 `discovered` 项。
+  void rollbackRelink({
+    required DownloadEntry originalUnavailable,
+    required DownloadEntry? previousDownload,
+    required DownloadEntry? previousDiscovered,
+    required String? previousStamp,
+  }) {
+    final key = keyFor(originalUnavailable.song);
+    _unavailable[key] = originalUnavailable;
+    if (previousDownload != null) {
+      downloads[key] = previousDownload;
+    } else {
+      downloads.remove(key);
+    }
+    if (previousStamp != null) {
+      _playbackStamps[key] = previousStamp;
+    } else {
+      _playbackStamps.remove(key);
+    }
+    final path = originalUnavailable.filePath;
+    if (path != null && previousDiscovered != null) {
+      discovered[path] = previousDiscovered;
+    }
+    _invalidateProtectedIndex();
+    _filesRevision++;
   }
 
   /// 新路径只能继承歌曲身份和播放摘要，不能继承原路径的音频或歌词删除权。
@@ -444,9 +477,12 @@ class DownloadIndex {
     final removedUnavailable = _unavailable.remove(key);
     if (removedUnavailable != null) _invalidateProtectedIndex();
     _playbackStamps[key] = stamp;
-    discovered.remove(entry.filePath);
-    downloads[key] = entry;
     final path = entry.filePath;
+    if (path != null && discovered.remove(path) == null && _caseInsensitivePaths) {
+      final targetKey = pathKey(path);
+      discovered.removeWhere((k, _) => pathKey(k) == targetKey);
+    }
+    downloads[key] = entry;
     if (path != null && playCache.isNotEmpty) {
       final before = playCache.length;
       playCache.removeWhere(
@@ -529,15 +565,33 @@ class DownloadIndex {
           conflict = true;
           continue;
         }
-        playCache[cacheKey] = PlayCacheEntry(
-          cacheKey: cacheKey,
-          song: Song.fromCache(item['song'] as Map<String, dynamic>),
-          quality: AudioQuality.fromApiValue(item['quality'] as String?),
+        final song = Song.fromCache(item['song'] as Map<String, dynamic>);
+        final quality = AudioQuality.fromApiValue(item['quality'] as String?);
+        final safeHash = song.hash
+            .trim()
+            .toLowerCase()
+            .replaceAll(RegExp(r'[^a-z0-9_-]'), '');
+        final normalizedKey = safeHash.isNotEmpty
+            ? '${safeHash}_${quality.apiValue}'
+            : cacheKey.toLowerCase();
+        if (normalizedKey != cacheKey) {
+          conflict = true;
+        }
+        final cachedAt =
+            DateTime.tryParse(item['cachedAt'] as String? ?? '') ??
+            DateTime.now();
+        final existing = playCache[normalizedKey];
+        if (existing != null && existing.cachedAt.isAfter(cachedAt)) {
+          conflict = true;
+          continue;
+        }
+        playCache[normalizedKey] = PlayCacheEntry(
+          cacheKey: normalizedKey,
+          song: song,
+          quality: quality,
           filePath: path,
           size: (item['size'] as int?) ?? 0,
-          cachedAt:
-              DateTime.tryParse(item['cachedAt'] as String? ?? '') ??
-              DateTime.now(),
+          cachedAt: cachedAt,
         );
       } catch (error) {
         debugPrint('[Download] 跳过损坏的播放缓存记录: $error');
@@ -559,7 +613,41 @@ class DownloadIndex {
     return const [];
   }
 
-  Future<void> persistDownloads() async {
+  Future<void> _downloadsPersistTail = Future<void>.value();
+  Future<void> _playCachePersistTail = Future<void>.value();
+
+  Future<void> persistDownloads() {
+    final next = _downloadsPersistTail.then(
+      (_) => _persistDownloadsNow(),
+      onError: (_) => _persistDownloadsNow(),
+    );
+    _downloadsPersistTail = next.catchError((_) {});
+    return next;
+  }
+
+  // SharedPreferences 先改进程内缓存，再返回平台提交结果。只还原本次写入的键，
+  // 避免全局 reload 覆盖同时写入的其他设置。
+  Future<void> _writeIndex(SharedPreferences prefs, String key, String data) async {
+    final previous = prefs.getString(key);
+    try {
+      if (!await prefs.setString(key, data)) {
+        throw StateError('无法保存索引 $key');
+      }
+    } catch (_) {
+      try {
+        if (previous == null) {
+          await prefs.remove(key);
+        } else {
+          await prefs.setString(key, previous);
+        }
+      } catch (error) {
+        debugPrint('[Download] 还原索引失败: $error');
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _persistDownloadsNow() async {
     final prefs = await SharedPreferences.getInstance();
     final list = [..._unavailable.values, ...downloads.values]
         .where((e) => e.status == DownloadStatus.downloaded)
@@ -575,7 +663,7 @@ class DownloadIndex {
           },
         )
         .toList();
-    await prefs.setString(_downloadsIndexKey, jsonEncode(list));
+    await _writeIndex(prefs, _downloadsIndexKey, jsonEncode(list));
     try {
       final pruned = await pruneConflictingPlayCache();
       if (pruned || _playCacheDirty) {
@@ -588,7 +676,16 @@ class DownloadIndex {
     }
   }
 
-  Future<void> persistPlayCache() async {
+  Future<void> persistPlayCache() {
+    final next = _playCachePersistTail.then(
+      (_) => _persistPlayCacheNow(),
+      onError: (_) => _persistPlayCacheNow(),
+    );
+    _playCachePersistTail = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _persistPlayCacheNow() async {
     _playCacheDirty = false;
     final prefs = await SharedPreferences.getInstance();
     final list = playCache.values
@@ -603,6 +700,11 @@ class DownloadIndex {
           },
         )
         .toList();
-    await prefs.setString(_playCacheIndexKey, jsonEncode(list));
+    try {
+      await _writeIndex(prefs, _playCacheIndexKey, jsonEncode(list));
+    } catch (_) {
+      _playCacheDirty = true;
+      rethrow;
+    }
   }
 }

@@ -529,6 +529,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),

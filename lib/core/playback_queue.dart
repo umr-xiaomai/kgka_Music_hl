@@ -66,6 +66,27 @@ class PlaybackQueue {
   QueueStep normal(Song song) => QueueStep(song, trackIndex(source, song));
   QueueStep request(Song song) => QueueStep(song, anchor, temporary: true);
 
+  // 系统媒体会话只接收一张扁平列表。发布和点击共用相同的插入位置及过滤规则。
+  List<Song> get _mediaPending => pending
+      .where((song) => selected?.song.matchesPlaybackTrack(song) != true)
+      .toList(growable: false);
+
+  List<Song> mediaQueue(int currentIndex) => pending.isEmpty
+      ? visible
+      : (List.of(visible)..insertAll(currentIndex + 1, _mediaPending));
+
+  QueueStep? mediaStep(int index, int currentIndex) {
+    if (index < 0) return null;
+    if (index == currentIndex) return selected;
+    if (index > currentIndex && pending.isNotEmpty) {
+      final inserted = _mediaPending;
+      final offset = index - currentIndex - 1;
+      if (offset < inserted.length) return request(inserted[offset]);
+      index -= inserted.length;
+    }
+    return index < visible.length ? normal(visible[index]) : null;
+  }
+
   bool confirm(Song song) {
     final step = selected;
     if (step == null ||

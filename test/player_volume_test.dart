@@ -154,6 +154,8 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
     Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
   }) {}
 
   @override
@@ -652,7 +654,7 @@ void main() {
       });
     });
 
-    test('$platform 预取跟随待播和前进历史，预取本身不消费待播', () async {
+    test('$platform 预取不消费待播，回退再前进保持顺序，暂停清空不重播', () async {
       target(platform);
       final handler = _FakeHandler();
       final api = _ConfigurableMusicApi();
@@ -670,43 +672,18 @@ void main() {
       await p.playSong(a, queue: const [a, b]);
       await p.addToQueue(x);
       await p.addToQueue(y);
+      expect(p.pendingSongs, [x, y]);
       api.requestedSongs.clear();
       await p.next();
       await Future<void>.delayed(Duration.zero);
+      expect(handler.loadedSong, same(x));
       expect(api.requestedSongs, [x.hash, y.hash]);
       expect(p.pendingSongs, [y]);
       await p.previous();
       await Future<void>.delayed(Duration.zero);
+      expect(handler.loadedSong, same(a));
       expect(api.requestedSongs.last, x.hash);
       expect(p.pendingSongs, [y]);
-      await p.next();
-      expect(handler.loadedSong, same(x));
-      await p.next();
-      expect(handler.loadedSong, same(y));
-      expect(p.pendingSongs, isEmpty);
-    });
-
-    test('$platform 待播按添加顺序消费，历史回退再前进，清空不重播', () async {
-      target(platform);
-      final handler = _FakeHandler();
-      final p = PlayerController(
-        _ConfigurableMusicApi(),
-        handler,
-        audioSessionProvider: () async => _FakeSession(),
-      );
-      addTearDown(p.dispose);
-      await p.settingsRestored;
-      const x = Song(id: 'x', title: 'X', artist: '歌手', hash: 'HASH_X');
-      const y = Song(id: 'y', title: 'Y', artist: '歌手', hash: 'HASH_Y');
-      await p.playSong(a, queue: const [a, b]);
-      await p.addToQueue(x);
-      await p.addToQueue(y);
-      expect(p.pendingSongs, [x, y]);
-      await p.next();
-      expect(handler.loadedSong, same(x));
-      expect(p.pendingSongs, [y]);
-      await p.previous();
-      expect(handler.loadedSong, same(a));
       for (final expected in [x, y, b, a]) {
         await p.next();
         expect(handler.loadedSong, same(expected));
@@ -924,7 +901,11 @@ void main() {
         await p.playSong(a, queue: const [a, missing]);
         if (action == 'pending') await p.addToQueue(missing);
         final notices = <String>[];
-        p.onUnavailableQueueFile = notices.add;
+        final reported = Completer<void>();
+        p.onUnavailableQueueFile = (message) {
+          notices.add(message);
+          if (!reported.isCompleted) reported.complete();
+        };
         final request = p.playRequestSerial;
         switch (action) {
           case 'queue':
@@ -939,7 +920,7 @@ void main() {
             handler.audioPlayer.processingState = ProcessingState.completed;
             handler.audioPlayer.processing.add(ProcessingState.completed);
         }
-        await Future<void>.delayed(const Duration(milliseconds: 750));
+        await reported.future.timeout(const Duration(seconds: 3));
         expect(p.errorMessage, contains('不存在'));
         expect(notices.single, contains('不存在'));
         expect(p.playRequestSerial, request);
@@ -948,7 +929,16 @@ void main() {
         expect(p.isPlaying, action != 'completion');
         expect(p.queue, [a, missing]);
         if (action == 'pending') expect(p.pendingSongs, [missing]);
-        final saved = await PlaybackStateStore().readQueue();
+        // 失联提示后立即退到后台。通过另一个读取方观察真实落盘结果。
+        // 上面的直接点歌用例另行覆盖留在前台时的自动保存。
+        p.setAppForeground(false);
+        final store = PlaybackStateStore();
+        final deadline = Stopwatch()..start();
+        var saved = await store.readQueue();
+        while (!saved.fromFile && deadline.elapsed < const Duration(seconds: 3)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          saved = await store.readQueue();
+        }
         expect(saved.fromFile, isTrue);
         expect(saved.song?.hash, a.hash);
         if (action == 'pending') expect(saved.navigation['pending'], isNotEmpty);
@@ -1144,6 +1134,8 @@ void main() {
       expect(controller.audioQuality, AudioQuality.lossless);
       expect(controller.activeAudioQuality, AudioQuality.standard);
       expect(controller.displayAudioQuality, AudioQuality.standard);
+      // 当前实际加载档位仍为 standard，不得按目标偏好 lossless 误报降级标签。
+      expect(controller.currentActualQualityLabel, isEmpty);
       expect(controller.errorMessage, isNotNull);
 
       // 再次选择无损重试：必须重新发起接口请求，成功后才更新为 lossless

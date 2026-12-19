@@ -93,7 +93,7 @@ class LogService {
   File? _currentFile;
   Timer? _flushTimer;
   bool _initialized = false;
-  bool _isFlushing = false;
+  Future<void>? _activeFlush;
 
   Stream<LogEntry> get logStream => _streamController.stream;
 
@@ -220,14 +220,38 @@ class LogService {
   }
 
   /// 立即将缓冲区中的日志写入磁盘文件。
+  ///
+  /// 并发调用会等待当前写入完成并继续刷出期间新增的缓冲，避免导出/统计提前读到旧磁盘内容。
   Future<void> flush() async {
-    if (_isFlushing || _pendingWriteBuffer.isEmpty || _logDir == null) return;
-    _isFlushing = true;
+    if (_logDir == null) return;
+    while (true) {
+      final inFlight = _activeFlush;
+      if (inFlight != null) {
+        await inFlight;
+        if (_pendingWriteBuffer.isEmpty) return;
+        continue;
+      }
+      if (_pendingWriteBuffer.isEmpty) return;
+      final future = _performFlush();
+      _activeFlush = future;
+      try {
+        await future;
+      } finally {
+        if (identical(_activeFlush, future)) {
+          _activeFlush = null;
+        }
+      }
+      if (_pendingWriteBuffer.isEmpty) return;
+    }
+  }
+
+  Future<void> _performFlush() async {
     _flushTimer?.cancel();
     _flushTimer = null;
 
     final linesToWrite = List<String>.of(_pendingWriteBuffer);
     _pendingWriteBuffer.clear();
+    if (linesToWrite.isEmpty) return;
 
     try {
       await _setupCurrentFile();
@@ -241,9 +265,40 @@ class LogService {
       }
     } catch (_) {
       // 写入失败不抛出，保证应用运行稳定
-    } finally {
-      _isFlushing = false;
     }
+  }
+
+  static final RegExp _logFilePattern = RegExp(
+    r'^app_(\d{8})(?:_(\d+))?\.log$',
+  );
+
+  /// 按时间正序比较日志文件名：
+  /// 同一天内，先滚动归档的 `app_YYYYMMDD_<ts>.log` 排在当前活跃文件 `app_YYYYMMDD.log` 之前。
+  @visibleForTesting
+  static int compareLogFileNames(String aPath, String bPath) {
+    final aName = aPath.split(RegExp(r'[/\\]')).last;
+    final bName = bPath.split(RegExp(r'[/\\]')).last;
+    final aMatch = _logFilePattern.firstMatch(aName);
+    final bMatch = _logFilePattern.firstMatch(bName);
+    if (aMatch == null || bMatch == null) {
+      return aName.compareTo(bName);
+    }
+    final dateCompare = aMatch.group(1)!.compareTo(bMatch.group(1)!);
+    if (dateCompare != 0) return dateCompare;
+
+    final aRoll = aMatch.group(2);
+    final bRoll = bMatch.group(2);
+    if (aRoll == null && bRoll == null) return 0;
+    if (aRoll == null) return 1;
+    if (bRoll == null) return -1;
+
+    final aNum = int.tryParse(aRoll);
+    final bNum = int.tryParse(bRoll);
+    if (aNum != null && bNum != null) {
+      final numCompare = aNum.compareTo(bNum);
+      if (numCompare != 0) return numCompare;
+    }
+    return aRoll.compareTo(bRoll);
   }
 
   Future<void> _setupCurrentFile() async {
@@ -357,7 +412,7 @@ class LogService {
             .whereType<File>()
             .where((f) => f.path.endsWith('.log'))
             .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
+          ..sort((a, b) => compareLogFileNames(a.path, b.path));
 
         final collectedLines = <String>[];
         for (final file in files) {
@@ -401,6 +456,15 @@ class LogService {
     }
   }
 
+  /// 生成标准日志导出文件名（UTF-8 `.txt`）。
+  String buildExportFileName({bool fullLogs = true, bool isFiltered = false}) {
+    final now = DateTime.now();
+    final prefix = isFiltered
+        ? 'ka_music_filtered_log'
+        : (fullLogs ? 'ka_music_full_log' : 'ka_music_log');
+    return '${prefix}_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}.txt';
+  }
+
   /// 导出日志到用户可见的文件中，返回导出的文件完整路径。
   ///
   /// [fullLogs] 为 true 时导出全量日志（包含全部历史持久化文件，不设行数截断上限）；
@@ -413,12 +477,10 @@ class LogService {
     String? customContent,
   }) async {
     final text = customContent ?? await exportLogsText(maxLines: fullLogs ? null : 2000);
-    final now = DateTime.now();
-    final prefix = customContent != null
-        ? 'ka_music_filtered_log'
-        : (fullLogs ? 'ka_music_full_log' : 'ka_music_log');
-    final fileName =
-        '${prefix}_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}.txt';
+    final fileName = buildExportFileName(
+      fullLogs: fullLogs,
+      isFiltered: customContent != null,
+    );
 
     Directory targetDir;
     if (customDestinationDir != null && customDestinationDir.trim().isNotEmpty) {
@@ -440,9 +502,16 @@ class LogService {
     if (Platform.isAndroid) {
       try {
         final publicDownload = Directory('/storage/emulated/0/Download/KA Music/logs');
-        if (publicDownload.existsSync() || (await publicDownload.create(recursive: true).then((_) => true).catchError((_) => false))) {
-          return publicDownload;
+        if (!publicDownload.existsSync()) {
+          await publicDownload.create(recursive: true);
         }
+        // 分区存储下目录可能已存在但实际不可写，落盘前先做探针校验。
+        final probe = File(
+          '${publicDownload.path}${Platform.pathSeparator}.ka_write_probe_${DateTime.now().microsecondsSinceEpoch}',
+        );
+        await probe.writeAsString('', flush: true);
+        await probe.delete();
+        return publicDownload;
       } catch (_) {}
     }
 
@@ -475,6 +544,12 @@ class LogService {
     _flushTimer = null;
     _pendingWriteBuffer.clear();
     _recentEntries.clear();
+
+    final inFlight = _activeFlush;
+    if (inFlight != null) {
+      await inFlight;
+    }
+    _pendingWriteBuffer.clear();
 
     if (_logDir != null && _logDir!.existsSync()) {
       try {

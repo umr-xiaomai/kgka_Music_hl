@@ -20,15 +20,20 @@ import 'cover_service.dart';
 /// 刷新节奏：状态变化即时推送（120ms 防抖），播放期间每 15 秒补一次进度，
 /// 避免 RemoteViews 高频刷新耗电。
 class WidgetSyncService {
-  WidgetSyncService({required this.player, required this.auth});
+  WidgetSyncService({
+    required this.player,
+    required this.auth,
+    Future<Directory> Function()? tempDirProvider,
+  }) : _tempDirProvider = tempDirProvider ?? getTemporaryDirectory;
 
-  /// 与原生 MainActivity.kt 注册的通道名必须完全一致，测试会校验两者。
+  /// 与原生 MainActivity 注册的通道名必须完全一致，测试会校验两者。
   static const channelName = 'kgka_music_hl/widget';
   static const _channel = MethodChannel(channelName);
   static const _progressInterval = Duration(seconds: 15);
 
   final PlayerController player;
   final AuthController auth;
+  final Future<Directory> Function() _tempDirProvider;
 
   Timer? _debounce;
   Timer? _progressTimer;
@@ -36,8 +41,15 @@ class WidgetSyncService {
   bool _pushQueued = false;
   bool _started = false;
 
+  static const _localMusicChannel = MethodChannel('kgka_music_hl/local_music');
+  static const _maxCoverRetries = 3;
+  static const _coverRetryCooldown = Duration(seconds: 10);
+
   String? _coverSongKey;
   String? _coverPath;
+  bool _ownsCoverFile = false;
+  int _coverFailCount = 0;
+  DateTime? _coverRetryAfter;
 
   void start() {
     // 仅 MainActivity 注册该通道。其他平台不订阅状态，不定时取封面。
@@ -76,8 +88,14 @@ class WidgetSyncService {
     }
     _pushing = true;
     try {
-      final song = player.currentSong;
+      final song = player.systemMediaSong;
       final coverPath = song == null ? null : await _ensureCover(song);
+      if (!_started) return;
+      if (!identical(player.systemMediaSong, song)) {
+        // 封面准备期间已切歌，放弃推送过期曲目并立即重排最新曲目。
+        _pushQueued = true;
+        return;
+      }
       final durationMs = player.duration.inMilliseconds;
       final positionMs = player.position.inMilliseconds;
       await _channel.invokeMethod<void>('update', {
@@ -103,48 +121,125 @@ class WidgetSyncService {
     }
   }
 
-  /// 封面下载到缓存（切歌时才重新下载）；失败时清空避免显示上一首封面。
+  /// 封面准备到本地缓存文件（支持 http(s) / file:// / content://）。
+  ///
+  /// 短暂失败允许有限次数冷却重试，不永久钉死为无封面。
   Future<String?> _ensureCover(Song song) async {
-    final url = CoverService.sized(song.coverUrl, 512);
     final key = song.hash.isNotEmpty ? song.hash : song.id;
-    if (url == null || url.isEmpty) {
+    final raw = song.coverUrl?.trim();
+    if (raw == null || raw.isEmpty) {
+      _resetCoverFailure();
       _coverSongKey = key;
       _coverPath = null;
+      _ownsCoverFile = false;
       return null;
     }
-    if (key == _coverSongKey) return _coverPath;
+
+    if (key == _coverSongKey) {
+      if (_coverPath != null) return _coverPath;
+      final retryAfter = _coverRetryAfter;
+      if (_coverFailCount >= _maxCoverRetries ||
+          (retryAfter != null && DateTime.now().isBefore(retryAfter))) {
+        return null;
+      }
+    } else {
+      _resetCoverFailure();
+    }
 
     try {
-      final dir = await getTemporaryDirectory();
-      // 每首歌一个独立文件名：原生按「路径+尺寸」缓存 Bitmap，复用同一路径
-      // 会让切歌后仍显示上一首封面（4x4 大卡复现过）。
-      final safeKey = key.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-      final file = File('${dir.path}/kamusic_widget_cover_$safeKey.jpg');
+      if (raw.startsWith('file://')) {
+        final localFile = File.fromUri(Uri.parse(raw));
+        if (await localFile.exists()) {
+          _deleteOldCover(except: localFile.path);
+          _coverSongKey = key;
+          _coverPath = localFile.path;
+          _ownsCoverFile = false;
+          _resetCoverFailure();
+          return _coverPath;
+        }
+        _coverSongKey = key;
+        _coverPath = null;
+        _ownsCoverFile = false;
+        return null;
+      }
+
+      if (raw.startsWith('content://')) {
+        final albumId = int.tryParse(raw.split('/').last);
+        if (albumId == null || albumId <= 0) {
+          _coverSongKey = key;
+          _coverPath = null;
+          _ownsCoverFile = false;
+          return null;
+        }
+        final bytes = await _localMusicChannel.invokeMethod<Uint8List>(
+          'getAlbumArt',
+          {'albumId': albumId, 'sizePx': 256},
+        );
+        if (bytes != null && bytes.isNotEmpty) {
+          return await _writeTempCover(key, bytes);
+        }
+        _recordCoverFailure(key);
+        return null;
+      }
+
+      var url = CoverService.sized(raw, 512);
+      if (url == null || url.isEmpty) {
+        _coverSongKey = key;
+        _coverPath = null;
+        _ownsCoverFile = false;
+        return null;
+      }
+      if (CoverService.isNeteaseImage(url) && url.startsWith('http://')) {
+        url = 'https://${url.substring(7)}';
+      }
+      final headers = CoverService.isNeteaseImage(url)
+          ? CoverService.imageHeaders
+          : const {'User-Agent': CoverService.imageUserAgent};
       final response = await http
-          .get(
-            Uri.parse(url),
-            headers: {'User-Agent': CoverService.imageUserAgent},
-          )
+          .get(Uri.parse(url), headers: headers)
           .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-        await file.writeAsBytes(response.bodyBytes, flush: true);
-        _deleteOldCover(except: file.path);
-        _coverSongKey = key;
-        _coverPath = file.path;
-        return _coverPath;
+        return await _writeTempCover(key, response.bodyBytes);
       }
     } catch (_) {
-      // 下载失败：本首歌不再重试，避免每次状态变化都发请求。
+      // 网络波动或原生通道暂不可用时记录冷却重试，不阻断文字/播放态同步。
     }
+    _recordCoverFailure(key);
+    return null;
+  }
+
+  Future<String> _writeTempCover(String key, Uint8List bytes) async {
+    final dir = await _tempDirProvider();
+    // 每首歌一个独立文件名：原生按「路径+尺寸」缓存 Bitmap，复用同一路径
+    // 会让切歌后仍显示上一首封面（4x4 大卡复现过）。
+    final safeKey = key.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final file = File('${dir.path}/kamusic_widget_cover_$safeKey.jpg');
+    await file.writeAsBytes(bytes, flush: true);
+    _deleteOldCover(except: file.path);
+    _coverSongKey = key;
+    _coverPath = file.path;
+    _ownsCoverFile = true;
+    _resetCoverFailure();
+    return file.path;
+  }
+
+  void _recordCoverFailure(String key) {
     _coverSongKey = key;
     _coverPath = null;
-    return null;
+    _ownsCoverFile = false;
+    _coverFailCount++;
+    _coverRetryAfter = DateTime.now().add(_coverRetryCooldown);
+  }
+
+  void _resetCoverFailure() {
+    _coverFailCount = 0;
+    _coverRetryAfter = null;
   }
 
   /// 清理上一首的封面文件，避免缓存目录无限增长。
   void _deleteOldCover({required String except}) {
     final old = _coverPath;
-    if (old == null || old == except) return;
+    if (!_ownsCoverFile || old == null || old == except) return;
     try {
       final file = File(old);
       if (file.existsSync()) file.deleteSync();

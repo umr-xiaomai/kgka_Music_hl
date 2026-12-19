@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/macos_system_service.dart';
@@ -39,15 +42,47 @@ class MacosWindowFrame extends StatelessWidget {
   }
 }
 
-class MacosWindowDragArea extends StatelessWidget {
+class MacosWindowDragArea extends StatefulWidget {
   const MacosWindowDragArea({super.key});
 
   @override
+  State<MacosWindowDragArea> createState() => _MacosWindowDragAreaState();
+}
+
+class _MacosWindowDragAreaState extends State<MacosWindowDragArea> {
+  static const _doubleClickWindow = Duration(milliseconds: 320);
+  static const _doubleClickSlop = 12.0;
+
+  DateTime? _lastPrimaryDownAt;
+  Offset? _lastPrimaryDownPos;
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (event.buttons != kPrimaryMouseButton) return;
+    final now = DateTime.now();
+    final prevAt = _lastPrimaryDownAt;
+    final prevPos = _lastPrimaryDownPos;
+    final isDoubleClick =
+        prevAt != null &&
+        prevPos != null &&
+        now.difference(prevAt) <= _doubleClickWindow &&
+        (event.position - prevPos).distance <= _doubleClickSlop;
+    if (isDoubleClick) {
+      _lastPrimaryDownAt = null;
+      _lastPrimaryDownPos = null;
+      unawaited(MacosSystemService.toggleWindowZoom());
+      return;
+    }
+    _lastPrimaryDownAt = now;
+    _lastPrimaryDownPos = event.position;
+    // 在左键按下当帧直接触发，满足 AppKit performDrag(with:) 对 .leftMouseDown 事件的契约。
+    unawaited(MacosSystemService.startWindowDrag());
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.translucent,
-      onPanStart: (_) => MacosSystemService.startWindowDrag(),
-      onDoubleTap: () => MacosSystemService.toggleWindowZoom(),
+      onPointerDown: _onPointerDown,
     );
   }
 }

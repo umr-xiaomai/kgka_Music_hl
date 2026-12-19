@@ -458,56 +458,67 @@ class _DownloadedSongRow extends StatelessWidget {
           : '播放失败，请检查下载文件或网络连接');
     }
 
-    final isCurrent = player.currentSong?.hash == song.hash;
     final colorScheme = Theme.of(context).colorScheme;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onSecondaryTapUp: (details) {
-        final actions = _buildContextActions(context, song, play);
-        if (actions.isNotEmpty) {
-          showDesktopSongContextMenu(
-            context: context,
-            globalPosition: details.globalPosition,
-            song: song,
-            actions: actions,
-          );
-        }
+    return AnimatedBuilder(
+      animation: player,
+      builder: (context, _) {
+        final isCurrent = player.currentSong?.matchesPlaybackTrack(song) == true;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapUp: (details) {
+            final actions = _buildContextActions(context, song, play);
+            if (actions.isNotEmpty) {
+              showDesktopSongContextMenu(
+                context: context,
+                globalPosition: details.globalPosition,
+                song: song,
+                actions: actions,
+              );
+            }
+          },
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 3,
+            ),
+            minVerticalPadding: 8,
+            leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
+            title: Text(
+              song.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: isCurrent
+                  ? TextStyle(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : null,
+            ),
+            subtitle: Text(
+              song.artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.play_circle_fill_rounded),
+                  color: colorScheme.primary,
+                  onPressed: play,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onPressed: () => _showActions(context, song),
+                ),
+              ],
+            ),
+            onTap: play,
+          ),
+        );
       },
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-      minVerticalPadding: 8,
-      leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
-      title: Text(
-        song.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: isCurrent
-            ? TextStyle(color: colorScheme.primary, fontWeight: FontWeight.w600)
-            : null,
-      ),
-      subtitle: Text(
-        song.artist,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.play_circle_fill_rounded),
-            color: colorScheme.primary,
-            onPressed: play,
-          ),
-          IconButton(
-            icon: const Icon(Icons.more_vert_rounded),
-            onPressed: () => _showActions(context, song),
-          ),
-        ],
-      ),
-      onTap: play,
-      ),
     );
   }
 
@@ -636,14 +647,29 @@ class _DownloadedSongRow extends StatelessWidget {
     } else if (Platform.isLinux) {
       await Process.run('xdg-open', [dir]);
     } else if (Platform.isAndroid) {
-      // Android 无法直接打开文件管理器到指定目录，尝试用 file:// URI
-      final uri = Uri.parse('file://$dir');
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        // 回退：尝试 content URI 方式
+      // Android 7+ 禁止直接暴露 file:// URI（FileUriExposedException），
+      // 公共存储目录走带完整编码的 DocumentsContract URI，失败或私有目录时回退复制路径。
+      var opened = false;
+      if (dir.startsWith('/storage/emulated/0')) {
+        final relative = dir
+            .replaceFirst(RegExp(r'^/storage/emulated/0/?'), '')
+            .replaceAll(RegExp(r'/+$'), '');
+        final docId = relative.isEmpty ? 'primary:' : 'primary:$relative';
         final contentUri = Uri.parse(
-          'content://com.android.externalstorage.documents/document/primary:${dir.replaceFirst('/storage/emulated/0/', '')}',
+          'content://com.android.externalstorage.documents/document/${Uri.encodeComponent(docId)}',
         );
-        await launchUrl(contentUri, mode: LaunchMode.externalApplication);
+        try {
+          opened = await launchUrl(
+            contentUri,
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (_) {
+          opened = false;
+        }
+      }
+      if (!opened) {
+        await Clipboard.setData(ClipboardData(text: dir));
+        Toast.info('无法直接打开文件管理器，已复制目录路径');
       }
     }
   }

@@ -102,9 +102,17 @@ class DownloadScheduler {
   }
 
   /// 解析下载地址并自动降级（lossless → high → standard）。
+  /// 云盘歌曲走 [MusicApi.cloudSongUrl]（不参与公共音质降级）；
   /// 无地址或请求异常都尝试下一档；全部档位失败时抛异常。
   Future<({AudioQuality quality, String url})>
   _resolveDownloadUrlWithFallback(Song song, AudioQuality quality) async {
+    if (song.isCloudDrive) {
+      final playUrl = await _api.cloudSongUrl(song);
+      if (playUrl.url.isEmpty) {
+        throw Exception('云盘歌曲暂时没有可下载地址');
+      }
+      return (quality: quality, url: playUrl.url);
+    }
     var effectiveQuality = quality;
     while (true) {
       try {
@@ -613,7 +621,7 @@ class DownloadScheduler {
     final downloadKey = DownloadIndex.keyFor(song);
     final entry = _index.downloads[downloadKey];
     if (entry?.status != DownloadStatus.downloading) return;
-    final transferKey = _service.cacheKeyFor(song, entry!.quality);
+    final transferKey = _service.cacheKeyFor(entry!.song, entry.quality);
     _downloadAttempts.remove(downloadKey);
     _wakeCancelledMetadataWaiters(downloadKey);
     _index.downloads.remove(downloadKey);

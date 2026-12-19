@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -40,15 +42,42 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
   String? _error;
   String _selectedListId = _newPlaylist;
   bool _cancelRequested = false;
+  Completer<void>? _cancelCompleter;
   PlaylistImportProgress _progress = const PlaylistImportProgress();
 
-  List<PlaylistSummary> get _targetPlaylists => widget.auth.playlists
-      .where((p) => p.isCreatedPlaylist && p.listId?.isNotEmpty == true)
-      .toList();
+  List<PlaylistSummary> get _targetPlaylists {
+    final seenIds = <String>{};
+    return widget.auth.playlists
+        .where(
+          (p) =>
+              p.isCreatedPlaylist &&
+              p.listId?.isNotEmpty == true &&
+              seenIds.add(p.listId!),
+        )
+        .toList();
+  }
+
   bool get _busy => _step == _ImportStep.importing;
+
+  void _requestCancel() {
+    if (_cancelRequested) return;
+    _cancelRequested = true;
+    final completer = _cancelCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   @override
   void dispose() {
+    _cancelRequested = true;
+    final completer = _cancelCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
     _controller.dispose();
     _nameController.dispose();
     super.dispose();
@@ -101,6 +130,8 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
       setState(() => _error = '请输入新歌单名称');
       return;
     }
+    final cancelCompleter = Completer<void>();
+    _cancelCompleter = cancelCompleter;
     setState(() {
       _step = _ImportStep.importing;
       _error = null;
@@ -111,6 +142,10 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
     try {
       await widget.auth.waitForSession();
       if (!mounted) return;
+      if (_cancelRequested) {
+        setState(() => _step = _ImportStep.complete);
+        return;
+      }
       if (_selectedListId == _newPlaylist) {
         final previousIds = _targetPlaylists.map((p) => p.listId).toSet();
         await widget.auth.createPlaylist(_nameController.text.trim());
@@ -144,15 +179,38 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
           if (playlist.listId == _selectedListId) target = playlist;
         }
       }
+      if (_cancelRequested) {
+        if (target != null) {
+          try {
+            await widget.auth
+                .refreshImportedPlaylist(target)
+                .timeout(const Duration(seconds: 15));
+          } catch (_) {}
+        }
+        if (mounted) setState(() => _step = _ImportStep.complete);
+        return;
+      }
       if (target == null) throw StateError('未找到目标歌单，请刷新后重新选择');
-      final existing = await widget.api
+      final existingFuture = widget.api
           .playlistSongs(target.id, fetchAll: true)
           .timeout(const Duration(seconds: 30));
+      final cancelSentinel = Object();
+      final existingResult = await Future.any<Object?>([
+        existingFuture,
+        cancelCompleter.future.then<Object?>((_) => cancelSentinel),
+      ]);
+      if (identical(existingResult, cancelSentinel) || _cancelRequested) {
+        unawaited(existingFuture.then<void>((_) {}, onError: (_) {}));
+        if (mounted) setState(() => _step = _ImportStep.complete);
+        return;
+      }
+      final existing = existingResult as List<Song>;
       final progress = await PlaylistImportService(widget.api).import(
         listId: target.listId!,
         tracks: result.importTracks,
         existingHashes: existing.map((song) => song.hash).toSet(),
         shouldCancel: () => !mounted || _cancelRequested,
+        cancelSignal: cancelCompleter.future,
         onProgress: (progress) {
           if (mounted) setState(() => _progress = progress);
         },
@@ -177,6 +235,10 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
         _step = _ImportStep.parsed;
         _error = '导入出错：$e';
       });
+    } finally {
+      if (identical(_cancelCompleter, cancelCompleter)) {
+        _cancelCompleter = null;
+      }
     }
   }
 
@@ -185,6 +247,12 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
     final colors = Theme.of(context).colorScheme;
     final result = _result;
     final tracks = result?.importTracks ?? const <ExternalPlaylistTrack>[];
+    final targets = _targetPlaylists;
+    final effectiveSelectedId =
+        _selectedListId == _newPlaylist ||
+            targets.any((p) => p.listId == _selectedListId)
+        ? _selectedListId
+        : _newPlaylist;
     return PopScope(
       canPop: !_busy,
       child: SafeArea(
@@ -305,7 +373,10 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                 const SizedBox(height: 14),
                 if (_step == _ImportStep.parsed) ...[
                   DropdownButtonFormField<String>(
-                    initialValue: _selectedListId,
+                    key: ValueKey(
+                      '${effectiveSelectedId}_${targets.map((p) => p.listId).join(',')}',
+                    ),
+                    initialValue: effectiveSelectedId,
                     isExpanded: true,
                     decoration: const InputDecoration(labelText: '导入到'),
                     items: [
@@ -313,7 +384,7 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                         value: _newPlaylist,
                         child: Text('新建歌单'),
                       ),
-                      for (final playlist in _targetPlaylists)
+                      for (final playlist in targets)
                         DropdownMenuItem(
                           value: playlist.listId,
                           child: Text(playlist.title),
@@ -322,7 +393,7 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                     onChanged: (id) =>
                         setState(() => _selectedListId = id ?? _newPlaylist),
                   ),
-                  if (_selectedListId == _newPlaylist) ...[
+                  if (effectiveSelectedId == _newPlaylist) ...[
                     const SizedBox(height: 8),
                     TextField(
                       controller: _nameController,
@@ -357,13 +428,13 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                   ),
                   Text(
                     '新增 ${_progress.added} · 已存在 ${_progress.duplicates} · '
-                    '未匹配 ${_progress.unmatched.length} · 失败 ${_progress.failed.length}',
+                    '未匹配 ${_progress.unmatched.length} · '
+                    '${_progress.unconfirmed.isNotEmpty ? '待确认 ${_progress.unconfirmed.length} · ' : ''}'
+                    '失败 ${_progress.failed.length}',
                   ),
                   if (_busy)
                     TextButton(
-                      onPressed: _cancelRequested
-                          ? null
-                          : () => setState(() => _cancelRequested = true),
+                      onPressed: _cancelRequested ? null : _requestCancel,
                       child: Text(_cancelRequested ? '当前请求结束后停止…' : '停止导入'),
                     ),
                   if (_step == _ImportStep.complete) ...[

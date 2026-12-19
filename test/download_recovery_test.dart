@@ -9,6 +9,7 @@ import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/id3_tag_writer.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 class _OfflineApi extends MusicApi {
   _OfflineApi() : super(ApiClient());
@@ -18,6 +19,16 @@ class _OfflineApi extends MusicApi {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
   }) async => throw const SocketException('offline');
+}
+
+class _RejectIndexWrites extends InMemorySharedPreferencesStore {
+  _RejectIndexWrites(super.data) : super.withData();
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) =>
+      key == 'flutter.ka_music_downloads_index'
+          ? Future.value(false)
+          : super.setValue(type, key, value);
 }
 
 void main() {
@@ -62,6 +73,13 @@ void main() {
     service.dispose();
     await root.delete(recursive: true);
   });
+  test('启动扫描保留下载目录内同前缀的用户备份', () async {
+    final backup = await Directory('${dir.path}/.ka_pending_backup').create();
+    final recording = await File('${backup.path}/original.txt').writeAsString('personal');
+    await controller.initialize();
+    expect(await recording.readAsString(), 'personal');
+  });
+
   test('空索引恢复旧文件，可离线播放，重复扫描不重复，清空不删旧歌', () async {
     final old = await seed('歌手-歌曲.mp3');
     await seed(service.fileNameFor(track, quality));
@@ -221,6 +239,28 @@ void main() {
     );
     return file;
   }
+
+  test('重试下载失败后重新关联，平台拒绝写入时保留原索引、文件和重试入口', () async {
+    final file = await legacyWithChangedTime();
+    await controller.initialize();
+    await controller.download(track, quality);
+    final failed = controller.entryFor(track);
+    expect(failed?.status, DownloadStatus.failed);
+    final saved = prefs.getString(key)!;
+    final store = SharedPreferencesStorePlatform.instance;
+    addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+    SharedPreferencesStorePlatform.instance = _RejectIndexWrites({
+      for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!,
+    });
+    await expectLater(controller.relinkLegacyDownloads(), throwsStateError);
+    expect(controller.entryFor(track), same(failed));
+    expect(controller.relinkableCount, 1);
+    expect(prefs.getString(key), saved);
+    expect(await file.exists(), isTrue);
+    SharedPreferencesStorePlatform.instance = store;
+    expect(await controller.relinkLegacyDownloads(), 1);
+    expect(await controller.localPathFor(track, quality), file.path);
+  });
 
   test('仅状态时间变化，确认后恢复离线点播及批量去重，清空保留文件', () async {
     final file = await legacyWithChangedTime();

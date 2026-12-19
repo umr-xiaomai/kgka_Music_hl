@@ -188,6 +188,13 @@
                     <modifierMask key="keyEquivalentModifierMask"/>
                     <menu key="submenu" title="窗口" systemMenu="window" id="Td7-aD-5lo">
                         <items>
+                            <menuItem title="显示主窗口" id="KA3-Wn-003">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="showMainWindowAction:" target="Voe-Tx-rLC" id="KA3-Wn-004"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem isSeparatorItem="YES" id="KA3-Wn-005"/>
                             <menuItem title="关闭窗口（后台播放）" keyEquivalent="w" id="KA3-Wn-001">
                                 <connections>
                                     <action selector="performClose:" target="-1" id="KA3-Wn-002"/>

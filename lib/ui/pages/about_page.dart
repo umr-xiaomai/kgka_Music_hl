@@ -52,11 +52,15 @@ class _AboutPageState extends State<AboutPage> {
   }
 
   Future<void> _openRepository(BuildContext context) async {
-    final opened = await launchUrl(
-      AboutPage._repositoryUri,
-      mode: LaunchMode.externalApplication,
-    );
-    if (!opened) {
+    try {
+      final opened = await launchUrl(
+        AboutPage._repositoryUri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) {
+        Toast.error('无法打开 GitHub 仓库链接');
+      }
+    } catch (_) {
       Toast.error('无法打开 GitHub 仓库链接');
     }
   }

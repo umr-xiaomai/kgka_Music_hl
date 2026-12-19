@@ -265,56 +265,68 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                                     alpha: .3,
                                   ),
                                 ),
-                              Builder(
-                                builder: (context) {
-                                  final entry = folders[index];
-                                  final folder = entry.folder;
-                                  final excluded = widget.localMusic
-                                      .isFolderExcluded(folder);
-                                  return CheckboxListTile(
-                                    value: !excluded,
-                                    onChanged: (checked) =>
-                                        widget.localMusic.setFolderExcluded(
-                                          folder,
-                                          checked != true,
-                                        ),
-                                    controlAffinity:
-                                        ListTileControlAffinity.leading,
-                                    secondary: Icon(
-                                      excluded
-                                          ? Icons.folder_off_rounded
-                                          : Icons.folder_rounded,
-                                      color: excluded
-                                          ? colorScheme.outline
-                                          : colorScheme.primary.withValues(
-                                              alpha: .8,
-                                            ),
-                                    ),
-                                    title: Text(
-                                      _folderDisplayName(folder),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w700,
+                                Builder(
+                                  builder: (context) {
+                                    final entry = folders[index];
+                                    final folder = entry.folder;
+                                    final directlyExcluded = widget.localMusic
+                                        .isFolderExcludedDirectly(folder);
+                                    final inheritedFrom = directlyExcluded
+                                        ? null
+                                        : widget.localMusic
+                                              .excludedAncestorOf(folder);
+                                    final excluded =
+                                        directlyExcluded ||
+                                        inheritedFrom != null;
+                                    final subtitleText = inheritedFrom != null
+                                        ? '已随上级目录「${_folderDisplayName(inheritedFrom)}」排除 · ${entry.count} 首'
+                                        : '$folder · ${entry.count} 首';
+                                    return CheckboxListTile(
+                                      value: !excluded,
+                                      onChanged: inheritedFrom != null
+                                          ? null
+                                          : (checked) => widget.localMusic
+                                                .setFolderExcluded(
+                                                  folder,
+                                                  checked != true,
+                                                ),
+                                      controlAffinity:
+                                          ListTileControlAffinity.leading,
+                                      secondary: Icon(
+                                        excluded
+                                            ? Icons.folder_off_rounded
+                                            : Icons.folder_rounded,
                                         color: excluded
-                                            ? colorScheme.onSurfaceVariant
-                                            : colorScheme.onSurface,
+                                            ? colorScheme.outline
+                                            : colorScheme.primary.withValues(
+                                                alpha: .8,
+                                              ),
                                       ),
-                                    ),
-                                    subtitle: Text(
-                                      '$folder · ${entry.count} 首',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(sheetContext)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            color: colorScheme.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  );
-                                },
-                              ),
+                                      title: Text(
+                                        _folderDisplayName(folder),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          color: excluded
+                                              ? colorScheme.onSurfaceVariant
+                                              : colorScheme.onSurface,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        subtitleText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(sheetContext)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: colorScheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    );
+                                  },
+                                ),
                             ],
                         ],
                       ),

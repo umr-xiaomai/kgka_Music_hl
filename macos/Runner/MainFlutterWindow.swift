@@ -3,6 +3,11 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private static let frameAutosaveKey = "KAMusicMainWindowFrame"
+  private var hideAfterExitingFullScreen = false
+
+  func cancelPendingHideAfterFullScreen() {
+    hideAfterExitingFullScreen = false
+  }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -29,11 +34,25 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
+    // 原生全屏窗口直接 orderOut 会留下纯黑幽灵 Space，先退出全屏再隐藏。
+    if sender.styleMask.contains(.fullScreen) {
+      hideAfterExitingFullScreen = true
+      sender.toggleFullScreen(nil)
+      return false
+    }
     // 关闭主窗口时隐藏而非销毁，保持后台音频和状态栏歌词持续运行；
     // 同时立刻释放屏幕常亮断言，避免后台播放数小时导致显示器无法自动休眠。
     sender.orderOut(nil)
     MacOSPlatformBridge.shared.refreshDisplaySleepAssertion()
     return false
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    if hideAfterExitingFullScreen {
+      hideAfterExitingFullScreen = false
+      self.orderOut(nil)
+    }
+    MacOSPlatformBridge.shared.refreshDisplaySleepAssertion()
   }
 
   // 台前调度收起窗口时，isVisible 仍为 true，也可能不触发 didMiniaturize。

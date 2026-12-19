@@ -85,6 +85,7 @@ class LocalSongIdentity {
     '未知艺人',
     '未知歌手',
     '未知艺术家',
+    '本地音乐',
     '<unknown>',
     'unknown',
   }.contains(value.trim().toLowerCase());

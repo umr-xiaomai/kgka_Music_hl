@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/folder_filter.dart';
 import '../models/music_models.dart';
+import '../services/desktop_cover_cache_io.dart'
+    if (dart.library.js_interop) '../services/desktop_cover_cache_web.dart';
 import '../services/local_lyrics_service.dart';
 import 'download_controller.dart';
 
@@ -96,13 +98,29 @@ class LocalMusicController extends ChangeNotifier {
     notifyListeners();
   }
 
+  String _canonicalDesktopPathKey(String path) {
+    final normalized = path.trim();
+    if (normalized.isEmpty) return normalized;
+    final fold = Platform.isWindows || Platform.isMacOS;
+    try {
+      final file = File(normalized);
+      final parentResolved = file.parent.resolveSymbolicLinksSync();
+      final sep = normalized.lastIndexOf(RegExp(r'[/\\]'));
+      final name = sep >= 0 ? normalized.substring(sep + 1) : normalized;
+      final joined = '$parentResolved${Platform.pathSeparator}$name';
+      return fold ? joined.toLowerCase() : joined;
+    } catch (_) {
+      return fold ? normalized.toLowerCase() : normalized;
+    }
+  }
+
   void _mergeDesktopSongs() {
     if (_downloads == null) {
       _rawSongs = _folderSongs;
     } else {
       final byPath = <String, Song>{
-        for (final song in _downloadSongs) song.id: song,
-        for (final song in _folderSongs) song.id: song,
+        for (final song in _downloadSongs) _canonicalDesktopPathKey(song.id): song,
+        for (final song in _folderSongs) _canonicalDesktopPathKey(song.id): song,
       };
       _rawSongs = byPath.values.toList()
         ..sort((a, b) => a.title.compareTo(b.title));
@@ -167,8 +185,9 @@ class LocalMusicController extends ChangeNotifier {
   bool get isDesktopMode =>
       !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
 
-  bool get isSupportedPlatform =>
-      !kIsWeb && (Platform.isAndroid || isDesktopMode);
+  bool get usesMediaStore => !kIsWeb && Platform.isAndroid;
+
+  bool get isSupportedPlatform => usesMediaStore || isDesktopMode;
 
   bool get hasPermission => _hasPermission;
   List<Song> get songs => _songs;
@@ -198,9 +217,27 @@ class LocalMusicController extends ChangeNotifier {
     ];
   }
 
-  bool isFolderExcluded(String folder) {
+  /// 该目录是否被直接加入排除列表（不含继承自上级目录的排除）。
+  bool isFolderExcludedDirectly(String folder) {
     final normalized = FolderFilter.normalizeFolderPath(folder);
     return normalized != null && _excludedFolders.contains(normalized);
+  }
+
+  /// 若该目录因某个上级目录被排除而继承排除，返回对应上级目录路径（用于展示提示）。
+  String? excludedAncestorOf(String folder) {
+    final normalized = FolderFilter.normalizeFolderPath(folder);
+    if (normalized == null) return null;
+    for (final excluded in _excludedFolders) {
+      if (normalized.startsWith('$excluded/')) {
+        return _folderDisplayNames[excluded] ?? excluded;
+      }
+    }
+    return null;
+  }
+
+  bool isFolderExcluded(String folder) {
+    return isFolderExcludedDirectly(folder) ||
+        excludedAncestorOf(folder) != null;
   }
 
   Future<void> _init() async {
@@ -358,19 +395,35 @@ class LocalMusicController extends ChangeNotifier {
     _songs = FolderFilter.filterSongs(_rawSongs, _excludedFolders);
   }
 
+  int _permissionGeneration = 0;
   bool _requesting = false;
+
+  void _setAudioPermission(bool granted) {
+    if (_hasPermission == granted) return;
+    _hasPermission = granted;
+    _permissionGeneration++;
+    if (!granted) {
+      _isScanning = false;
+      _rawSongs = [];
+      _songs = [];
+      _folderDisplayNames.clear();
+      _albumArtCache.clear();
+      _scanFailed = false;
+    }
+    notifyListeners();
+  }
+
   bool _scanFailed = false;
   bool get scanFailed => _scanFailed;
 
   /// 从系统设置返回时只处理权限变化，避免每次切回前台都扫描媒体库。
   Future<bool> refreshPermission() async {
-    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
+    if (!usesMediaStore || _requesting) return false;
     try {
       final granted =
           await _channel.invokeMethod<bool>('hasPermission') ?? false;
       if (_requesting || granted == _hasPermission) return false;
-      _hasPermission = granted;
-      notifyListeners();
+      _setAudioPermission(granted);
       if (granted) await scanLocalMusic();
       return true;
     } catch (e) {
@@ -385,20 +438,19 @@ class LocalMusicController extends ChangeNotifier {
       notifyListeners();
       return true;
     }
-    if (kIsWeb || !Platform.isAndroid || _requesting) return false;
+    if (!usesMediaStore || _requesting) return false;
     _requesting = true;
     try {
-      _hasPermission =
-          await _channel.invokeMethod<bool>('requestPermission') ?? false;
-      notifyListeners();
-      if (_hasPermission) await scanLocalMusic();
-      return _hasPermission;
+      final granted = await _channel.invokeMethod<bool>('requestPermission') ?? false;
+      _setAudioPermission(granted);
     } catch (e) {
       debugPrint('Error requesting audio permission: $e');
       return false;
     } finally {
       _requesting = false;
     }
+    if (_hasPermission) await scanLocalMusic();
+    return _hasPermission;
   }
 
   Future<bool> scanLocalMusic() async {
@@ -409,12 +461,14 @@ class LocalMusicController extends ChangeNotifier {
       await refresh;
       return result != null && !result.isPartial && !downloadScanIncomplete;
     }
-    if (_isScanning || !Platform.isAndroid || !_hasPermission) return false;
+    if (_isScanning || !usesMediaStore || !_hasPermission) return false;
+    final generation = _permissionGeneration;
     _isScanning = true;
     notifyListeners();
 
     try {
       final List<dynamic> result = await _channel.invokeMethod('getLocalSongs');
+      if (generation != _permissionGeneration) return false;
       final List<Song> list = [];
 
       for (final item in result) {
@@ -422,6 +476,9 @@ class LocalMusicController extends ChangeNotifier {
           final filePath = item['filePath'] as String? ?? '';
           final title = item['title'] as String? ?? '未知歌曲';
           final artist = item['artist'] as String? ?? '未知艺人';
+          final rawAlbum = (item['album'] as String?)?.trim();
+          final albumName =
+              (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null;
           final durationMs = item['duration'] as int?;
 
           if (filePath.isNotEmpty) {
@@ -430,6 +487,7 @@ class LocalMusicController extends ChangeNotifier {
                 id: filePath,
                 title: title,
                 artist: artist,
+                albumName: albumName,
                 hash: filePath,
                 coverUrl: item['albumArtUri'] as String?,
                 duration: durationMs != null
@@ -450,12 +508,15 @@ class LocalMusicController extends ChangeNotifier {
       _scanFailed = false;
       return true;
     } catch (e) {
+      if (generation != _permissionGeneration) return false;
       _scanFailed = true;
       debugPrint('Error scanning local music: $e');
       return false;
     } finally {
-      _isScanning = false;
-      notifyListeners();
+      if (generation == _permissionGeneration) {
+        _isScanning = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -543,6 +604,9 @@ class LocalMusicController extends ChangeNotifier {
         _partialScan = result.isPartial;
         _scanFailed = result.isPartial;
         _mergeDesktopSongs();
+        if (!result.isPartial && coverCacheDir != null) {
+          _pruneOrphanCoverCache(coverCacheDir, _folderSongs);
+        }
         notifyListeners();
       }
       return latest;
@@ -574,7 +638,8 @@ class LocalMusicController extends ChangeNotifier {
 
   /// 获取本地歌曲的专辑封面字节数据（带缓存，Android MediaStore 使用）。
   Future<Uint8List?> getAlbumArt(String albumId) async {
-    if (kIsWeb || !Platform.isAndroid) return null;
+    if (!usesMediaStore || !_hasPermission) return null;
+    final generation = _permissionGeneration;
     if (_albumArtCache.containsKey(albumId)) {
       return _albumArtCache[albumId];
     }
@@ -582,6 +647,7 @@ class LocalMusicController extends ChangeNotifier {
       final bytes = await _channel.invokeMethod<Uint8List>('getAlbumArt', {
         'albumId': int.tryParse(albumId),
       });
+      if (generation != _permissionGeneration) return null;
       if (bytes != null) {
         _albumArtCache[albumId] = bytes;
       }
@@ -672,7 +738,9 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
         // 父目录别名和 Windows 目录联接可能指向同一个目录。
         // 仅按物理目录去重，曲目和排除规则沿用首次扫描的路径。
         final physical = currentDir.resolveSymbolicLinksSync();
-        final key = Platform.isWindows ? physical.toLowerCase() : physical;
+        final key = (Platform.isWindows || Platform.isMacOS)
+            ? physical.toLowerCase()
+            : physical;
         if (visitedDirectories.contains(key)) continue;
         entries = currentDir.listSync(recursive: false, followLinks: false);
         visitedDirectories.add(key);
@@ -734,7 +802,7 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
           if (coverDir != null && meta.pictures.isNotEmpty) {
             final picBytes = meta.pictures.first.bytes;
             if (picBytes.isNotEmpty) {
-              coverUri = _writeCachedCover(coverDir, picBytes);
+              coverUri = writeCachedCover(coverDir.path, picBytes);
             }
           }
         } catch (_) {
@@ -770,31 +838,33 @@ String _fallbackTitleFromFileName(String fileName) {
   return dot > 0 ? fileName.substring(0, dot) : fileName;
 }
 
-String? _writeCachedCover(Directory coverDir, Uint8List bytes) {
-  // FNV-1a 64-bit 轻量哈希按封面字节去重（同专辑共用同一缓存图）。
-  var hash = 0xcbf29ce484222325;
-  final step = bytes.length > 4096 ? bytes.length ~/ 4096 : 1;
-  for (var i = 0; i < bytes.length; i += step) {
-    hash ^= bytes[i];
-    hash = (hash * 0x100000001b3) & 0x7fffffffffffffff;
+void _pruneOrphanCoverCache(String coverCacheDir, List<Song> songs) {
+  final dir = Directory(coverCacheDir);
+  if (!dir.existsSync()) return;
+  final referenced = <String>{};
+  for (final song in songs) {
+    final uri = song.coverUrl;
+    if (uri == null || !uri.startsWith('file://')) continue;
+    try {
+      final path = File.fromUri(Uri.parse(uri)).path;
+      final sep = path.lastIndexOf(Platform.pathSeparator);
+      referenced.add(
+        (sep >= 0 ? path.substring(sep + 1) : path).toLowerCase(),
+      );
+    } catch (_) {}
   }
-  hash ^= bytes.length;
-  final isPng =
-      bytes.length >= 4 &&
-      bytes[0] == 0x89 &&
-      bytes[1] == 0x50 &&
-      bytes[2] == 0x4E &&
-      bytes[3] == 0x47;
-  final ext = isPng ? 'png' : 'jpg';
-  final file = File(
-    '${coverDir.path}${Platform.pathSeparator}cover_${hash.toRadixString(16)}.$ext',
-  );
   try {
-    if (!file.existsSync()) {
-      file.writeAsBytesSync(bytes, flush: false);
+    for (final entity in dir.listSync(followLinks: false)) {
+      if (entity is! File) continue;
+      final path = entity.path;
+      final sep = path.lastIndexOf(Platform.pathSeparator);
+      final name = (sep >= 0 ? path.substring(sep + 1) : path).toLowerCase();
+      if (!name.startsWith('cover_')) continue;
+      if (name.contains('.tmp.') || !referenced.contains(name)) {
+        try {
+          entity.deleteSync();
+        } catch (_) {}
+      }
     }
-    return file.uri.toString();
-  } catch (_) {
-    return null;
-  }
+  } catch (_) {}
 }

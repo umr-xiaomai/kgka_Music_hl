@@ -5,9 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.session.MediaControllerCompat
 import com.ryanheise.audioservice.AudioService
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 小部件收藏按钮：经 MediaSession 自定义动作转发给 Flutter。
@@ -21,47 +24,62 @@ import com.ryanheise.audioservice.AudioService
  */
 class WidgetFavoriteReceiver : BroadcastReceiver() {
 
-    private var browser: MediaBrowserCompat? = null
-
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
         val pendingResult = goAsync()
+        val finished = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var browser: MediaBrowserCompat? = null
+
+        lateinit var timeoutRunnable: Runnable
+        fun finishOnce() {
+            if (!finished.compareAndSet(false, true)) return
+            mainHandler.removeCallbacks(timeoutRunnable)
+            runCatching { browser?.disconnect() }
+            browser = null
+            runCatching { pendingResult.finish() }
+        }
+
+        timeoutRunnable = Runnable { finishOnce() }
+
         val callback = object : MediaBrowserCompat.ConnectionCallback() {
             override fun onConnected() {
                 try {
                     val b = browser ?: return
-                    val controller = MediaControllerCompat(context, b.sessionToken)
+                    val controller = MediaControllerCompat(appContext, b.sessionToken)
                     controller.transportControls.sendCustomAction("toggleFavorite", Bundle.EMPTY)
                 } catch (_: Throwable) {
                     // 会话不可用：忽略本次点击。
                 } finally {
-                    browser?.disconnect()
-                    browser = null
-                    pendingResult.finish()
+                    finishOnce()
                 }
             }
 
             override fun onConnectionSuspended() {
-                browser?.disconnect()
-                browser = null
-                pendingResult.finish()
+                finishOnce()
             }
 
             override fun onConnectionFailed() {
-                browser?.disconnect()
-                browser = null
-                pendingResult.finish()
+                finishOnce()
             }
         }
-        browser = MediaBrowserCompat(
-            context,
-            ComponentName(context, AudioService::class.java),
-            callback,
-            null,
-        )
-        browser?.connect()
+
+        mainHandler.postDelayed(timeoutRunnable, CONNECT_TIMEOUT_MS)
+        try {
+            browser = MediaBrowserCompat(
+                appContext,
+                ComponentName(appContext, AudioService::class.java),
+                callback,
+                null,
+            )
+            browser?.connect()
+        } catch (_: Throwable) {
+            finishOnce()
+        }
     }
 
     companion object {
         const val ACTION = "com.kane.kamusic.widget.ACTION_FAVORITE"
+        private const val CONNECT_TIMEOUT_MS = 5_000L
     }
 }

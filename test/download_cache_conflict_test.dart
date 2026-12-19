@@ -1061,5 +1061,140 @@ void main() {
       expect(await File(sharedPath).exists(), isTrue);
       expect(controller.playCacheEntries.single.filePath, sharedPath);
     });
+
+    test('大小写不同 hash 共用小写缓存键，跨入口取消生效且大小写差异路径受保护不被清缓存误删', () async {
+      final sharedDir = await Directory.systemTemp.createTemp('ka_s1_case_');
+      addTearDown(() => sharedDir.delete(recursive: true));
+      const upperSong = Song(
+        id: 'song_case',
+        hash: '1234567890ABCDEF1234567890ABCDEF',
+        title: '大小写测试',
+        artist: '歌手',
+      );
+      const lowerSong = Song(
+        id: 'song_case',
+        hash: '1234567890abcdef1234567890abcdef',
+        title: '大小写测试',
+        artist: '歌手',
+      );
+
+      final service = _SharedDirDownloadService(
+        downloadRoot: sharedDir,
+        cacheRoot: sharedDir,
+      );
+      addTearDown(service.dispose);
+      expect(
+        service.cacheKeyFor(upperSong, quality),
+        service.cacheKeyFor(lowerSong, quality),
+      );
+
+      // 下载落盘为大写 hash 文件名，旧缓存索引记录为小写 hash 路径且带大写 cacheKey。
+      final downloadFile = File(
+        '${sharedDir.path}${Platform.pathSeparator}${service.fileNameFor(upperSong, quality)}',
+      );
+      await File('test/fixtures/lyrics.mp3').copy(downloadFile.path);
+      final stamp = await service.downloadStamp(downloadFile.path);
+      final lowerCaseCachePath =
+          '${sharedDir.path}${Platform.pathSeparator}${service.fileNameFor(lowerSong, quality)}';
+      expect(downloadFile.path, isNot(lowerCaseCachePath));
+
+      SharedPreferences.setMockInitialValues({
+        'settings.custom_download_dir': sharedDir.path,
+        'ka_music_downloads_index': jsonEncode([
+          {
+            'song': upperSong.toCache(),
+            'quality': quality.apiValue,
+            'filePath': downloadFile.path,
+            'playbackStamp': stamp,
+            'downloadedAt': DateTime.now().toIso8601String(),
+          },
+        ]),
+        'ka_music_play_cache_index': jsonEncode([
+          {
+            'cacheKey': '${upperSong.hash}_${quality.apiValue}',
+            'song': lowerSong.toCache(),
+            'quality': quality.apiValue,
+            'filePath': lowerCaseCachePath,
+            'size': audioBytes.length,
+            'cachedAt': DateTime.now().toIso8601String(),
+          },
+        ]),
+      });
+
+      final controller = DownloadController(service, _TestApi(server.port));
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      if (Platform.isMacOS || Platform.isWindows || Platform.isAndroid) {
+        // 大小写不敏感平台启动时自动剔除冲突缓存项，执行清缓存绝不能误删下载文件。
+        expect(controller.playCacheEntries, isEmpty);
+        await controller.clearPlayCache();
+        expect(await downloadFile.exists(), isTrue);
+        final entry = controller.entryFor(upperSong);
+        expect(entry?.filePath, downloadFile.path);
+        final verifyIndex = DownloadIndex();
+        verifyIndex.downloads[DownloadIndex.keyFor(upperSong)] = entry!;
+        expect(
+          await verifyIndex.isProtectedDownloadPath(
+            lowerCaseCachePath,
+            const [],
+          ),
+          isTrue,
+        );
+        await service.deleteCacheFile(
+          lowerCaseCachePath,
+          isProtected: (p) => verifyIndex.isProtectedDownloadPath(p, const []),
+        );
+        expect(await downloadFile.exists(), isTrue);
+      }
+
+      // 大写 hash 发起的下载，用小写 hash 取消必须能真正终止底层任务。
+      final slowServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => slowServer.close(force: true));
+      final requestArrived = Completer<void>();
+      final holdResponse = Completer<void>();
+      slowServer.listen((req) async {
+        if (!requestArrived.isCompleted) requestArrived.complete();
+        req.response.contentLength = audioBytes.length * 4;
+        req.response.add(audioBytes.sublist(0, 128));
+        await req.response.flush();
+        await holdResponse.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+        try {
+          await req.response.close();
+        } catch (_) {}
+      });
+      final cancelService = _SharedDirDownloadService(
+        downloadRoot: sharedDir,
+        cacheRoot: sharedDir,
+      );
+      addTearDown(cancelService.dispose);
+      final cancelController = DownloadController(
+        cancelService,
+        _TestApi(slowServer.port),
+      );
+      addTearDown(cancelController.dispose);
+      await cancelController.initialize();
+      const cancelUpper = Song(
+        id: 'cancel_case',
+        hash: 'FEDCBA0987654321FEDCBA0987654321',
+        title: '跨入口取消',
+        artist: '歌手',
+      );
+      const cancelLower = Song(
+        id: 'cancel_case',
+        hash: 'fedcba0987654321fedcba0987654321',
+        title: '跨入口取消',
+        artist: '歌手',
+      );
+      final downloadFuture = cancelController.download(cancelUpper, quality);
+      await requestArrived.future;
+      await cancelController.cancelDownload(cancelLower);
+      await downloadFuture;
+      if (!holdResponse.isCompleted) holdResponse.complete();
+      expect(cancelController.entryFor(cancelUpper), isNull);
+    });
   });
 }

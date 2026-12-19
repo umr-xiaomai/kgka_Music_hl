@@ -47,8 +47,11 @@ class MusicAudioHandler extends BaseAudioHandler
   void Function()? _onPlay;
   void Function()? _onSystemPlayStarted;
   Future<void>? Function()? _prepareSystemPlay;
+  Future<void>? Function(Duration position)? _onSeek;
+  Future<void> Function(int index)? _onSkipToQueueItem;
   int _queueIndex = 0;
   Song? _currentSong;
+  Song? get publishedSong => _currentSong;
   Song? _sourceSong;
   bool _bluetoothLyricsTitleSync = false;
 
@@ -82,6 +85,8 @@ class MusicAudioHandler extends BaseAudioHandler
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
     Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
   }) {
     _onNext = onNext;
     _onPrevious = onPrevious;
@@ -89,6 +94,8 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPlay = onPlay;
     _onSystemPlayStarted = onSystemPlayStarted;
     _prepareSystemPlay = prepareSystemPlay;
+    _onSeek = onSeek;
+    _onSkipToQueueItem = onSkipToQueueItem;
   }
 
   void detachTransportControls() {
@@ -98,6 +105,8 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPlay = null;
     _onSystemPlayStarted = null;
     _prepareSystemPlay = null;
+    _onSeek = null;
+    _onSkipToQueueItem = null;
     _gateDecide = null;
     _gateReady = null;
   }
@@ -128,18 +137,18 @@ class MusicAudioHandler extends BaseAudioHandler
   ///
   /// 由应用层注入，读 [AuthController] 的实时状态；
   /// 系统媒体通知（锁屏/状态栏）中的收藏按钮用它渲染图标。
-  bool Function()? _isFavoriteProvider;
+  bool Function(Song)? _isFavoriteProvider;
 
   /// 系统媒体通知收藏按钮被点击时的回调（由应用层注入）。
-  Future<void> Function()? _onFavorite;
+  Future<void> Function(Song)? _onFavorite;
 
   /// 自定义动作名：系统媒体通知收藏按钮触发后经插件转发到 [customAction]。
   static const _favoriteActionName = 'toggleFavorite';
 
   /// 注入收藏能力并立即刷新系统媒体通知。
   void attachFavoriteControl({
-    required bool Function() isFavorite,
-    required Future<void> Function() onToggle,
+    required bool Function(Song) isFavorite,
+    required Future<void> Function(Song) onToggle,
   }) {
     _isFavoriteProvider = isFavorite;
     _onFavorite = onToggle;
@@ -150,22 +159,24 @@ class MusicAudioHandler extends BaseAudioHandler
   void detachFavoriteControl() {
     _isFavoriteProvider = null;
     _onFavorite = null;
-    refreshMediaControls();
+    _lastFavoriteSignature = null;
+    playbackState.add(_playbackStateForEvent(audioPlayer.playbackEvent));
   }
 
-  /// 上次推送到系统媒体通知的收藏签名（歌曲 hash + 是否已收藏）。
+  /// 上次推送到系统媒体通知的收藏签名（歌曲 hash + 音源 + 是否已收藏）。
   String? _lastFavoriteSignature;
 
   /// 收藏/登录/切歌等外部状态变化后刷新系统媒体通知上的控件图标。
   ///
-  /// 仅当收藏签名（歌曲 + 喜欢状态）变化时才推送，避免登录态等高频 notify
+  /// 仅当收藏签名（歌曲 + 音源 + 喜欢状态）变化时才推送，避免登录态等高频 notify
   /// 触发无意义的 MediaSession/通知重建。歌曲切换本身由
   /// playbackEventStream 的 listen 自动重建。
   void refreshMediaControls() {
     if (_isFavoriteProvider == null) return;
     final song = _currentSong;
+    final canFavorite = song != null && song.source == SongSource.kugou;
     final signature =
-        '${song?.hash ?? ''}|${song != null && _isFavoriteProvider!()}';
+        '${song?.hash ?? ''}|${song?.source.name ?? ''}|${canFavorite && _isFavoriteProvider!(song)}';
     if (signature == _lastFavoriteSignature) return;
     _lastFavoriteSignature = signature;
     playbackState.add(_playbackStateForEvent(audioPlayer.playbackEvent));
@@ -176,8 +187,8 @@ class MusicAudioHandler extends BaseAudioHandler
     final provider = _isFavoriteProvider;
     if (provider == null) return null;
     final song = _currentSong;
-    if (song == null) return null;
-    final liked = provider();
+    if (song == null || song.source != SongSource.kugou) return null;
+    final liked = provider(song);
     return MediaControl.custom(
       androidIcon: liked
           ? 'drawable/ic_media_favorite_on'
@@ -193,8 +204,9 @@ class MusicAudioHandler extends BaseAudioHandler
     String name, [
     Map<String, dynamic>? extras,
   ]) async {
-    if (name == _favoriteActionName) {
-      await _onFavorite?.call();
+    final song = _currentSong;
+    if (name == _favoriteActionName && song != null && song.source == SongSource.kugou) {
+      await _onFavorite?.call(song);
     }
     return null;
   }
@@ -241,8 +253,12 @@ class MusicAudioHandler extends BaseAudioHandler
     required List<Song> queueSongs,
     required int queueIndex,
   }) async {
+    await _swapAudioSource(url);
+    // 音源真正切换成功后才发布系统媒体信息与更新「已加载歌曲」：
+    // 若切源失败，保留上一首媒体状态，避免通知栏展示未加载成功的新曲目。
     _currentSong = song;
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
+    _sourceSong = song;
     final currentItem = _mediaItemFor(song);
     final items = queueSongs.map(_mediaItemFor).toList(growable: false);
 
@@ -250,10 +266,7 @@ class MusicAudioHandler extends BaseAudioHandler
       queue.add(items);
     }
     mediaItem.add(currentItem);
-    await _swapAudioSource(url);
-    // 音源真正切换成功后才更新「已加载歌曲」：在此之前 audioPlayer.position
-    // 仍属于上一首，用它写进度会把旧位置错配到新歌上。
-    _sourceSong = song;
+    refreshMediaControls();
   }
 
   /// 切换音源，并且保证不会无限期挂起。
@@ -557,6 +570,15 @@ class MusicAudioHandler extends BaseAudioHandler
     // 在这里确认播放状态能短暂保持；若首次回落，重新激活会话并重试。
     for (var attempt = 0; attempt < 3; attempt++) {
       if (sessionId != _playSessionId) return;
+      if (attempt > 0) {
+        final retryGate = _gateDecide;
+        if (retryGate != null && retryGate(origin) != PlayDecision.allow) {
+          debugPrint(
+            '[KA Music][gate] handler.play retry(${origin.name}) aborted by gate',
+          );
+          return;
+        }
+      }
       try {
         debugPrint(
           '[KA Music][playback] start-attempt=${attempt + 1} '
@@ -570,6 +592,12 @@ class MusicAudioHandler extends BaseAudioHandler
             debugPrint(
               '[KA Music][playback] audio session setActive failed: $e',
             );
+          }
+          if (sessionId != _playSessionId) return;
+          final afterSessionGate = _gateDecide;
+          if (afterSessionGate != null &&
+              afterSessionGate(origin) != PlayDecision.allow) {
+            return;
           }
         }
         if (sessionId != _playSessionId) return;
@@ -633,7 +661,17 @@ class MusicAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> seek(Duration position) async {
+    final externalSeek = _onSeek?.call(position);
+    if (externalSeek != null) {
+      await externalSeek;
+      return;
+    }
     await audioPlayer.seek(position);
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    await _onSkipToQueueItem?.call(index);
   }
 
   @override
@@ -658,15 +696,11 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   ({Uri? uri, Map<String, String>? headers}) _artFor(Song song) {
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      final url = song.coverUrl;
-      return (uri: url == null ? null : Uri.tryParse(url), headers: null);
-    }
     final raw = song.coverUrl?.trim();
     if (raw == null || raw.isEmpty) {
       return (uri: null, headers: null);
     }
-    if (raw.startsWith('file://')) {
+    if (raw.startsWith('content://') || raw.startsWith('file://')) {
       return (uri: Uri.tryParse(raw), headers: null);
     }
     if (raw.startsWith('/')) {

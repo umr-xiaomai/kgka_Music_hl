@@ -33,14 +33,41 @@ Future<DownloadScan> _readDirectories(
   final visited = <String>{};
   // 默认目录和自选目录可能经不同的父目录别名指向同一处。
   // 只用物理目录做比较，继续用原路径展示、播放和记录文件。
-  final resolved = <String, String>{};
-  Future<String> directoryKey(Directory dir) async =>
-      resolved[dir.path] ??= await dir.resolveSymbolicLinks();
+  final caseInsensitive =
+      Platform.isWindows || Platform.isMacOS || Platform.isAndroid;
+  String foldCase(String value) => caseInsensitive ? value.toLowerCase() : value;
+  final knownKeys = known.map(foldCase).toSet();
+  final resolved = <String, String?>{};
+  Future<String> directoryKey(Directory dir) async {
+    final cacheKey = foldCase(dir.path);
+    if (resolved.containsKey(cacheKey)) {
+      final cached = resolved[cacheKey];
+      if (cached != null) return cached;
+      throw FileSystemException('Unresolvable directory', dir.path);
+    }
+    try {
+      final canonical = foldCase(await dir.resolveSymbolicLinks());
+      resolved[cacheKey] = canonical;
+      return canonical;
+    } on FileSystemException {
+      resolved[cacheKey] = null;
+      rethrow;
+    }
+  }
+
+  Future<String?> tryDirectoryKey(Directory dir) async {
+    try {
+      return await directoryKey(dir);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   final occupied = <String, Set<String>>{};
   if (recursive) {
     for (final path in known) {
       final file = File(path);
-      final name = file.uri.pathSegments.last;
+      final name = foldCase(file.uri.pathSegments.last);
       (occupied[name] ??= {}).add(file.parent.path);
     }
   }
@@ -53,7 +80,7 @@ Future<DownloadScan> _readDirectories(
         continue;
       }
       final dir = Directory(path);
-      final key = recursive ? await directoryKey(dir) : path;
+      final key = recursive ? await directoryKey(dir) : foldCase(path);
       if (!visited.add(key)) continue;
       await for (final file in dir.list(followLinks: false)) {
         if (recursive && file is Directory) {
@@ -65,17 +92,19 @@ Future<DownloadScan> _readDirectories(
         }
         if (file is! File ||
             !extensions.hasMatch(file.path) ||
-            !known.add(file.path)) {
+            !knownKeys.add(foldCase(file.path))) {
           continue;
         }
         final name = file.uri.pathSegments.last;
         if (name.startsWith('.')) continue;
         try {
-          final parents = occupied[name];
+          final parents = occupied[foldCase(name)];
           if (parents != null) {
             var indexed = false;
             for (final parent in parents) {
-              if (await directoryKey(Directory(parent)) == key) {
+              // known 中已失效/已卸载的父目录不可能等于当前存在的物理目录，跳过即可，
+              // 不能令有效音频被误判跳过或把本次扫描标为不完整。
+              if (await tryDirectoryKey(Directory(parent)) == key) {
                 indexed = true;
                 break;
               }

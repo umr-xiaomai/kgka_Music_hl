@@ -20,7 +20,11 @@ final class MacOSPlatformBridge: NSObject {
   private var deepLinkReady = false
 
   private var pendingMenuCommands: [String] = []
+  private static let maxPendingMenuCommands = 8
   private var menuChannelReady = false
+  private var mouseMonitor: Any?
+  private var lastLeftMouseDownEvent: NSEvent?
+  private var isFilePanelPresented = false
 
   // Display sleep prevention (IOKit)
   private var displaySleepAssertionID: IOPMAssertionID = 0
@@ -79,9 +83,25 @@ final class MacOSPlatformBridge: NSObject {
       self?.handleMacOSSystemCall(call, result: result)
     }
     self.macosSystemChannel = macosSystem
+
+    if mouseMonitor == nil {
+      mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+        if event.type == .leftMouseDown {
+          self?.lastLeftMouseDownEvent = event
+        } else if event.type == .leftMouseUp {
+          self?.lastLeftMouseDownEvent = nil
+        }
+        return event
+      }
+    }
   }
 
   func cleanup() {
+    if let monitor = mouseMonitor {
+      NSEvent.removeMonitor(monitor)
+      mouseMonitor = nil
+    }
+    lastLeftMouseDownEvent = nil
     desiredKeepScreenOn = false
     refreshDisplaySleepAssertion()
     removeStatusBarLyrics(notifyFlutter: false)
@@ -169,8 +189,13 @@ final class MacOSPlatformBridge: NSObject {
       result(nil)
     case "show":
       if let args = call.arguments as? [String: Any] {
-        currentTitle = (args["title"] as? String) ?? ""
-        currentArtist = (args["artist"] as? String) ?? ""
+        let nextTitle = normalizeMenuBarText((args["title"] as? String) ?? "")
+        let nextArtist = normalizeMenuBarText((args["artist"] as? String) ?? "")
+        if nextTitle != currentTitle || nextArtist != currentArtist {
+          currentLyric = ""
+        }
+        currentTitle = nextTitle
+        currentArtist = nextArtist
       }
       ensureStatusBarLyrics()
       refreshStatusBarDisplay()
@@ -180,7 +205,7 @@ final class MacOSPlatformBridge: NSObject {
       result(nil)
     case "updateLyrics":
       if let args = call.arguments as? [String: Any] {
-        currentLyric = ((args["current"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        currentLyric = normalizeMenuBarText((args["current"] as? String) ?? "")
       }
       refreshStatusBarDisplay()
       result(nil)
@@ -298,20 +323,26 @@ final class MacOSPlatformBridge: NSObject {
   private func refreshStatusBarDisplay() {
     guard let item = statusItem else { return }
 
-    let fallbackTrack = currentTitle.isEmpty
+    let hasTrack = !currentTitle.isEmpty
+    let fallbackTrack = !hasTrack
       ? "KA Music"
       : (currentArtist.isEmpty ? currentTitle : "\(currentTitle) - \(currentArtist)")
 
+    let barFont = item.button?.font ?? NSFont.menuBarFont(ofSize: 12.5)
+    let menuFont = NSFont.menuFont(ofSize: 0)
+
     let displayText: String
     if !currentLyric.isEmpty {
-      displayText = truncateMenuBarText(currentLyric, maxUnits: 34)
+      displayText = truncateMenuBarText(currentLyric, maxWidth: 220, font: barFont)
+    } else if hasTrack {
+      displayText = truncateMenuBarText(fallbackTrack, maxWidth: 185, font: barFont)
     } else {
-      displayText = truncateMenuBarText(fallbackTrack, maxUnits: 28)
+      displayText = "KA Music"
     }
 
     if let button = item.button {
       button.title = " \(displayText)"
-      button.toolTip = fallbackTrack
+      button.toolTip = hasTrack ? fallbackTrack : "KA Music · 暂无播放曲目"
       if #available(macOS 11.0, *) {
         let symbolName = isPlaying ? "music.note" : "pause.fill"
         let icon = NSImage(
@@ -323,23 +354,45 @@ final class MacOSPlatformBridge: NSObject {
       }
     }
 
-    songInfoMenuItem?.title = "♪ \(truncateMenuBarText(fallbackTrack, maxUnits: 44))"
+    songInfoMenuItem?.title = hasTrack
+      ? "♪ \(truncateMenuBarText(fallbackTrack, maxWidth: 280, font: menuFont))"
+      : "♪ 暂无播放曲目"
     playPauseMenuItem?.title = isPlaying ? "暂停" : "播放"
   }
 
-  /// 按视觉宽度截断菜单栏歌词（中文/全角按 2 单位，ASCII 按 1 单位），避免挤占 MacBook 刘海区域。
-  private func truncateMenuBarText(_ text: String, maxUnits: Int) -> String {
-    var units = 0
-    var result = ""
-    for ch in text {
-      let charUnits = ch.unicodeScalars.contains(where: { $0.value > 0x2E7F }) ? 2 : 1
-      if units + charUnits > maxUnits {
-        return result + "…"
-      }
-      units += charUnits
-      result.append(ch)
+  /// 折叠歌词/标题内部换行、制表符和连续空白，避免菜单栏出现错位或空白截断。
+  private func normalizeMenuBarText(_ text: String) -> String {
+    let collapsed = text.replacingOccurrences(
+      of: "\\s+",
+      with: " ",
+      options: .regularExpression
+    )
+    return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// 基于菜单栏实际字体测量像素宽度截断文本，避免挤占 MacBook 刘海区域。
+  private func truncateMenuBarText(_ text: String, maxWidth: CGFloat, font: NSFont) -> String {
+    let attrs: [NSAttributedString.Key: Any] = [.font: font]
+    if (text as NSString).size(withAttributes: attrs).width <= maxWidth {
+      return text
     }
-    return result
+    let ellipsis = "…"
+    let ellipsisWidth = (ellipsis as NSString).size(withAttributes: attrs).width
+    let budget = max(0, maxWidth - ellipsisWidth)
+    let chars = Array(text)
+    var low = 0
+    var high = chars.count
+    while low < high {
+      let mid = (low + high + 1) / 2
+      let candidate = String(chars[0..<mid])
+      if (candidate as NSString).size(withAttributes: attrs).width <= budget {
+        low = mid
+      } else {
+        high = mid - 1
+      }
+    }
+    let prefix = String(chars[0..<low]).trimmingCharacters(in: .whitespaces)
+    return prefix.isEmpty ? ellipsis : prefix + ellipsis
   }
 
   @objc private func onStatusTogglePlay() {
@@ -374,7 +427,15 @@ final class MacOSPlatformBridge: NSObject {
       if self.menuChannelReady, let channel = self.macosSystemChannel {
         channel.invokeMethod("onMenuCommand", arguments: command)
       } else {
-        self.pendingMenuCommands.append(command)
+        // 避免冷启动就绪前重复点击造成无界积压和重放风暴。
+        if self.pendingMenuCommands.last != command {
+          self.pendingMenuCommands.append(command)
+          if self.pendingMenuCommands.count > Self.maxPendingMenuCommands {
+            self.pendingMenuCommands.removeFirst(
+              self.pendingMenuCommands.count - Self.maxPendingMenuCommands
+            )
+          }
+        }
       }
     }
   }
@@ -382,6 +443,7 @@ final class MacOSPlatformBridge: NSObject {
   func showMainWindow() {
     NSApp.activate(ignoringOtherApps: true)
     if let win = window {
+      (win as? MainFlutterWindow)?.cancelPendingHideAfterFullScreen()
       if win.isMiniaturized {
         win.deminiaturize(nil)
       }
@@ -415,7 +477,15 @@ final class MacOSPlatformBridge: NSObject {
         result(NSWorkspace.shared.open(parentURL))
       }
     case "startWindowDrag":
-      if let win = window, let event = NSApp.currentEvent {
+      let leftPressed = (NSEvent.pressedMouseButtons & 1) != 0
+      let candidateEvent =
+        (NSApp.currentEvent?.type == .leftMouseDown ? NSApp.currentEvent : nil)
+        ?? lastLeftMouseDownEvent
+      if leftPressed,
+         let win = window,
+         let event = candidateEvent,
+         event.type == .leftMouseDown,
+         event.window === win {
         win.performDrag(with: event)
       }
       result(nil)
@@ -442,13 +512,20 @@ final class MacOSPlatformBridge: NSObject {
       }
       let fileName = args["fileName"] as? String
       let title = args["title"] as? String
-      let data: Data?
+      let data: Data
       if let typed = args["bytes"] as? FlutterStandardTypedData {
         data = typed.data
       } else if let raw = args["bytes"] as? Data {
         data = raw
       } else {
-        data = nil
+        result(
+          FlutterError(
+            code: "INVALID_ARGS",
+            message: "Missing or invalid bytes argument",
+            details: nil
+          )
+        )
+        return
       }
       presentSavePanel(fileName: fileName, title: title, data: data, result: result)
     default:
@@ -458,6 +535,15 @@ final class MacOSPlatformBridge: NSObject {
 
   private func presentDirectoryPicker(title: String?, result: @escaping FlutterResult) {
     DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      if self.isFilePanelPresented {
+        result(nil)
+        return
+      }
+      self.isFilePanelPresented = true
       let panel = NSOpenPanel()
       panel.canChooseFiles = false
       panel.canChooseDirectories = true
@@ -467,14 +553,15 @@ final class MacOSPlatformBridge: NSObject {
         panel.message = title
         panel.prompt = "选择"
       }
-      let finish: (NSApplication.ModalResponse) -> Void = { response in
+      let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        self?.isFilePanelPresented = false
         if response == .OK, let url = panel.url {
           result(url.path)
         } else {
           result(nil)
         }
       }
-      if let win = self?.window, win.isVisible {
+      if let win = self.window, win.isVisible {
         panel.beginSheetModal(for: win, completionHandler: finish)
       } else {
         finish(panel.runModal())
@@ -485,10 +572,19 @@ final class MacOSPlatformBridge: NSObject {
   private func presentSavePanel(
     fileName: String?,
     title: String?,
-    data: Data?,
+    data: Data,
     result: @escaping FlutterResult
   ) {
     DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      if self.isFilePanelPresented {
+        result(nil)
+        return
+      }
+      self.isFilePanelPresented = true
       let panel = NSSavePanel()
       panel.canCreateDirectories = true
       panel.isExtensionHidden = false
@@ -499,28 +595,32 @@ final class MacOSPlatformBridge: NSObject {
         panel.message = title
         panel.prompt = "导出"
       }
-      let finish: (NSApplication.ModalResponse) -> Void = { response in
+      let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        self?.isFilePanelPresented = false
         guard response == .OK, let url = panel.url else {
           result(nil)
           return
         }
-        if let payload = data {
+        DispatchQueue.global(qos: .userInitiated).async {
           do {
-            try Self.writeFileAtomically(payload, to: url)
+            try Self.writeFileAtomically(data, to: url)
+            DispatchQueue.main.async {
+              result(url.path)
+            }
           } catch {
-            result(
-              FlutterError(
-                code: "WRITE_FAILED",
-                message: error.localizedDescription,
-                details: url.path
+            DispatchQueue.main.async {
+              result(
+                FlutterError(
+                  code: "WRITE_FAILED",
+                  message: error.localizedDescription,
+                  details: url.path
+                )
               )
-            )
-            return
+            }
           }
         }
-        result(url.path)
       }
-      if let win = self?.window, win.isVisible {
+      if let win = self.window, win.isVisible {
         panel.beginSheetModal(for: win, completionHandler: finish)
       } else {
         finish(panel.runModal())

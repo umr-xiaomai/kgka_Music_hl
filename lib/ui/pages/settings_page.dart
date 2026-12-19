@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:permission_handler/permission_handler.dart';
 import '../../services/platform_file_dialog.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
@@ -202,7 +204,13 @@ class SettingsPage extends StatelessWidget {
                             title: '音量均衡',
                             subtitle: '降低各首歌曲音量差异，自动控制音量',
                             value: player.volumeNormalizationEnabled,
-                            onChanged: player.setVolumeNormalizationEnabled,
+                            onChanged: (value) async {
+                              final ok = await player
+                                  .setVolumeNormalizationEnabled(value);
+                              if (!ok && value && context.mounted) {
+                                Toast.info('当前设备或系统版本暂不支持音量均衡');
+                              }
+                            },
                           ),
                         ],
                         if (player.isKeepScreenOnSupported) ...[
@@ -271,8 +279,18 @@ class SettingsPage extends StatelessWidget {
                             value: player.desktopLyricsEnabled,
                             onChanged: (value) async {
                               await player.setDesktopLyricsEnabled(value);
-                              if (!player.desktopLyricsEnabled && value) {
+                              if (!value || !context.mounted) return;
+                              if (!player.desktopLyricsEnabled) {
                                 Toast.error('需要悬浮窗权限才能使用桌面歌词');
+                                return;
+                              }
+                              // 仅在用户主动开启悬浮歌词后申请解锁通知。拒绝也可从设置解锁。
+                              if (defaultTargetPlatform == TargetPlatform.android) {
+                                try {
+                                  await Permission.notification.request();
+                                } on PlatformException catch (error) {
+                                  debugPrint('桌面歌词通知授权未完成: ${error.code}');
+                                }
                               }
                             },
                           ),
@@ -567,74 +585,98 @@ class SettingsPage extends StatelessWidget {
     final controller = TextEditingController(
       text: AppConfig.customBaseUrl ?? '',
     );
+    String? errorText;
 
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('API 服务器地址'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '仅用于酷狗主站，留空使用默认地址。网易云使用独立代理。',
-                style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: const Text('API 服务器地址'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '仅用于酷狗主站，留空使用默认地址，保存后立即生效。网易云使用独立代理。',
+                  style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                  ),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  '默认：${AppConfig.defaultApiBaseUrl}',
+                  style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) {
+                    if (errorText != null) {
+                      setDialogState(() => errorText = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'https://example.com/api',
+                    labelText: 'Base URL',
+                    errorText: errorText,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
               ),
-              const SizedBox(height: 8),
-              Text(
-                '默认：${AppConfig.defaultApiBaseUrl}',
-                style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+              if (AppConfig.hasCustomBaseUrl)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(''),
+                  child: Text(
+                    '恢复默认',
+                    style: TextStyle(
+                      color: Theme.of(dialogContext).colorScheme.error,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  hintText: 'https://example.com/api',
-                  labelText: 'Base URL',
-                ),
+              FilledButton(
+                onPressed: () {
+                  final validationError = AppConfig.validateCustomBaseUrl(
+                    controller.text,
+                  );
+                  if (validationError != null) {
+                    setDialogState(() => errorText = validationError);
+                    return;
+                  }
+                  Navigator.of(dialogContext).pop(controller.text);
+                },
+                child: const Text('保存'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            if (AppConfig.hasCustomBaseUrl)
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(''),
-                child: Text(
-                  '恢复默认',
-                  style: TextStyle(
-                    color: Theme.of(dialogContext).colorScheme.error,
-                  ),
-                ),
-              ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-              child: const Text('保存'),
-            ),
-          ],
         );
       },
     );
+    controller.dispose();
 
     if (result == null || !context.mounted) return;
 
-    await AppConfig.saveCustomBaseUrl(result);
+    try {
+      await AppConfig.saveCustomBaseUrl(result);
+    } on FormatException catch (error) {
+      if (context.mounted) Toast.error(error.message);
+      return;
+    }
     if (!context.mounted) return;
 
     Toast.success(
       AppConfig.hasCustomBaseUrl
-          ? '已切换到 ${AppConfig.customBaseUrl}，重启后生效'
-          : '已恢复默认 API 地址，重启后生效',
+          ? '已切换到 ${AppConfig.customBaseUrl}，已立即生效'
+          : '已恢复默认 API 地址，已立即生效',
     );
   }
 

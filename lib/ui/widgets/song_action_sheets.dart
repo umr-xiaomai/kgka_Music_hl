@@ -106,7 +106,7 @@ Future<void> showDesktopSongContextMenu({
         ),
     ],
   );
-  if (selected != null) {
+  if (selected != null && context.mounted) {
     await selected.onTap();
   }
 }
@@ -115,13 +115,14 @@ Future<void> showSongActionSheet({
   required BuildContext context,
   required Song song,
   required List<SongSheetAction> actions,
-}) {
+}) async {
   final isLandscape = MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height;
   // 左侧滑入弹窗是车机专属交互，普通横屏用标准底部弹窗。
   final isCarMode = isLandscape && ThemeController.instance.carModeEnabled;
 
+  final SongSheetAction? selected;
   if (isCarMode) {
-    return showGeneralDialog<void>(
+    selected = await showGeneralDialog<SongSheetAction>(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Dismiss',
@@ -158,125 +159,129 @@ Future<void> showSongActionSheet({
         );
       },
     );
-  }
+  } else {
+    final gridActions = actions.where((a) => a.isGrid).toList();
+    final listActions = actions.where((a) => !a.isGrid).toList();
 
-  final gridActions = actions.where((a) => a.isGrid).toList();
-  final listActions = actions.where((a) => !a.isGrid).toList();
-
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    backgroundColor: Theme.of(context).colorScheme.surface,
-    builder: (sheetContext) {
-      final colorScheme = Theme.of(sheetContext).colorScheme;
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Song info
-                Row(
-                  children: [
-                    SongArtwork(song: song, size: 52, borderRadius: 10),
-                    const SizedBox(width: 12),
-                    Expanded(
+    selected = await showModalBottomSheet<SongSheetAction>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Song info
+                  Row(
+                    children: [
+                      SongArtwork(song: song, size: 52, borderRadius: 10),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              song.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(sheetContext).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              song.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(sheetContext).textTheme.bodyMedium
+                                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '分享歌曲',
+                        icon: const Icon(Icons.share_outlined),
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          final shareText = '🎵 推荐歌曲：《${song.title}》 - ${song.artist}'
+                              '${song.albumName != null && song.albumName!.isNotEmpty ? '（专辑：${song.albumName}）' : ''}\n'
+                              '来自 KA Music';
+                          Clipboard.setData(ClipboardData(text: shareText));
+                          Toast.success('已复制歌曲分享信息到剪贴板');
+                        },
+                      ),
+                    ],
+                  ),
+                  // Actions card (grid + list in one unified card)
+                  if (gridActions.isNotEmpty || listActions.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Material(
+                      color: colorScheme.surfaceContainer,
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      clipBehavior: Clip.antiAlias,
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            song.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(sheetContext).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            song.artist,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(sheetContext).textTheme.bodyMedium
-                                ?.copyWith(color: colorScheme.onSurfaceVariant),
-                          ),
+                          // Grid actions (icon + text, 3-column grid)
+                          if (gridActions.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 10,
+                                horizontal: 12,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (var row = 0;
+                                      row * 3 < gridActions.length;
+                                      row++)
+                                    Row(
+                                      children: [
+                                        for (var col = 0; col < 3; col++)
+                                          Expanded(
+                                            child: row * 3 + col < gridActions.length
+                                                ? _GridItem(
+                                                    action: gridActions[row * 3 + col],
+                                                  )
+                                                : const SizedBox.shrink(),
+                                          ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ),
+                          // Divider between grid and list
+                          if (gridActions.isNotEmpty && listActions.isNotEmpty)
+                            const Divider(height: 1, indent: 16, endIndent: 16),
+                          // List actions
+                          for (var index = 0;
+                              index < listActions.length;
+                              index++) ...[
+                            _SongActionTile(action: listActions[index]),
+                            if (index != listActions.length - 1)
+                              const Divider(height: 1, indent: 58),
+                          ],
                         ],
                       ),
                     ),
-                    IconButton(
-                      tooltip: '分享歌曲',
-                      icon: const Icon(Icons.share_outlined),
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        final shareText = '🎵 推荐歌曲：《${song.title}》 - ${song.artist}'
-                            '${song.albumName != null && song.albumName!.isNotEmpty ? '（专辑：${song.albumName}）' : ''}\n'
-                            '来自 KA Music';
-                        Clipboard.setData(ClipboardData(text: shareText));
-                        Toast.success('已复制歌曲分享信息到剪贴板');
-                      },
-                    ),
                   ],
-                ),
-                // Actions card (grid + list in one unified card)
-                if (gridActions.isNotEmpty || listActions.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  Material(
-                    color: colorScheme.surfaceContainer,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Grid actions (icon + text, 3-column grid)
-                        if (gridActions.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 10,
-                              horizontal: 12,
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                for (var row = 0;
-                                    row * 3 < gridActions.length;
-                                    row++)
-                                  Row(
-                                    children: [
-                                      for (var col = 0; col < 3; col++)
-                                        Expanded(
-                                          child: row * 3 + col < gridActions.length
-                                              ? _GridItem(
-                                                  action: gridActions[row * 3 + col],
-                                                )
-                                              : const SizedBox.shrink(),
-                                        ),
-                                    ],
-                                  ),
-                              ],
-                            ),
-                          ),
-                        // Divider between grid and list
-                        if (gridActions.isNotEmpty && listActions.isNotEmpty)
-                          const Divider(height: 1, indent: 16, endIndent: 16),
-                        // List actions
-                        for (var index = 0;
-                            index < listActions.length;
-                            index++) ...[
-                          _SongActionTile(action: listActions[index]),
-                          if (index != listActions.length - 1)
-                            const Divider(height: 1, indent: 58),
-                        ],
-                      ],
-                    ),
-                  ),
                 ],
-              ],
+              ),
             ),
           ),
-        ),
-      );
-    },
-  );
+        );
+      },
+    );
+  }
+
+  if (selected != null && context.mounted) {
+    await selected.onTap();
+  }
 }
 
 class _GridItem extends StatelessWidget {
@@ -291,13 +296,7 @@ class _GridItem extends StatelessWidget {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        Navigator.of(context).pop();
-        Future<void>.delayed(
-          const Duration(milliseconds: 120),
-          () => action.onTap(),
-        );
-      },
+      onTap: () => Navigator.of(context).pop(action),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
@@ -345,6 +344,14 @@ Future<void> showAddToPlaylistSheet({
   required AuthController auth,
   required Song song,
 }) async {
+  if (song.source != SongSource.kugou) {
+    Toast.info(
+      song.source == SongSource.local
+          ? '本地歌曲暂不支持添加到歌单'
+          : '其他平台歌曲暂不支持添加到歌单',
+    );
+    return;
+  }
   final playlists = auth.createdPlaylists
       .where((playlist) => playlist.listId?.isNotEmpty == true)
       .toList();
@@ -461,13 +468,7 @@ class _SongActionTile extends StatelessWidget {
       leading: Icon(action.icon, color: color),
       title: Text(action.title, style: TextStyle(color: color)),
       subtitle: action.subtitle == null ? null : Text(action.subtitle!),
-      onTap: () {
-        Navigator.of(context).pop();
-        Future<void>.delayed(
-          const Duration(milliseconds: 120),
-          () => action.onTap(),
-        );
-      },
+      onTap: () => Navigator.of(context).pop(action),
     );
   }
 }
@@ -561,13 +562,7 @@ class _CarGridActionItem extends StatelessWidget {
       borderRadius: BorderRadius.circular(AppRadius.lg),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () {
-          Navigator.of(context).pop();
-          Future<void>.delayed(
-            const Duration(milliseconds: 120),
-            () => action.onTap(),
-          );
-        },
+        onTap: () => Navigator.of(context).pop(action),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
           child: Column(

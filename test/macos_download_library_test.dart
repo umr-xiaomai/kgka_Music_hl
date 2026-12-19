@@ -270,5 +270,33 @@ void main() {
         expect(downloads.downloadEntries.single.discovered, isTrue);
       }
     });
+
+    test('递归扫描忽略 known 中失效父目录的同名记录，合并去重符号链接别名并清理孤儿封面缓存', () async {
+      final songFile = await audio('Downloads/KA Music/sub/same.mp3');
+      final staleParentPath = '${root.path}/deleted_volume/same.mp3';
+      final scan = await scanDownloadFiles(
+        {standard.path},
+        {staleParentPath},
+        recursive: true,
+      );
+      expect(scan.partial, isFalse);
+      expect(scan.songs.map((s) => s.id), [songFile.path]);
+
+      // 通过符号链接别名同时以自定义目录和下载目录引入同一物理文件，合并后仅展示一份。
+      final aliasDir = await Link('${root.path}/alias_ka').create(standard.path);
+      final coverDir = Directory('${root.path}/covers')..createSync(recursive: true);
+      final orphanCover = File('${coverDir.path}/cover_deadbeef.jpg')
+        ..writeAsBytesSync([1, 2, 3]);
+      final local = LocalMusicController(
+        downloads: downloads,
+        desktopDefaultRootsOverride: const [],
+        coverCacheDirOverride: coverDir.path,
+      );
+      addTearDown(local.dispose);
+      await Future.wait([local.initialized, downloads.initialize()]);
+      await local.addFolder(aliasDir.path);
+      expect(local.songs, hasLength(1));
+      expect(orphanCover.existsSync(), isFalse);
+    });
   }, skip: !Platform.isMacOS);
 }

@@ -22,6 +22,7 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   void initState() {
     super.initState();
     _settings = widget.player.desktopLyricsSettings;
+    widget.player.addListener(_onPlayerChanged);
     if (widget.player.isDesktopLyricsStyleSupported) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -32,7 +33,31 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   }
 
   @override
+  void didUpdateWidget(covariant DesktopLyricsSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_onPlayerChanged);
+      widget.player.addListener(_onPlayerChanged);
+      _settings = widget.player.desktopLyricsSettings;
+    }
+  }
+
+  void _onPlayerChanged() {
+    if (!mounted) return;
+    final latest = widget.player.desktopLyricsSettings;
+    if (latest.opacity != _settings.opacity ||
+        latest.locked != _settings.locked ||
+        latest.passthrough != _settings.passthrough ||
+        latest.textColor != _settings.textColor ||
+        latest.backgroundColor != _settings.backgroundColor ||
+        latest.fontSize != _settings.fontSize) {
+      setState(() => _settings = latest);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.player.removeListener(_onPlayerChanged);
     if (widget.player.isDesktopLyricsStyleSupported) {
       widget.player.setDesktopLyricsPreviewVisible(false);
     }
@@ -163,15 +188,12 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
                 icon: Icons.lock_rounded,
                 iconColor: colorScheme.primary,
                 title: '锁定位置',
-                subtitle: '锁定后无法拖动移动歌词悬浮窗',
+                subtitle: _settings.locked
+                    ? '在此关闭即可解锁。已允许通知时也可点「解锁悬浮窗」'
+                    : '锁定后无法拖动歌词悬浮窗',
                 value: _settings.locked,
                 onChanged: (v) => _update(
-                  (s) => s.copyWith(
-                    locked: v,
-                    passthrough: v
-                        ? true
-                        : s.passthrough, // Lock auto-enables passthrough
-                  ),
+                  (s) => s.copyWith(locked: v, passthrough: v),
                 ),
               ),
               _SettingsDivider(),
