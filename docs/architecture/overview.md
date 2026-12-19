@@ -26,7 +26,7 @@
 页面继续使用两个控制器。原导入路径仍导出[下载条目与批次结果](../../lib/models/download_models.dart)和[播放模式、队列来源及进度规则](../../lib/models/playback_state.dart)。
 
 - [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引。
-- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描可以跳过未变化的可用项，点播和恢复原件时仍须核对已有指纹。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
+- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描、点播和下载去重共用文件状态检查，状态变化、缺少状态或恢复原件时核对已有指纹。删除单独核对归属。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
 - [fileSha256](../../lib/services/file_sha256.dart) 计算完整文件的 SHA-256。Android 在无需监测读取停滞时通过后台通道调用系统 MessageDigest，通道未注册时回退到 Dart。Apple 平台优先使用 CommonCrypto。点播校验仍按分块读取进度判断超时，读取失败不授予删除权。
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。

@@ -54,8 +54,11 @@ class DownloadScheduler {
     if (existing?.status == DownloadStatus.downloading) return null;
     if (existing?.status == DownloadStatus.downloaded) {
       final check = await _files.check(existing!);
-      if (check?.matches != false ||
-          !identical(_index.downloads[key], existing)) {
+      if (check == null || !identical(_index.downloads[key], existing)) {
+        return null;
+      }
+      if (check.matches) {
+        _index.recordStamp(key, existing, check.stamp!);
         return null;
       }
       _index.markUnavailable(key, existing);

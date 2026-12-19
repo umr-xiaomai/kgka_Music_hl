@@ -17,12 +17,9 @@ class DownloadFileVerifier {
   final DownloadService _service;
   static const timeout = Duration(milliseconds: 400);
 
-  // null 表示读取异常，不能因此丢弃原记录。目录扫描只复核变化的
-  // 文件；实际点播、确认重复下载和恢复原件时必须核对已有摘要。
-  Future<({bool matches, String? stamp})?> check(
-    DownloadEntry entry, {
-    bool scanning = false,
-  }) async {
+  // null 表示读取异常，保留原记录。只有仍可用、状态未变的同一条记录
+  // 才能复用上次核对结果。删除始终独立核对下载时的归属凭据。
+  Future<({bool matches, String? stamp})?> check(DownloadEntry entry) async {
     final path = entry.filePath!;
     Future<String?> stamp() => _service.downloadStamp(path).timeout(timeout);
     try {
@@ -35,9 +32,7 @@ class DownloadFileVerifier {
       if (ownership == null && playbackDigest == null) {
         return (matches: previous == null || previous == before, stamp: before);
       }
-      if (scanning &&
-          previous == before &&
-          identical(_index.downloads[key], entry)) {
+      if (previous == before && identical(_index.downloads[key], entry)) {
         return (matches: true, stamp: before);
       }
       final matches = ownership != null

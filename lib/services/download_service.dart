@@ -593,6 +593,7 @@ class DownloadService {
 
   /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
   Future<String?> downloadStamp(String path) async {
+    if (await FileSystemEntity.isLink(path)) return null;
     final stat = await File(path).stat();
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
     return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'

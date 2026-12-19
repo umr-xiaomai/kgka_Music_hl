@@ -172,7 +172,7 @@ class DownloadController extends ChangeNotifier {
         final path = entry.filePath!;
         if (!paths.add(path)) ambiguous.add(path);
         final key = item.key;
-        final check = await _files.check(entry, scanning: true);
+        final check = await _files.check(entry);
         if (revision != _scanRevision) return;
         if (check == null) {
           checkFailed = true;
@@ -282,7 +282,10 @@ class DownloadController extends ChangeNotifier {
         download?.filePath != null) {
       final check = await _files.check(download!);
       if (identical(_index.downloads[downloadKey], download)) {
-        if (check?.matches == true) return download.filePath;
+        if (check != null && check.matches) {
+          _index.recordStamp(downloadKey, download, check.stamp!);
+          return download.filePath;
+        }
         if (check != null) {
           _index.markUnavailable(downloadKey, download);
           notifyListeners();
