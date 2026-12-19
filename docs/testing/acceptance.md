@@ -2,6 +2,37 @@
 
 场景编号沿用[播放与下载业务规则](../product/music-flows.md)。本页描述验证方法。每次交付的实际结果随变更记录，不能从用例的存在推定通过。
 
+## 日常回归
+
+在仓库根目录按本次风险选一个入口。首次运行缺少包配置时脚本会安装锁定依赖，后续复用已有配置。依赖或 SDK 改动后用 `bash tool/check.sh` 重新校验。
+
+| 何时使用 | 命令 | 范围 |
+| --- | --- | --- |
+| 日常检查主要操作 | `bash tool/test.sh` | 默认 `flows`，覆盖下表的业务场景 |
+| 只改确定的规则 | `bash tool/test.sh rules` | 音质与焦点、随机轮次、歌词时间轴、目录过滤、曲目信息解析 |
+| 修改模块或共享接口 | `bash tool/test.sh playback downloads` | 可组合 `playback` 播放、`downloads` 下载和本地文件、`library` 账号和歌单、`discovery` 搜索和浏览、`platform` 平台交互、`settings` 设置。相同文件只跑一次 |
+| 检查选取范围 | `bash tool/test.sh --list library` | 只列文件，不启动 Flutter。换成 `--list all` 可核对完整清单 |
+| 验证整个应用 | `bash tool/check.sh` | 锁定依赖、分析、通过 `bash tool/test.sh all` 递归运行全部 Flutter 测试，在 macOS 另跑安装脚本检查 |
+
+只调查一个失败可直接跑对应文件，例如 `flutter test --no-pub test/flows/import_test.dart`。脚本在本地失败时打印失败项与完整临时日志路径。Android、iOS 和 macOS 工作流沿用完整检查，Windows 工作流保留原有的交互专项。交付构建沿用[贡献指南](../../CONTRIBUTING.md)的选项，无需先把各组逐一跑完。
+
+### 默认场景的通过条件
+
+| 入口 | 需要观察到的结果 | 仍需另外确认 |
+| --- | --- | --- |
+| [系统选曲与收藏](../../test/flows/playback_test.dart) | A、B 中插入待播 X，选 X、前进、回退，核对交给引擎的音源。切 B 失败后通知仍为 A，收藏请求和本机收藏都指向 A | 替换音频插件和 HTTP 服务，直接接入收藏回调。实际通知、应用登录守卫和出声需用设备验证 |
+| [取消、重试和离线点歌](../../test/flows/downloads_test.dart) | 回环 HTTP 服务分段传输。取消后无残留，重试后仅有一份成品。关闭服务并重建控制器，清缓存后播放器拿到同一文件。删除后私人歌词和备份字节不变 | 使用临时目录、隔离偏好和模拟音频引擎。进程冷启动、公共目录授权与离线出声见 LOCAL-03 |
+| [收藏](../../test/favorite_feedback_test.dart)与[批量删除](../../test/library_batch_delete_test.dart) | 提交中防重复，失败恢复。旧账号请求晚到不污染新账号。按选中 ID 删除，确认时已切号则不再提交 | 需要隔离账号复核线上列表与多端同步 |
+| [歌单导入](../../test/flows/import_test.dart) | 用页面解析、选择和导入。全局 ID 读曲目、账号内 ID 写入，成功后核对曲数。目标列表不完整时不写，结果未确认时不重复提交。搜索时停止后忽略迟到结果，写入时停止则等本首返回 | HTTP 响应由测试控制。用测试账号核对实际外站歌单和服务端结果 |
+| [桌面歌词](../../test/flows/lyrics_test.dart) | macOS 加入首曲后发送正确曲名。Android 空队列首屏发送两行歌词，返回前台和窗口就绪后恢复，退出设置页要求隐藏 | 通道录制只能确认发出的命令。窗口显示、通知解锁、退出后服务消失需在系统中检查 |
+
+### 维护原则
+
+- 新回归从用户操作或真实调用方开始，断言最终文件、发出的请求、可见页面或交给引擎的音源。只替换测试无法控制的外部边界。可以在隔离副本中复现旧错误，确认失败信息能指向出错的业务结果。
+- 纯规则用有区别的输入和预期。已有场景能捕获同一错误时扩展现有断言。仅在入口、平台行为、失败后果或恢复路径不同的情况下增加独立场景。
+- 等待请求、进度或文件结果。纯定时逻辑使用测试时钟，真实文件和 HTTP 保留实际读写。避免固定睡眠与源码文本匹配。
+- 新文件按业务命名并归入 [test.sh](../../tool/test.sh) 对应专项。跨模块高风险场景放在 `test/flows/`。全量检查直接交给 Flutter 发现测试，即使专项清单漏配仍会运行。
+
 ## 按影响面选择验证
 
 先用原操作重现，记录首个与预期不符的现象。修复后在相同条件下重跑，再检查共享该规则的入口。按下表选择相关行，跨模块改动合并各行要求。
@@ -19,6 +50,16 @@
 ```sh
 flutter test --no-pub test/playlist_download_lifecycle_test.dart test/toast_lifecycle_test.dart
 ```
+
+同一版本在 macOS 验收 Android 和 macOS 时，运行一次 `bash tool/check.sh --apk --macos`。两个构建各自校验，公共检查只跑一遍。
+
+### 业务边界回归
+
+- 用设备媒体中心复核待播选曲。切源失败后分别点通知和小部件收藏，确认刷新后的收藏与通知标题一致。
+- 在隔离下载目录留下带个人文件的 `.ka_pending_backup`，重启后核对内容。对重新关联的索引写入返回 `false`，应能直接重试，原文件保留。见[下载恢复测试](../../test/download_recovery_test.dart)。
+- Android 13 及以上，空队列下从「设置 → 桌面歌词 → 歌词设置」打开预览。确认两行示例，切后台再返回时仍可见。锁定后用两条独立路径复验。拒绝通知时在设置关闭「锁定位置」，允许通知时从展开的桌面歌词通知点「解锁悬浮窗」。两次都要确认锁定和触摸穿透开关关闭、浮窗可拖动。退出预览后系统窗口和歌词服务均消失。
+- Android 媒体库单独撤回音频读取权限再授予，检查旧扫描不能覆盖新结果。
+- 在已有收藏时让后续全量请求重复返回同一页或提前结束，确认旧收藏仍可用，未发布不完整缓存。见[歌单测试](../../test/playlist_sync_test.dart)。
 
 ## Android、iOS、Windows 与 macOS 共用播放回归
 
@@ -95,6 +136,16 @@ macOS 分栏播放页按[歌词交互回归](../../test/player_interaction_test.
 用[网络回归](../../test/network_contract_test.dart)和[会话回归](../../test/session_cleanup_test.dart)验证连接停滞、旧响应晚到和账号不一致。用[点歌回归](../../test/source_change_queue_test.dart)模拟无损无地址、高品质报错，标准音质应能播放且用户偏好不变。下载列表按[组件测试](../../test/download_page_test.dart)检查部分扫描、重新扫描与点歌失败提示。
 
 在隔离账号下冷启动 `kgka://search?keyword=雨`，登录完成后应打开一次结果页，不自动播放。已登录时从播放页重复，核对返回栈和当前曲目。无关键词时只打开输入框。另按[长键测试](../../test/rhythm_hold_test.dart)分别检查提前松手、系统取消、第二根手指和按到尾端。跨平台条件见[平台验收](../architecture/storage-and-platforms.md)。
+
+**Android 系统深链**　在隔离模拟器上用测试账号和本地歌曲，暂停后退到后台，记录曲名、位置和播放态。以下命令中 `SERIAL` 是测试设备序列号，`PKG` 是测试包名。仅在该设备上结束测试应用进程。
+
+```sh
+adb -s "$SERIAL" shell am force-stop "$PKG"
+adb -s "$SERIAL" shell am start -W -a android.intent.action.VIEW -d 'kgka://player' "$PKG"
+adb -s "$SERIAL" shell dumpsys media_session
+```
+
+冷启动后应显示原曲播放页，暂停位置保留。返回后进入设置，再执行第二条命令，播放页应出现在设置上方，按一次返回仍在设置。另从系统媒体卡片切歌并收藏，对照歌名和服务端写入的 hash。外部 `kgka://favorite` 不应产生写入。[组件测试](../../test/deep_link_test.dart)从 Dart 回调开始，无法发现系统默认路由与原生通道同时分发同一 Intent 的问题。
 
 ### 歌单写入
 

@@ -33,6 +33,7 @@
   - **收藏专辑**：非我喜欢，且 `sourceGlobalId` 为空。
   - **自建歌单**：非收藏专辑，优先按 `type == 0`（自建）/ `type == 1`（收藏），其次按 `isDefault == 0 || 1`，最后比对 `creatorUserId == currentUserId`。
   - **收藏歌单**：其余非我喜欢、非收藏专辑、非自建的条目。
+- 歌单曲目全量读取按过滤前行数判定进度。响应重复、行数或偏移矛盾、达到上限仍未结束时，保留原有收藏和完整缓存，停止依赖该结果的导入。批量删除只在确认时的会话中执行。
 - **防接口闪空保护**：刷新用户歌单若返回空列表，累计空响应计数；连续空次数 `< 2` 且本地有缓存时回退旧缓存，连续 2 次为空才清空缓存。用户主动删除歌单时绕过该保护，直接更新列表与缓存并失效对应歌单详情缓存。
 - **喜欢 / 取消喜欢**：仅 `SongSource.kugou` 支持，单曲防重入并先做乐观更新。取消喜欢需传入歌单内 `fileid`（区别于 `mixsongid`），按「调用方传入曲目 → 本地缓存映射 → 拉取我喜欢全量歌单查找」顺序获取。
 
@@ -118,7 +119,7 @@
 - **去重、写入与中断恢复**：
   - 导入前拉取目标自建歌单全量曲目（超时 30 秒），以 `hash.toLowerCase()` 去重；新建歌单后通过刷新前后的 `listId` 差集定位新建歌单。
   - 写歌单接口逐首提交且**不设超时**，避免客户端超时误重试造成重复写入。
-  - 导入中锁定弹窗防误关闭；点击「停止导入」在当前单曲完成后终止。完成后分别列出新增、已存在、未匹配、请求失败和写入待确认。结果不明的曲目不计为失败或成功，同批遇到相同 hash 也不再写入。先刷新核对，重新导入时再读取目标歌单去重。
+  - 导入中锁定弹窗防误关闭。点击「停止导入」时，若正在读取目标曲目或搜索，结束等待并忽略迟到结果。若已发出写入请求，等本首结果明确或转为待确认后停止，不再处理下一首。完成后分别列出新增、已存在、未匹配、请求失败和写入待确认。结果不明的曲目不计为失败或成功，同批遇到相同 hash 也不再写入。先刷新核对，重新导入时再读取目标歌单去重。
 
 ### 4.2 歌单排序、导出与分享
 
@@ -132,9 +133,9 @@
 
 | 模块 | 入口与核心文件 | 关键业务规则与边界 |
 | --- | --- | --- |
-| Deep Link | [DeepLinkService](../../lib/services/deep_link_service.dart) | 仅响应 `kgka://`：`play`（搜酷狗首曲，经外部链接防外放检查）、`control`（`play`/`pause`/`toggle`/`next`/`prev`）、`player`（拉起播放页）、`favorite`（冷启动最多轮询 5 秒等待队列与登录恢复后切换喜欢）。`kgka://search?keyword=...` 在登录恢复后打开搜索结果，不触发播放。无关键词时打开搜索输入页 |
-| 桌面小部件 | [WidgetSyncService](../../lib/services/widget_sync_service.dart) | 监听播放与登录状态，120ms 防抖推送，播放中每 15 秒补推进度；封面按曲目独立临时文件写入并清理旧图，单曲下载失败不再重试 |
-| 桌面歌词 | [DesktopLyricsService](../../lib/services/desktop_lyrics_service.dart) / [设置页](../../lib/ui/pages/desktop_lyrics_settings_page.dart) | 仅 Android；开启前校验悬浮窗权限，无权限自动回退并跳转授权。满足「开关开 + (设置预览中 或 有曲且应用在后台且未被本次手动关闭)」时展示；回到前台重置手动关闭标记。开启位置锁定时强制开启触摸穿透 |
+| Deep Link | [DeepLinkService](../../lib/services/deep_link_service.dart) | 仅响应 `kgka://`：`play`（搜酷狗首曲，经外部链接防外放检查）、`control`（`play`/`pause`/`toggle`/`next`/`prev`）、`player`（拉起播放页）、外部 `favorite` 请求一律拒绝。`kgka://search?keyword=...` 在登录恢复后打开搜索结果，不触发播放。无关键词时打开搜索输入页 |
+| 桌面小部件 | [WidgetSyncService](../../lib/services/widget_sync_service.dart) | 监听播放与登录状态，120ms 防抖推送，播放中每 15 秒补推进度；封面按曲目独立临时文件写入并清理旧图，封面请求失败后限次冷却重试。小部件和系统通知展示、收藏同一首已发布的歌曲，切源失败时沿用上一首 |
+| 桌面歌词 | [DesktopLyricsService](../../lib/services/desktop_lyrics_service.dart) / [设置页](../../lib/ui/pages/desktop_lyrics_settings_page.dart) | macOS 在状态栏显示。Android 开启前校验悬浮窗权限，无权限自动回退并跳转授权。满足「开关开 + (设置预览中 或 有曲且应用在后台且未被本次手动关闭)」时展示；回到前台重置手动关闭标记。主动开启 Android 悬浮歌词后可授权通知。锁定位置时强制开启触摸穿透。通过「解锁悬浮窗」通知操作或在设置关闭锁定时，同时关闭穿透以恢复拖动。拒绝通知仍可使用歌词和设置页解锁 |
 | 蓝牙歌词 / SuperLyric | [BluetoothLyricsService](../../lib/services/bluetooth_lyrics_service.dart) / [SuperLyricService](../../lib/services/super_lyric_service.dart) | 仅 Android；蓝牙歌词广播并可选同步至 AVRCP 标题（关闭时发空歌词清残留；回前台 300ms 及路由变化 0/900ms 补发）。SuperLyric 对接 Xposed API，发送逐字绝对时间戳，暂停或无歌词发停止信号 |
 | 音效与均衡器 | [AudioEffectsService](../../lib/services/audio_effects_service.dart) | 仅 Android；随 `androidAudioSessionId` 自动绑定。10 段均衡器（`-1200 ~ +1200 mB`）含 7 个预设，手动微调切自定义，硬件频段数不一致时线性重采样；另含低音增强（`0 ~ 1.0`）与音量均衡 |
 | 应用内更新 | [AppUpdateService](../../lib/services/app_update_service.dart) / [关于页](../../lib/ui/pages/about_page.dart) | 仅 Android；首页启动自动检查，强制更新弹窗不可关闭，非强制展示可关闭横幅。版本号提取数字与 `AppConfig.appVersionCode` 比较，点击下载拉起外部浏览器，无内置安装器 |

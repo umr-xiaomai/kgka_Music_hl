@@ -42,11 +42,14 @@
 
 从目标分支的最新已确认提交创建短分支。独立功能分别提交。若基于尚未合入的功能分支开发，PR 明示父分支与合入顺序，先对父分支审查，父项合入后再核对最终目标的完整差异。不要把相邻分支的变更一起带入无关修复。
 
-在仓库根目录运行以下命令。环境版本见 [Android CI](.github/workflows/flutter-ci.yml)。修改依赖时先更新并审阅 `pubspec.lock`，再执行锁文件检查。
+日常改动从仓库根目录运行 `bash tool/test.sh`，先验证关键业务场景。只改一项规则可直接跑对应文件或 `bash tool/test.sh rules`。涉及多个模块时合并运行，例如 `bash tool/test.sh playback downloads`。加 `--list` 可先看选中的文件。完整分组、模拟边界与设备验收见[测试与验收](docs/testing/acceptance.md)。
+
+交付前按目标选择下面一条命令，公共检查会自动发现全部 Flutter 测试。环境版本见 [Android CI](.github/workflows/flutter-ci.yml)。修改依赖时先更新并审阅 `pubspec.lock`，再执行锁文件检查。
 
 ```bash
 bash tool/check.sh
 bash tool/check.sh --apk
+bash tool/check.sh --apk --macos
 ```
 
-第一条安装锁定依赖、静态分析并运行 Flutter 测试。第二条包含第一条，还会构建并校验 Android APK，无需连续执行两次。按[验收指南](docs/testing/acceptance.md)补充对应平台和入口的验证。提交前运行 `git diff --check`，检查暂存内容，排除密钥、登录信息、用户数据、本机配置、临时产物和无关格式化。
+第一条安装锁定依赖、静态分析并运行 Flutter 测试。第二条包含第一条，还会构建并校验 Android APK，无需连续执行两次。在 macOS 上同时交付两端时只运行第三条，公共检查执行一次，再分别构建和校验 APK 与 macOS 应用。按[验收指南](docs/testing/acceptance.md)补充对应平台和入口的验证。提交前运行 `git diff --check`，检查暂存内容，排除密钥、登录信息、用户数据、本机配置、临时产物和无关格式化。

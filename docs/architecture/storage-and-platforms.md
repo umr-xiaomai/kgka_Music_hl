@@ -56,7 +56,7 @@
 
 ## 3. 原生 MethodChannel 契约表
 
-当前仓库共定义 **13 条**自定义 `MethodChannel`（无 `EventChannel` / `BasicMessageChannel`）：10 条活跃 Android 通道（其中 3 条在 macOS 上已有原生实现）、1 条未调用的 Android 遗留通道、1 条 Windows 通道、1 条 macOS 专属系统通道；iOS / Linux / Web 无自定义通道。
+当前仓库共定义 **12 条**自定义 `MethodChannel`（无 `EventChannel` / `BasicMessageChannel`）：10 条 Android 通道（其中 3 条在 macOS 上已有原生实现）、1 条 Windows 通道、1 条 macOS 专属系统通道；iOS / Linux / Web 无自定义通道。
 
 | 通道名 | 方向 | 方法与关键参数 / 返回值 | Dart 侧 | 原生侧 | 支持平台 |
 | --- | --- | --- | --- | --- | --- |
@@ -67,14 +67,14 @@
 | `kgka_music_hl/device` | Dart → Native | `isAutomotive()` → `bool` | [device_info_service.dart](../../lib/services/device_info_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
 | `kgka_music_hl/audio_effects` | Dart → Native | `getEqualizerConfig({audioSessionId})`；`configureEqualizer({audioSessionId, enabled, levels})`；`configureBassBoost({audioSessionId, enabled, strength})`；`configureVolumeNormalization({audioSessionId, enabled})`（API 28+） | [audio_effects_service.dart](../../lib/services/audio_effects_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
 | `kgka_music_hl/local_music` | Dart → Native | `hasPermission()`、`requestPermission()`、`getLocalSongs()`、`getAlbumArt({albumId})` | [local_music_controller.dart](../../lib/controllers/local_music_controller.dart)、[artwork.dart](../../lib/ui/widgets/artwork.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android（桌面端走纯 Dart 目录扫描 + `audio_metadata_reader`） |
-| `kgka_music_hl/desktop_lyrics` | 双向 | Dart→Native: `checkPermission`、`requestPermission`、`show`、`hide`、`updateLyrics`、`updatePlayState`、`isVisible`、`updateKaraokeProgress`、`updateSettings`、`setAppForeground`<br>Native→Dart: `onVisibilityChanged({visible, userClosed})` | [desktop_lyrics_service.dart](../../lib/services/desktop_lyrics_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) ↔ `LyricsOverlayService.kt`；[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift)（`NSStatusItem`） | Android（悬浮窗）、macOS（顶部状态栏实时歌词） |
+| `kgka_music_hl/desktop_lyrics` | 双向 | Dart→Native: `checkPermission`、`requestPermission`、`show`、`hide`、`updateLyrics`、`updatePlayState`、`isVisible`、`updateKaraokeProgress`、`updateSettings`、`setAppForeground`<br>Native→Dart: `onVisibilityChanged({visible, userClosed})`、`onSettingsChanged({locked, passthrough})`。Android 的 `show` 随标题和歌手发送 `current`、`next`、`isPlaying`，窗口可见后再同步最新歌词与进度 | [desktop_lyrics_service.dart](../../lib/services/desktop_lyrics_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) ↔ `LyricsOverlayService.kt`；[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift)（`NSStatusItem`） | Android（悬浮窗）、macOS（顶部状态栏实时歌词） |
 | `kgka_music_hl/macos_system` | 双向 | Dart→Native: `ready`、`revealInFinder({path})`、`startWindowDrag`、`toggleWindowZoom`、`showMainWindow`、`pickDirectory({title?})`、`saveFile({fileName, bytes, title?})`<br>Native→Dart: `onMenuCommand(command)` | [macos_system_service.dart](../../lib/services/macos_system_service.dart) ↔ [platform_file_dialog.dart](../../lib/services/platform_file_dialog.dart) | [MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift)（含 `NSOpenPanel` / `NSSavePanel`） | 仅 macOS |
 | `kgka_music_hl/super_lyric` | Dart → Native | `isAvailable`、`registerPublisher`、`unregisterPublisher`、`sendLyric(...)`、`sendStop`、`debugState` | [super_lyric_service.dart](../../lib/services/super_lyric_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt)（`SuperLyricApi:3.4`） | 仅 Android |
 | `kgka_music_hl/bluetooth_lyrics` | Dart → Native | `broadcastMetaChanged(...)`（5 类广播）、`broadcastPlayStateChanged(...)`（3 类广播） | [bluetooth_lyrics_service.dart](../../lib/services/bluetooth_lyrics_service.dart) | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android |
 | `kgka_music_hl/short_path` | Dart → Native | `getShortPath({path})` → `{path}`（Win32 `GetShortPathNameW`） | [local_playback_path.dart](../../lib/services/local_playback_path.dart) | [short_path.cpp](../../windows/runner/short_path.cpp) | 仅 Windows |
-| `kgka_music_hl/update`（**未调用**） | Dart → Native | `downloadAndInstallApk({url, fileName?})` | 无 Dart 调用方（现改用 `url_launcher`） | [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) | 仅 Android 原生遗留代码 |
 
-- **补充回调机制**：Android 小部件收藏按钮通过 `WidgetFavoriteReceiver.kt` 连接 `AudioService` 发送 `MediaSession` 自定义动作 `"toggleFavorite"`，由 [MusicAudioHandler.customAction](../../lib/services/music_audio_handler.dart) 转发回 [main.dart](../../lib/main.dart) 切换喜欢。
+- Android 的桌面歌词使用独立前台通知。开启悬浮歌词时才请求通知授权。通知不可见时仍可在歌词设置页解除位置锁定并恢复触摸。更新入口使用外部浏览器，旧版 APK 安装通道已移除。
+- **补充回调机制**：Android 小部件收藏按钮通过 `WidgetFavoriteReceiver.kt` 连接 `AudioService` 发送 `MediaSession` 自定义动作 `"toggleFavorite"`，由 [MusicAudioHandler.customAction](../../lib/services/music_audio_handler.dart) 转发回 [main.dart](../../lib/main.dart) 对媒体会话已发布的酷狗歌曲切换喜欢。
 
 ---
 
@@ -99,4 +99,4 @@
 
 - macOS 检查非沙盒配置（[Release.entitlements](../../macos/Runner/Release.entitlements)）、[Info.plist](../../macos/Runner/Info.plist) 的 ATS 与 `kgka://` 声明，使用 `bash tool/check.sh --macos` 与 `bash tool/package_macos_dmg.sh` 构建并校验 Ad-hoc 签名；个人分发用户可通过 `tool/install_macos.sh`（支持 `--cn` 国内镜像加速）或 `xattr -cr "/Applications/KA Music.app"` 放行后，实机复验登录、酷狗 HTTP 源/网易云封面控制中心、状态栏歌词、窗口隐藏保活与访达定位。
 - Linux 在安装 libmpv 且有会话 D-Bus 的桌面运行。确认前台播放、暂停、切歌、系统 MPRIS 控件和本地文件。仅 Linux 注册 [just_audio_media_kit](https://pub.dev/packages/just_audio_media_kit)，Windows 仍使用原后端。
-- Web 运行 `flutter build web --no-wasm-dry-run`，通过 HTTP 服务打开构建目录。浏览器只使用在线播放入口，队列和数据缓存回退到偏好存储。隐藏依赖本机路径的音乐库、下载、自定义背景和日志文件导出。联网部署要求见[接口边界](../api/contracts.md)。
+- Web 运行 `flutter build web --no-wasm-dry-run`，通过 HTTP 服务打开构建目录。桌面封面缓存按平台条件导入，[本机实现](../../lib/services/desktop_cover_cache_io.dart)保留原文件名算法，[浏览器实现](../../lib/services/desktop_cover_cache_web.dart)不访问本机路径。浏览器只使用在线播放入口，队列和数据缓存回退到偏好存储。隐藏依赖本机路径的音乐库、下载、自定义背景和日志文件导出。联网部署要求见[接口边界](../api/contracts.md)。

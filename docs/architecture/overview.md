@@ -35,7 +35,7 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 
 ## 播放队列与播放确认
 
-[PlaybackQueue](../../lib/core/playback_queue.dart) 保存来源列表、待播、最近 500 个播放步骤和历史游标。每个步骤记住来源位置，外部临时曲只在作为当前曲时加入展示列表。给系统媒体会话发布队列时再把待播歌曲放到当前项后面。[ShuffleCycle](../../lib/core/shuffle_cycle.dart) 预选下一项，补全只加入新曲目，确认起播后再扣除。
+[PlaybackQueue](../../lib/core/playback_queue.dart) 保存来源列表、待播、最近 500 个播放步骤和历史游标。每个步骤记住来源位置，外部临时曲只在作为当前曲时加入展示列表。给系统媒体会话发布队列时再把待播歌曲放到当前项后面。系统选曲使用同一插入规则还原播放步骤。系统通知和小部件按 `MusicAudioHandler.publishedSong` 展示及收藏歌曲，加载中的选曲由播放器界面单独展示。[ShuffleCycle](../../lib/core/shuffle_cycle.dart) 预选下一项，补全只加入新曲目，确认起播后再扣除。
 
 PlayerController 选择目标后先更新界面。音源、播放请求和意图仍匹配且引擎已起播时才确认步骤。切歌失败保留待播，重试时核对已加载歌曲。系统媒体键与外部深链各自保留来源，切歌前和起播前都检查播放限制。进度流不改变队列。来源补全沿用进页请求，只在点击时的来源列表仍有效时应用。用户单删或清空会取消旧来源的重建，切歌本身不触发整单拉取。
 
@@ -63,7 +63,7 @@ PlayerController 选择目标后先更新界面。音源、播放请求和意图
 
 仓库按页面、控制器、服务、基础库组织。实际调用还包括以下路径，评估影响时不能只沿目录层次查找。全部 MethodChannel 契约与六平台支持状态见[存储与平台矩阵](storage-and-platforms.md)。
 
-- [DeepLinkService](../../lib/services/deep_link_service.dart) 直接使用控制器和提示组件。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
+- Android 的 `kgka://` 由 `MainActivity` 通过 `getInitialLink` 或 `onDeepLink` 交给 [DeepLinkService](../../lib/services/deep_link_service.dart)。[清单](../../android/app/src/main/AndroidManifest.xml)在 Activity 上关闭 Flutter 默认深链导航，避免同一 Intent 再次改变页面栈。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
 - Android [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) 注册本地音乐、深链、小部件、音效和歌词等通道。媒体库查询由控制器发起，本地封面组件也使用 `local_music` 通道。更改通道名或参数要核对原生接收端和所有 Dart 调用方。[小部件通道测试](../../test/widget_sync_service_test.dart)检查通道名，设备上的实际刷新另需验证。
 - Windows [LocalPlaybackPath](../../lib/services/local_playback_path.dart) 为非 ASCII 路径尝试[原生短路径](../../windows/runner/short_path.cpp)和临时别名。Android 的文件权限与 Windows 的路径兼容要分开验收。其他平台的能力以对应实现和运行证据为准。
 

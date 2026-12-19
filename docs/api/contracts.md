@@ -84,7 +84,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `userPlaylistsAll` | GET × N | `/user/playlist` | `page`(1..10), `pagesize`(100) | 2 | 缓存 `cache_user_playlists_<uid>`（TTL 24h）及旧偏好键；[AuthController](../../lib/controllers/auth_controller.dart) |
 | `playlistInfo` | GET | `/playlist/detail` | `ids` | 2 | 缓存 `cache_playlist_<id>`（TTL 24h）；[PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
-| `playlistSongPage` / `playlistSongs` | GET | `/playlist/track/all` | `id`, `page`, `pagesize`（全量拉取每页 200） | 2 | 缓存 `cache_playlist_<id>` / `_full`（TTL 24h）；歌单页、播放恢复、收藏同步、导入去重（30s 超时） |
+| `playlistSongPage` / `playlistSongs` | GET | `/playlist/track/all` | `id`, `page`, `pagesize`（全量拉取每页 200，最多 100 页，重复页或未完成时抛出异常） | 2 | 缓存 `cache_playlist_<id>` / `_full`（TTL 24h）；歌单页、播放恢复、收藏同步、导入去重（30s 超时） |
 | `playlistSongsForExport` | GET × N | `/playlist/track/all` | 每页 200；多页时末次复查 `page=1, pagesize=1` | 2 | 严格核对 `status`、`error_code`、`count`、`begin_idx` 与 `list_ver`，防止导出中途歌单变更 |
 | `similarPlaylists` | GET | `/playlist/similar` | `ids` | 2 | [PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
 | `parseExternalPlaylist`（非 QQ） | POST | `/playlist/external/parse` | body: `sourceText` | 2 | 网易云及其他链接走服务端解析；[ImportPlaylistSheet](../../lib/ui/widgets/import_playlist_sheet.dart)（总超时 2m） |

@@ -35,3 +35,4 @@
 - 在 `91be70c` 后已分离[下载索引、文件核验、任务调度与播放状态存储](../architecture/overview.md)。[调度回归](../../test/download_controller_test.dart)覆盖并发上限、取消、同曲重试与清理。[恢复回归](../../test/source_change_queue_test.dart)覆盖主动点歌抢先、快照损坏和队列与进度分开迁移。
 - [音频会话](../../lib/services/playback_audio_session.dart)和[歌词时间定位](../../lib/core/lyric_timeline.dart)已分离。[中断测试](../../test/audio_interruption_test.dart)覆盖重复暂停、设备枚举失败与等待期间关闭自动恢复。[暂停调节补偿](../../test/bluetooth_lyrics_test.dart)核对媒体标题和歌词字段。实体耳机、来电与车机接收效果仍需按[设备场景](../testing/acceptance.md)验证。
 - 关闭一项时补上复现条件、对应提交或测试、仍需验证的环境。长期约束移入相关设计记录，避免将过期进度当作现行规则。
+- 2026-12-19 双端业务与逻辑深度审查的分阶段修复清单与进度见 [macOS 与 Android 缺陷分阶段修复记录](macos-android-defect-remediation.md)。
