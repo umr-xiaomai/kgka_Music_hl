@@ -1,6 +1,7 @@
 import 'dart:io';
 import '../../services/platform_file_dialog.dart';
 import 'package:flutter/material.dart';
+import '../../core/playback_queue.dart';
 import '../../models/music_models.dart';
 import '../../services/macos_system_service.dart';
 import '../widgets/liquid_glass_ui.dart';
@@ -35,6 +36,27 @@ class LocalSongsPage extends StatefulWidget {
 class _LocalSongsPageState extends State<LocalSongsPage> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  List<Song>? _cachedSourceSongs;
+  String? _cachedSearchQuery;
+  List<Song> _cachedFilteredSongs = const [];
+
+  List<Song> _filteredLocalSongs(List<Song> allSongs) {
+    if (identical(allSongs, _cachedSourceSongs) &&
+        _searchQuery == _cachedSearchQuery) {
+      return _cachedFilteredSongs;
+    }
+    _cachedSourceSongs = allSongs;
+    _cachedSearchQuery = _searchQuery;
+    if (_searchQuery.isEmpty) {
+      _cachedFilteredSongs = allSongs;
+    } else {
+      _cachedFilteredSongs = allSongs.where((song) {
+        return song.title.toLowerCase().contains(_searchQuery) ||
+            song.artist.toLowerCase().contains(_searchQuery);
+      }).toList(growable: false);
+    }
+    return _cachedFilteredSongs;
+  }
 
   @override
   void initState() {
@@ -419,7 +441,7 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
           ),
           body: AdaptiveContentPadding(
             child: AnimatedBuilder(
-              animation: Listenable.merge([widget.localMusic, widget.player]),
+              animation: widget.localMusic,
               builder: (context, _) {
                 // 非支持平台提示不支持
                 if (!widget.localMusic.isSupportedPlatform) {
@@ -468,15 +490,7 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                 }
 
                 final allSongs = widget.localMusic.songs;
-                final filteredSongs = allSongs.where((song) {
-                  final titleMatch = song.title.toLowerCase().contains(
-                    _searchQuery,
-                  );
-                  final artistMatch = song.artist.toLowerCase().contains(
-                    _searchQuery,
-                  );
-                  return titleMatch || artistMatch;
-                }).toList();
+                final filteredSongs = _filteredLocalSongs(allSongs);
 
                 return Column(
                   children: [
@@ -628,90 +642,12 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
                               ),
                               itemBuilder: (context, index) {
                                 final song = filteredSongs[index];
-                                final isCurrent =
-                                    widget.player.currentSong?.hash ==
-                                    song.hash;
-                                final isPlaying =
-                                    isCurrent && widget.player.isPlaying;
-
-                                return ListTile(
+                                return _LocalSongTile(
                                   key: ValueKey(song.id),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  minVerticalPadding: 8,
-                                  leading: SizedBox(
-                                    width: 44,
-                                    height: 44,
-                                    child: Stack(
-                                      children: [
-                                        Artwork(url: song.coverUrl, size: 44),
-                                        if (isCurrent)
-                                          Container(
-                                            decoration: BoxDecoration(
-                                              color: Colors.black.withValues(
-                                                alpha: 0.4,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                    AppRadius.sm,
-                                                  ),
-                                            ),
-                                            child: Center(
-                                              child: NowPlayingBadge(
-                                                active: true,
-                                                playing: isPlaying,
-                                                color: Colors.white,
-                                                size: 16,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  title: Text(
-                                    song.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontWeight: isCurrent
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: isCurrent
-                                          ? colorScheme.primary
-                                          : colorScheme.onSurface,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    song.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: isCurrent
-                                          ? colorScheme.primary.withValues(
-                                              alpha: .7,
-                                            )
-                                          : colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  trailing: Platform.isMacOS
-                                      ? IconButton(
-                                          tooltip: '在访达中显示',
-                                          icon: const Icon(
-                                            Icons.folder_open_rounded,
-                                            size: 20,
-                                          ),
-                                          onPressed: () =>
-                                              MacosSystemService.revealInFinder(
-                                                song.id,
-                                              ),
-                                        )
-                                      : null,
-                                  onTap: () => _playLocalSong(
-                                    song,
-                                    filteredSongs,
-                                  ),
+                                  song: song,
+                                  player: widget.player,
+                                  onTap: () =>
+                                      _playLocalSong(song, filteredSongs),
                                 );
                               },
                             ),
@@ -789,4 +725,91 @@ String _folderDisplayName(String folder) {
   final last = segments.last;
   if (last == '0' || last == 'storage') return folder;
   return last;
+}
+
+class _LocalSongTile extends StatelessWidget {
+  const _LocalSongTile({
+    super.key,
+    required this.song,
+    required this.player,
+    required this.onTap,
+  });
+
+  final Song song;
+  final PlayerController player;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final key = trackKey(song);
+    final trailing = Platform.isMacOS
+        ? IconButton(
+            tooltip: '在访达中显示',
+            icon: const Icon(Icons.folder_open_rounded, size: 20),
+            onPressed: () => MacosSystemService.revealInFinder(song.id),
+          )
+        : null;
+    final artwork = Artwork(url: song.coverUrl, size: 44);
+    return ValueListenableBuilder<PlaybackTrackState>(
+      valueListenable: player.playbackTrackNotifier,
+      child: artwork,
+      builder: (context, track, cachedArtwork) {
+        final isCurrent = track.key == key;
+        final isPlaying = isCurrent && track.isPlaying;
+        return ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 3,
+          ),
+          minVerticalPadding: 8,
+          leading: SizedBox(
+            width: 44,
+            height: 44,
+            child: Stack(
+              children: [
+                cachedArtwork!,
+                if (isCurrent)
+                  Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Center(
+                      child: NowPlayingBadge(
+                        active: true,
+                        playing: isPlaying,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          title: Text(
+            song.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+              color: isCurrent ? colorScheme.primary : colorScheme.onSurface,
+            ),
+          ),
+          subtitle: Text(
+            song.artist,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: isCurrent
+                  ? colorScheme.primary.withValues(alpha: .7)
+                  : colorScheme.onSurfaceVariant,
+            ),
+          ),
+          trailing: trailing,
+          onTap: onTap,
+        );
+      },
+    );
+  }
 }

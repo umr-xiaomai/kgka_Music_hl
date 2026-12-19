@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:flutter/foundation.dart';
@@ -98,15 +99,25 @@ class LocalMusicController extends ChangeNotifier {
     notifyListeners();
   }
 
-  String _canonicalDesktopPathKey(String path) {
+  static final _pathSepRegExp = RegExp(r'[/\\]');
+
+  String _canonicalDesktopPathKey(
+    String path, [
+    Map<String, String>? resolvedParents,
+  ]) {
     final normalized = path.trim();
     if (normalized.isEmpty) return normalized;
     final fold = Platform.isWindows || Platform.isMacOS;
     try {
-      final file = File(normalized);
-      final parentResolved = file.parent.resolveSymbolicLinksSync();
-      final sep = normalized.lastIndexOf(RegExp(r'[/\\]'));
+      final sep = normalized.lastIndexOf(_pathSepRegExp);
       final name = sep >= 0 ? normalized.substring(sep + 1) : normalized;
+      final parentPath = File(normalized).parent.path;
+      final parentResolved = resolvedParents != null
+          ? resolvedParents.putIfAbsent(
+              parentPath,
+              () => Directory(parentPath).resolveSymbolicLinksSync(),
+            )
+          : Directory(parentPath).resolveSymbolicLinksSync();
       final joined = '$parentResolved${Platform.pathSeparator}$name';
       return fold ? joined.toLowerCase() : joined;
     } catch (_) {
@@ -118,9 +129,12 @@ class LocalMusicController extends ChangeNotifier {
     if (_downloads == null) {
       _rawSongs = _folderSongs;
     } else {
+      final resolvedParents = <String, String>{};
       final byPath = <String, Song>{
-        for (final song in _downloadSongs) _canonicalDesktopPathKey(song.id): song,
-        for (final song in _folderSongs) _canonicalDesktopPathKey(song.id): song,
+        for (final song in _downloadSongs)
+          _canonicalDesktopPathKey(song.id, resolvedParents): song,
+        for (final song in _folderSongs)
+          _canonicalDesktopPathKey(song.id, resolvedParents): song,
       };
       _rawSongs = byPath.values.toList()
         ..sort((a, b) => a.title.compareTo(b.title));
@@ -605,7 +619,15 @@ class LocalMusicController extends ChangeNotifier {
         _scanFailed = result.isPartial;
         _mergeDesktopSongs();
         if (!result.isPartial && coverCacheDir != null) {
-          _pruneOrphanCoverCache(coverCacheDir, _folderSongs);
+          final cacheDir = coverCacheDir;
+          final referencedUris = [
+            for (final song in _folderSongs)
+              if (song.coverUrl != null && song.coverUrl!.startsWith('file://'))
+                song.coverUrl!,
+          ];
+          await Isolate.run(
+            () => _pruneOrphanCoverCache(cacheDir, referencedUris),
+          );
         }
         notifyListeners();
       }
@@ -838,13 +860,11 @@ String _fallbackTitleFromFileName(String fileName) {
   return dot > 0 ? fileName.substring(0, dot) : fileName;
 }
 
-void _pruneOrphanCoverCache(String coverCacheDir, List<Song> songs) {
+void _pruneOrphanCoverCache(String coverCacheDir, List<String> coverUris) {
   final dir = Directory(coverCacheDir);
   if (!dir.existsSync()) return;
   final referenced = <String>{};
-  for (final song in songs) {
-    final uri = song.coverUrl;
-    if (uri == null || !uri.startsWith('file://')) continue;
+  for (final uri in coverUris) {
     try {
       final path = File.fromUri(Uri.parse(uri)).path;
       final sep = path.lastIndexOf(Platform.pathSeparator);

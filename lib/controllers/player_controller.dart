@@ -6,9 +6,11 @@ import 'dart:math' as math;
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/api_client.dart';
 import '../core/lyric_timeline.dart';
 import '../core/playback_queue.dart';
 import '../models/music_models.dart';
@@ -37,6 +39,8 @@ import 'download_controller.dart';
 import 'local_music_controller.dart';
 
 export '../models/playback_state.dart';
+
+typedef PlaybackTrackState = ({String? key, bool isPlaying});
 
 class AudioEffectPreset {
   const AudioEffectPreset({required this.name, required this.levels});
@@ -187,6 +191,7 @@ class PlayerController extends ChangeNotifier {
       }
       _maybeCompleteFromPosition(value);
       _maybeStopClimaxPreview(value);
+      _maybeTriggerDeferredPrefetch(value);
       _syncLyricsFromPosition();
       // position 高频变化仅推送到 positionNotifier，避免全量广播触发整页 rebuild
     });
@@ -218,10 +223,16 @@ class PlayerController extends ChangeNotifier {
         }
       }
       _syncListeningTimeTracker();
-      _syncDesktopPlayState();
-      if (isPlaying != wasPlaying && !_isScrubbing) {
-        _syncDesktopKaraokeProgress(force: true);
+      if (isPlaying != wasPlaying) {
+        _syncDesktopPlayState();
+        if (!isPlaying) {
+          _saveCurrentPosition();
+        }
+        if (!_isScrubbing) {
+          _syncDesktopKaraokeProgress(force: true);
+        }
       }
+      _syncPositionSaving();
       _syncSuperLyricFromPosition(activeLyricIndex);
       _syncBluetoothLyricsFromPosition();
       notifyListeners();
@@ -304,16 +315,28 @@ class PlayerController extends ChangeNotifier {
   Timer? _positionSaveTimer;
   Timer? _playCacheTimer;
   Timer? _bluetoothAnnounceTimer;
+  @visibleForTesting
+  DateTime Function() listeningTimeNow = DateTime.now;
   DateTime? _listenTimeStartedAt;
+  // 结算一次播放时段，分别交给本地统计和服务端。两边独立确认、重试。
+  Duration _pendingLocalListenTime = Duration.zero;
+  Future<void>? _clearingPlaybackStats;
   Duration _pendingListenTime = Duration.zero;
-
-  /// 上一次写入本地听歌统计的累计时长（用于增量落盘）。
-  Duration _lastStatsFlush = Duration.zero;
   bool _isReportingListenTime = false;
 
   /// 听歌等级上报的本地账本（单调递增基线，秒）及其所属会话标识。
   int _gradeLedgerSeconds = 0;
   String? _gradeLedgerSession;
+  int _listenReportFailures = 0;
+  DateTime? _listenReportRetryAfter;
+  String? _listenReportBackoffSession;
+  static const List<Duration> _listenReportBackoffDelays = [
+    Duration(seconds: 30),
+    Duration(minutes: 1),
+    Duration(minutes: 3),
+    Duration(minutes: 10),
+    Duration(minutes: 30),
+  ];
   int _seekSerial = 0;
   Duration? _seekDuringLoad;
   bool _isSeeking = false;
@@ -372,7 +395,10 @@ class PlayerController extends ChangeNotifier {
 
   Song? currentSong;
   List<Song> get queue => _order.visible;
-  set queue(List<Song> songs) => _order.reset(songs);
+  set queue(List<Song> songs) {
+    _queueStateVersion++;
+    _order.reset(songs);
+  }
   List<Song> get pendingSongs => _order.pending;
   bool isQueuedNext(Song song) => pendingSongs.any(song.matchesPlaybackTrack);
   bool get _shuffle =>
@@ -403,6 +429,7 @@ class PlayerController extends ChangeNotifier {
   PlaybackMode get playbackMode => _playbackMode;
   set playbackMode(PlaybackMode mode) {
     if (_playbackMode == mode || _isPersonalFmActive) return;
+    _queueStateVersion++;
     _playbackMode = mode;
     _order.resetShuffle(_shuffle);
   }
@@ -413,6 +440,41 @@ class PlayerController extends ChangeNotifier {
   /// 若走 notifyListeners 会让所有订阅者全量 rebuild；改为独立
   /// ValueNotifier 后，只有进度条/时间等真正需要 position 的 UI 订阅它。
   final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
+
+  /// 仅反映「当前歌曲身份 + 播放状态」的细粒度通道，供歌曲列表行监听，
+  /// 避免音量、均衡器、歌词、高潮、定时等变化触发整页列表重建。
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+
+  /// 定时播放倒计时的细粒度通道（每秒跳动时不触发整应用 notifyListeners）。
+  final ValueNotifier<Duration?> sleepTimerRemainingNotifier = ValueNotifier(
+    null,
+  );
+
+  /// 生效音量的细粒度通道（拖动音量条 persist: false 时仅刷新音量控件）。
+  final ValueNotifier<double> volumeNotifier = ValueNotifier(1.0);
+
+  /// 均衡器与低音增强滑块拖动时的细粒度刷新版本号。
+  final ValueNotifier<int> audioEffectsRevisionNotifier = ValueNotifier(0);
+
+  void _syncPlaybackTrackNotifier() {
+    if (_disposed) return;
+    final song = currentSong;
+    final next = (
+      key: song == null ? null : trackKey(song),
+      isPlaying: isPlaying,
+    );
+    if (playbackTrackNotifier.value != next) {
+      playbackTrackNotifier.value = next;
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _syncPlaybackTrackNotifier();
+    super.notifyListeners();
+  }
   Duration duration = Duration.zero;
   bool isPlaying = false;
   bool isBuffering = false;
@@ -533,6 +595,10 @@ class PlayerController extends ChangeNotifier {
 
   /// 正在预取的歌曲 hash，避免同一首重复发起。
   final Set<String> _prefetching = <String>{};
+  AudioQuality? _deferredPrefetchQuality;
+  String? _deferredPrefetchForKey;
+  static const Duration _immediatePrefetchDurationLimit = Duration(minutes: 4);
+  static const Duration _deferredPrefetchLeadTime = Duration(seconds: 60);
   bool autoPlayOnStartupEnabled = false;
   bool resumeLastPlaylistOnStartupEnabled = false;
   double playbackSpeed = 1.0;
@@ -575,7 +641,12 @@ class PlayerController extends ChangeNotifier {
   int _playbackIntentSerial = 0;
   int? _pendingPlaybackIntent;
   int? _interruptedIntent;
-  Duration? sleepTimerRemaining;
+  Duration? get sleepTimerRemaining => sleepTimerRemainingNotifier.value;
+  set sleepTimerRemaining(Duration? value) {
+    if (sleepTimerRemainingNotifier.value != value) {
+      sleepTimerRemainingNotifier.value = value;
+    }
+  }
   Timer? _sleepTimer;
   DateTime? _sleepTimerEnd;
   bool _sleepFinishCurrentSong = false;
@@ -596,6 +667,10 @@ class PlayerController extends ChangeNotifier {
           defaultTargetPlatform == TargetPlatform.macOS);
   double _volume = 1.0;
   bool _isMuted = false;
+  bool _volumeDragDirty = false;
+  ({Song song, int? lyricSession, List<LyricLine> lines})? _pendingLyrics;
+  int _lyricSessionSerial = 0;
+  int? _loadedLyricSessionSerial;
 
   /// 当前生效播放音量（0.0~1.0，静音时返回 0.0）。
   double get volume => _isMuted ? 0.0 : _volume;
@@ -662,7 +737,7 @@ class PlayerController extends ChangeNotifier {
     if (song == null) {
       return -1;
     }
-    return trackIndex(queue, song);
+    return _order.visibleIndexOf(song);
   }
 
   int get activeLyricIndex =>
@@ -868,12 +943,14 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _leaveFm() {
+    if (_isPersonalFmActive) _queueStateVersion++;
     _isPersonalFmActive = false;
     _isLoadingPersonalFm = false;
     _personalFmRequestSerial++;
   }
 
   void _replaceSource(List<Song> songs, QueueOrigin? origin) {
+    _queueStateVersion++;
     _queueRebuildSerial++;
     _queueOrigin = origin;
     _order.reset(songs);
@@ -918,6 +995,8 @@ class PlayerController extends ChangeNotifier {
     _seekSerial++;
     _climaxEndTime = null;
     climax = null;
+    _deferredPrefetchQuality = null;
+    _deferredPrefetchForKey = null;
     _playCacheTimer?.cancel();
     unawaited(downloadController?.cancelActivePlayCache());
     errorMessage = null;
@@ -956,29 +1035,42 @@ class PlayerController extends ChangeNotifier {
     // 新歌曲尚未起播，首个位置 tick 应能重新发布真实播放状态。
     _lastBluetoothPlaying = false;
     // 起播确认后再保存，避免每次切歌在加载前后各序列化一次完整队列。
+    _queueStateVersion++;
     _queueSaveTimer?.cancel();
-    _startPositionSaving();
+    _syncPositionSaving();
     notifyListeners();
     // 预缓存封面图，避免打开播放页时出现纯色背景闪烁
     _precacheCover(song);
     unawaited(_syncDesktopLyricsVisibility());
     unawaited(_loadClimax(song));
+    final lyricSession = ++_lyricSessionSerial;
+    _pendingLyrics = null;
+    unawaited(loadLyrics(song, expectedLyricSession: lyricSession));
 
     try {
       String url;
       String? networkUrl;
-      var networkQuality = audioQuality;
+      final requestedQuality = audioQuality;
+      var plannedQuality = requestedQuality;
       AudioQuality? loadedQuality;
       PlayUrl? resolved;
       debugPrint(
         '[KA Music][playback] request=$requestSerial local-lookup begin',
       );
-      final requestedQuality = audioQuality;
-      final local = await downloadController?.localPathFor(
+      var local = await downloadController?.localPathFor(
         song,
         requestedQuality,
       );
       if (requestSerial != _playRequestSerial) return;
+      if (local == null && song.source != SongSource.local) {
+        plannedQuality = (await _decideQuality(requestedQuality)).effective;
+        if (requestSerial != _playRequestSerial) return;
+        if (plannedQuality != requestedQuality) {
+          local = await downloadController?.localPathFor(song, plannedQuality);
+          if (requestSerial != _playRequestSerial) return;
+        }
+      }
+      var networkQuality = plannedQuality;
       final download = _matchingDownload(song, local);
       debugPrint(
         '[KA Music][playback] request=$requestSerial local-lookup complete '
@@ -988,7 +1080,7 @@ class PlayerController extends ChangeNotifier {
         url = local;
         loadedQuality = song.source == SongSource.local
             ? null
-            : requestedQuality;
+            : plannedQuality;
       } else if (song.source == SongSource.local) {
         if (_requiresLocalFilePreflight(song) &&
             !await File(song.id).exists()) {
@@ -1000,7 +1092,11 @@ class PlayerController extends ChangeNotifier {
         debugPrint(
           '[KA Music][playback] request=$requestSerial url-resolve begin',
         );
-        final (playUrl, quality) = await _resolvePlayUrl(song, requestSerial);
+        final (playUrl, quality) = await _resolvePlayUrl(
+          song,
+          requestSerial,
+          plannedQuality: plannedQuality,
+        );
         networkQuality = quality;
         loadedQuality = quality;
         if (requestSerial != _playRequestSerial) return;
@@ -1038,8 +1134,10 @@ class PlayerController extends ChangeNotifier {
           url: url,
           queueSongs: _mediaQueue,
           queueIndex: currentIndex,
+          requestSerial: requestSerial,
         );
         if (requestSerial != _playRequestSerial) return;
+        _loadedLyricSessionSerial = lyricSession;
         _recordLoadedQuality(loadedQuality, download, resolved);
         debugPrint(
           '[KA Music][playback] request=$requestSerial source-loaded '
@@ -1057,8 +1155,9 @@ class PlayerController extends ChangeNotifier {
         await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         isPreparing = false;
+        _commitPendingLyrics(song, lyricSession);
         notifyListeners();
-        unawaited(loadLyrics(song));
+        _syncLoadedLyricsOutputs(song, expectedLyricSession: lyricSession);
         await _startPlayback(
           expectedIntent: intentSerial,
           expectedRequest: requestSerial,
@@ -1078,11 +1177,10 @@ class PlayerController extends ChangeNotifier {
           return;
         }
         // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
-        unawaited(_historyService.record(song));
-        unawaited(_statsService.recordPlay(song));
-        // 起播确认后再预取下一首：此刻队列与 currentIndex 才是最终状态，
-        // 在解析阶段预取会因队列尚未定稿而预热错曲目。
-        _scheduleNextPrefetch(networkQuality);
+        unawaited(_historyService.record(song).catchError((_) {}));
+        unawaited(_statsService.recordPlay(song).catchError((_) {}));
+        // 起播确认后再安排预取下一首：长曲推迟至尾声前 60s 再预热，避免签名过期。
+        _armNextPrefetch(song, networkQuality);
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
           _schedulePlayCache(song, networkQuality, networkUrl);
@@ -1119,6 +1217,11 @@ class PlayerController extends ChangeNotifier {
     if (requestSerial != _playRequestSerial) return;
     _pendingPlaybackIntent = null;
     _isChangingSource = false;
+    if (_pendingLyrics != null &&
+        (_pendingLyrics!.lyricSession != _loadedLyricSessionSerial ||
+            !identical(_audioHandler.loadedSong, _pendingLyrics!.song))) {
+      _pendingLyrics = null;
+    }
     unawaited(_session.setSwitchMuted(false));
     if (isPreparing) {
       isPreparing = false;
@@ -1218,6 +1321,7 @@ class PlayerController extends ChangeNotifier {
     required String url,
     required List<Song> queueSongs,
     required int queueIndex,
+    int? requestSerial,
   }) async {
     try {
       await _audioHandler.loadSong(
@@ -1231,7 +1335,12 @@ class PlayerController extends ChangeNotifier {
         '[KA Music][playback] source swap timed out for ${song.hash.isEmpty ? song.id : song.hash}, '
         'rebuilding native player and retrying',
       );
+      // 即使已有更新请求排队，也必须先重置卡死的原生播放器再让出串行链，
+      // 避免后续切歌继承卡死状态再白等一整个超时周期；重置完成后再跳过旧曲重试。
       if (!await _audioHandler.resetAudioPlatform()) rethrow;
+      if (requestSerial != null && requestSerial != _playRequestSerial) {
+        return;
+      }
       await _audioHandler.loadSong(
         song: song,
         url: url,
@@ -1400,9 +1509,16 @@ class PlayerController extends ChangeNotifier {
   /// User-Agent；用 `NetworkImage(headers:)` 会变成两个 User-Agent 而被 403。
   void _resolveCoverProvider(String url) {
     if (url.startsWith('content://')) return; // 本地封面走原生加载，不预缓存
-    final ImageProvider provider = CoverService.isNeteaseImage(url)
-        ? NeteaseImageProvider(url)
-        : NetworkImage(url);
+    final ImageProvider base;
+    if (!kIsWeb && url.startsWith('file://')) {
+      base = FileImage(File.fromUri(Uri.parse(url)));
+    } else if (CoverService.isNeteaseImage(url)) {
+      base = NeteaseImageProvider(url);
+    } else {
+      base = NetworkImage(url);
+    }
+    // 对齐 Artwork / BakedCoverImage 的 ResizeImage 解码上限，避免原图解码与缓存键失配。
+    final provider = ResizeImage.resizeIfNeeded(1024, 1024, base);
     provider.resolve(ImageConfiguration.empty);
   }
 
@@ -1426,7 +1542,11 @@ class PlayerController extends ChangeNotifier {
     );
     if (decision.downgraded) {
       // 本地埋点：只累加计数，不上传。
-      unawaited(_statsService.recordQualityOutcome(adaptiveDowngrades: 1));
+      unawaited(
+        _statsService
+            .recordQualityOutcome(adaptiveDowngrades: 1)
+            .catchError((_) {}),
+      );
     }
     return decision;
   }
@@ -1441,7 +1561,11 @@ class PlayerController extends ChangeNotifier {
     if (next == null) return;
     final key = next.hash.isNotEmpty ? next.hash : next.id;
     if (key.isEmpty || !_prefetching.add(key)) return;
-    unawaited(_statsService.recordQualityOutcome(prefetchAttempts: 1));
+    unawaited(
+      _statsService
+          .recordQualityOutcome(prefetchAttempts: 1)
+          .catchError((_) {}),
+    );
     unawaited(() async {
       try {
         // 下一首本地已有下载/缓存时不需要预热地址。
@@ -1488,6 +1612,50 @@ class PlayerController extends ChangeNotifier {
     return next;
   }
 
+  void _armNextPrefetch(Song song, AudioQuality quality) {
+    final total = _effectiveTrackDuration(song);
+    if (total <= _immediatePrefetchDurationLimit) {
+      _deferredPrefetchQuality = null;
+      _deferredPrefetchForKey = null;
+      _scheduleNextPrefetch(quality);
+      return;
+    }
+    _deferredPrefetchQuality = quality;
+    _deferredPrefetchForKey = trackKey(song);
+  }
+
+  void _maybeTriggerDeferredPrefetch(Duration currentPos) {
+    final quality = _deferredPrefetchQuality;
+    final key = _deferredPrefetchForKey;
+    final song = currentSong;
+    if (quality == null || key == null || song == null) return;
+    if (trackKey(song) != key) {
+      _deferredPrefetchQuality = null;
+      _deferredPrefetchForKey = null;
+      return;
+    }
+    final total = _effectiveTrackDuration(song);
+    if (total <= Duration.zero ||
+        total - currentPos <= _deferredPrefetchLeadTime) {
+      _deferredPrefetchQuality = null;
+      _deferredPrefetchForKey = null;
+      _scheduleNextPrefetch(quality);
+    }
+  }
+
+  static bool _isTransportOrServerFailure(Object error) {
+    if (error is SocketException ||
+        error is TimeoutException ||
+        error is http.ClientException) {
+      return true;
+    }
+    if (error is ApiException) {
+      final code = error.statusCode;
+      return code == null || code >= 500;
+    }
+    return false;
+  }
+
   /// 解析播放地址。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
@@ -1500,10 +1668,12 @@ class PlayerController extends ChangeNotifier {
   /// 输出路由算出本次真正请求的档位（自适应降档）。
   Future<(PlayUrl, AudioQuality)> _resolvePlayUrl(
     Song song,
-    int requestSerial,
-  ) async {
+    int requestSerial, {
+    AudioQuality? plannedQuality,
+  }) async {
     // 自适应降档：移动网络/蓝牙下把无损降到 320K（只降不升）。
-    final planned = (await _decideQuality(audioQuality)).effective;
+    final planned =
+        plannedQuality ?? (await _decideQuality(audioQuality)).effective;
     if (requestSerial != _playRequestSerial) {
       return (PlayUrl(url: '', hash: song.hash), planned);
     }
@@ -1515,7 +1685,9 @@ class PlayerController extends ChangeNotifier {
     final warm = _warmCache.take(songKey, planned);
     if (warm != null) {
       debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
-      unawaited(_statsService.recordQualityOutcome(prefetchHits: 1));
+      unawaited(
+        _statsService.recordQualityOutcome(prefetchHits: 1).catchError((_) {}),
+      );
       return (warm, planned);
     }
     if (song.source == SongSource.netease) {
@@ -1546,8 +1718,12 @@ class PlayerController extends ChangeNotifier {
         if (lower == null || requestSerial != _playRequestSerial) {
           return (result, quality);
         }
-      } catch (_) {
-        if (lower == null || requestSerial != _playRequestSerial) rethrow;
+      } catch (error) {
+        if (_isTransportOrServerFailure(error) ||
+            lower == null ||
+            requestSerial != _playRequestSerial) {
+          rethrow;
+        }
       }
       debugPrint(
         '[KaMusic][smart-quality] ${song.title} ${quality.badge} 未取到地址，'
@@ -1912,8 +2088,14 @@ class PlayerController extends ChangeNotifier {
   /// 读取本地播放统计。
   Future<PlaybackStats> getPlaybackStats() => _statsService.getStats();
 
-  /// 清空本地播放统计。
-  Future<void> clearPlaybackStats() => _statsService.clear();
+  /// 清空成功时切分当前播放时段，保留待上报时长，丢弃此前的本地重试量。
+  Future<void> clearPlaybackStats() => _clearingPlaybackStats ??= _statsService
+      .clear()
+      .then((_) {
+        _collectListeningTime(paused: false);
+        _pendingLocalListenTime = Duration.zero;
+      })
+      .whenComplete(() => _clearingPlaybackStats = null);
 
   /// 读取播放历史。
   Future<List<Song>> getPlaybackHistory({int limit = 100}) =>
@@ -1952,11 +2134,23 @@ class PlayerController extends ChangeNotifier {
     }
     final nextEffective = volume;
     await _session.setUserVolume(nextEffective);
-    if ((prevEffective - nextEffective).abs() >= 0.0005 ||
-        prevMuted != _isMuted) {
-      notifyListeners();
+    final changed =
+        (prevEffective - nextEffective).abs() >= 0.0005 ||
+        prevMuted != _isMuted;
+    if (changed) {
+      volumeNotifier.value = nextEffective;
+      if (!persist) {
+        _volumeDragDirty = true;
+        if (prevMuted != _isMuted) {
+          notifyListeners();
+        }
+      }
     }
     if (persist) {
+      if (changed || _volumeDragDirty) {
+        _volumeDragDirty = false;
+        notifyListeners();
+      }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble(_playerVolumeSettingKey, _volume);
       await prefs.setBool(_playerMutedSettingKey, _isMuted);
@@ -1973,7 +2167,9 @@ class PlayerController extends ChangeNotifier {
     } else {
       _isMuted = true;
     }
-    await _session.setUserVolume(volume);
+    final nextEffective = volume;
+    await _session.setUserVolume(nextEffective);
+    volumeNotifier.value = nextEffective;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_playerVolumeSettingKey, _volume);
@@ -1995,6 +2191,7 @@ class PlayerController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bassBoostEnabledSettingKey, enabled);
     await _applyBassBoost();
+    audioEffectsRevisionNotifier.value++;
     notifyListeners();
   }
 
@@ -2003,18 +2200,21 @@ class PlayerController extends ChangeNotifier {
     bool persist = true,
   }) async {
     final nextStrength = strength.clamp(0.0, 1.0);
-    if ((bassBoostStrength - nextStrength).abs() < 0.001) {
+    final valueChanged = (bassBoostStrength - nextStrength).abs() >= 0.001;
+    if (!valueChanged && !persist) {
       return;
     }
-    bassBoostStrength = nextStrength;
-    if (bassBoostEnabled) {
-      unawaited(_applyBassBoost());
+    if (valueChanged) {
+      bassBoostStrength = nextStrength;
+      if (bassBoostEnabled) {
+        unawaited(_applyBassBoost());
+      }
+      audioEffectsRevisionNotifier.value++;
     }
-    notifyListeners();
-
     if (persist) {
+      notifyListeners();
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(_bassBoostStrengthSettingKey, nextStrength);
+      await prefs.setDouble(_bassBoostStrengthSettingKey, bassBoostStrength);
     }
   }
 
@@ -2026,6 +2226,7 @@ class PlayerController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_equalizerEnabledSettingKey, enabled);
     await _applyEqualizer();
+    audioEffectsRevisionNotifier.value++;
     notifyListeners();
   }
 
@@ -2041,15 +2242,23 @@ class PlayerController extends ChangeNotifier {
       equalizerConfig.minMillibels,
       equalizerConfig.maxMillibels,
     );
-    if (equalizerLevels[index] == clamped) {
+    final valueChanged = equalizerLevels[index] != clamped;
+    if (!valueChanged && !persist) {
       return;
     }
-    equalizerLevels = List<int>.of(equalizerLevels)..[index] = clamped;
-    equalizerPresetName = '自定义';
-    if (equalizerEnabled) {
-      unawaited(_applyEqualizer());
+    var presetChanged = false;
+    if (valueChanged) {
+      presetChanged = equalizerPresetName != '自定义';
+      equalizerLevels = List<int>.of(equalizerLevels)..[index] = clamped;
+      equalizerPresetName = '自定义';
+      if (equalizerEnabled) {
+        unawaited(_applyEqualizer());
+      }
+      audioEffectsRevisionNotifier.value++;
     }
-    notifyListeners();
+    if (persist || presetChanged) {
+      notifyListeners();
+    }
 
     if (persist) {
       await _persistEqualizer();
@@ -2066,6 +2275,7 @@ class PlayerController extends ChangeNotifier {
     if (equalizerEnabled) {
       await _applyEqualizer();
     }
+    audioEffectsRevisionNotifier.value++;
     notifyListeners();
   }
 
@@ -2073,7 +2283,103 @@ class PlayerController extends ChangeNotifier {
     await applyEqualizerPreset(equalizerPresets.first);
   }
 
-  Future<void> loadLyrics(Song song) async {
+  bool _isLyricRequestActive(Song song, int? expectedLyricSession) {
+    if (_disposed || currentSong?.hash != song.hash) return false;
+    if (expectedLyricSession != null) {
+      // 同曲切换音质只递增 _playRequestSerial，不递增 _lyricSessionSerial，
+      // 避免音质重载把仍在途的本曲歌词误判为过期而永久丢弃。
+      if (expectedLyricSession != _lyricSessionSerial) return false;
+      // 该次切歌/恢复已结束但未能成功加载音源（如取链或加载失败）：
+      // 丢弃迟到歌词，避免写入 UI 或污染上一首的系统媒体信息。
+      if (!_isChangingSource &&
+          _loadedLyricSessionSerial != expectedLyricSession) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _isWaitingForSourceSwap(Song song, {int? expectedLyricSession}) {
+    if (expectedLyricSession != null) {
+      return _isChangingSource &&
+          _loadedLyricSessionSerial != expectedLyricSession;
+    }
+    return _isChangingSource && !identical(_audioHandler.loadedSong, song);
+  }
+
+  bool _hasStagedLyricsFor(Song song, int? expectedLyricSession) {
+    final staged = _pendingLyrics;
+    if (staged == null || staged.song.hash != song.hash) return false;
+    if (expectedLyricSession != null &&
+        staged.lyricSession != expectedLyricSession) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _matchesLoadedMediaSong(Song song) {
+    final loadedSong = _audioHandler.loadedSong;
+    return loadedSong == null || loadedSong.hash == song.hash;
+  }
+
+  void _applyOrStageLyrics(
+    Song song,
+    List<LyricLine> nextLines, {
+    int? expectedLyricSession,
+  }) {
+    if (!_isLyricRequestActive(song, expectedLyricSession)) return;
+    if (_isWaitingForSourceSwap(
+      song,
+      expectedLyricSession: expectedLyricSession,
+    )) {
+      _pendingLyrics = (
+        song: song,
+        lyricSession: expectedLyricSession,
+        lines: nextLines,
+      );
+      return;
+    }
+    _pendingLyrics = null;
+    if (!listEquals(lyrics, nextLines)) {
+      lyrics = nextLines;
+      notifyListeners();
+    }
+    _syncLoadedLyricsOutputs(
+      song,
+      expectedLyricSession: expectedLyricSession,
+    );
+  }
+
+  void _commitPendingLyrics(Song song, int lyricSession) {
+    final staged = _pendingLyrics;
+    if (staged == null) return;
+    if (staged.lyricSession != null && staged.lyricSession != lyricSession) {
+      return;
+    }
+    if (identical(staged.song, song) || staged.song.hash == song.hash) {
+      _pendingLyrics = null;
+      if (!listEquals(lyrics, staged.lines)) {
+        lyrics = staged.lines;
+      }
+    }
+  }
+
+  void _syncLoadedLyricsOutputs(Song song, {int? expectedLyricSession}) {
+    if (!_isLyricRequestActive(song, expectedLyricSession)) return;
+    if (_isWaitingForSourceSwap(
+      song,
+      expectedLyricSession: expectedLyricSession,
+    )) {
+      return;
+    }
+    if (!_matchesLoadedMediaSong(song)) return;
+    _syncDesktopLyrics();
+    _syncDesktopKaraokeProgress(force: true);
+    _syncSuperLyricFromPosition(activeLyricIndex);
+    _announceBluetoothLyrics();
+  }
+
+  Future<void> loadLyrics(Song song, {int? expectedLyricSession}) async {
     final cache = cacheService;
     final cacheKey = 'cache_lyric_${song.hash}';
 
@@ -2083,18 +2389,16 @@ class PlayerController extends ChangeNotifier {
         cache: cache,
         embeddedLyricsReader: localMusic?.getEmbeddedLyrics,
       ).load(song);
-      if (!_disposed && currentSong?.hash == song.hash) {
-        lyrics = lines;
-        notifyListeners();
-        _syncDesktopLyrics();
-        _syncDesktopKaraokeProgress(force: true);
-        _syncSuperLyricFromPosition(activeLyricIndex);
-        _announceBluetoothLyrics();
-      }
+      _applyOrStageLyrics(
+        song,
+        lines,
+        expectedLyricSession: expectedLyricSession,
+      );
       return;
     }
 
-    // 1. 先读缓存，命中则立即显示（无感）
+    // 1. 先读缓存，命中则立即显示（切源期间先暂存，避免按上一曲进度/元数据错位推送）
+    var hasCachedLyrics = false;
     if (cache != null) {
       try {
         final cached = await cache.read<List<LyricLine>>(
@@ -2105,16 +2409,14 @@ class PlayerController extends ChangeNotifier {
               .toList(),
           ttl: const Duration(days: 30),
         );
-        if (_disposed || currentSong?.hash != song.hash) return;
+        if (!_isLyricRequestActive(song, expectedLyricSession)) return;
         if (cached != null) {
-          if (!listEquals(lyrics, cached.data)) {
-            lyrics = cached.data;
-            notifyListeners();
-          }
-          _syncDesktopLyrics();
-          _syncDesktopKaraokeProgress(force: true);
-          _syncSuperLyricFromPosition(activeLyricIndex);
-          _announceBluetoothLyrics();
+          hasCachedLyrics = true;
+          _applyOrStageLyrics(
+            song,
+            cached.data,
+            expectedLyricSession: expectedLyricSession,
+          );
           if (!cached.isStale) return;
         }
       } catch (_) {}
@@ -2123,11 +2425,12 @@ class PlayerController extends ChangeNotifier {
     // 2. 只有缓存过期或缺失才联网。
     try {
       final fresh = await _api.lyrics(song);
-      if (_disposed || currentSong?.hash != song.hash) return; // 已切歌，丢弃
-      if (!listEquals(lyrics, fresh)) {
-        lyrics = fresh;
-        notifyListeners();
-      }
+      if (!_isLyricRequestActive(song, expectedLyricSession)) return;
+      _applyOrStageLyrics(
+        song,
+        fresh,
+        expectedLyricSession: expectedLyricSession,
+      );
       // 写缓存（空歌词也缓存，避免重复请求）
       if (cache != null) {
         unawaited(
@@ -2136,18 +2439,24 @@ class PlayerController extends ChangeNotifier {
           }),
         );
       }
+      return;
     } catch (_) {
-      if (!_disposed && currentSong?.hash == song.hash && lyrics.isEmpty) {
-        lyrics = const [];
-        notifyListeners();
+      // 缓存过期且离线刷新失败时，不得把已暂存或已展示的缓存歌词覆写为空列表。
+      if (_isLyricRequestActive(song, expectedLyricSession) &&
+          !hasCachedLyrics &&
+          !_hasStagedLyricsFor(song, expectedLyricSession) &&
+          lyrics.isEmpty) {
+        _applyOrStageLyrics(
+          song,
+          const [],
+          expectedLyricSession: expectedLyricSession,
+        );
       }
     }
-    if (!_disposed && currentSong?.hash == song.hash) {
-      _syncDesktopLyrics();
-      _syncDesktopKaraokeProgress(force: true);
-      _syncSuperLyricFromPosition(activeLyricIndex);
-      _announceBluetoothLyrics();
-    }
+    _syncLoadedLyricsOutputs(
+      song,
+      expectedLyricSession: expectedLyricSession,
+    );
   }
 
   Future<void> togglePlay({PlayOrigin origin = PlayOrigin.userTap}) async {
@@ -2271,10 +2580,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   void previewSeek(Duration position) {
+    final startedScrubbing = !_isScrubbing;
     _isScrubbing = true;
     _isSeeking = true;
     _setPositionBase(position, playing: false);
-    notifyListeners();
+    if (startedScrubbing) {
+      notifyListeners();
+    }
   }
 
   Future<void> seek(
@@ -2313,6 +2625,9 @@ class PlayerController extends ChangeNotifier {
       if (audioPlayer.processingState != ProcessingState.completed) {
         _completedPlayRequest = null;
         _completionConsumed = false;
+      }
+      if (!isPlaying) {
+        _saveCurrentPosition();
       }
       notifyListeners();
     } finally {
@@ -2527,9 +2842,13 @@ class PlayerController extends ChangeNotifier {
             ? smoothPosition
             : Duration.zero);
     // 先占用 requestSerial 再 await，避免探测期间用户点下一首被旧请求覆盖。
+    // 同曲切音质保留当前 _lyricSessionSerial，让在途歌词返回后仍可正常展示。
+    final lyricSession = _lyricSessionSerial;
     final requestSerial = _beginSourceChange(
       playbackIntent: resumePlayback ? intentSerial : null,
     );
+    _deferredPrefetchQuality = null;
+    _deferredPrefetchForKey = null;
     errorMessage = null;
     notifyListeners();
 
@@ -2581,8 +2900,13 @@ class PlayerController extends ChangeNotifier {
           url: url,
           queueSongs: _mediaQueue,
           queueIndex: currentIndex,
+          requestSerial: requestSerial,
         );
         if (requestSerial != _playRequestSerial) return;
+        if (lyricSession > 0 && lyricSession == _lyricSessionSerial) {
+          _loadedLyricSessionSerial = lyricSession;
+          _commitPendingLyrics(song, lyricSession);
+        }
         _recordLoadedQuality(
           song.source == SongSource.local ? null : planned,
           download,
@@ -2591,6 +2915,9 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
         await _applyLoadedPosition(targetPosition, requestSerial);
         if (requestSerial != _playRequestSerial) return;
+        if (lyricSession > 0 && lyricSession == _lyricSessionSerial) {
+          _syncLoadedLyricsOutputs(song, expectedLyricSession: lyricSession);
+        }
         await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         if (resumePlayback) {
@@ -2600,6 +2927,9 @@ class PlayerController extends ChangeNotifier {
             origin: PlayOrigin.userTap,
           );
           if (requestSerial != _playRequestSerial) return;
+        }
+        if (audioPlayer.playing && intentSerial == _playbackIntentSerial) {
+          _armNextPrefetch(song, planned);
         }
         // 切音质稳定播放后再后台缓存
         final cacheUrl = networkUrl;
@@ -2856,12 +3186,19 @@ class PlayerController extends ChangeNotifier {
     _persistDisconnectPause(false);
   }
 
+  bool? _persistedDisconnectPause;
+
   /// 持久化/清除「因断连暂停」标记（B6）。
   void _persistDisconnectPause(bool paused) {
+    if (_persistedDisconnectPause == paused) return;
+    _persistedDisconnectPause = paused;
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setBool(_disconnectPauseKey, paused))
           .catchError((Object error) {
+            if (_persistedDisconnectPause == paused) {
+              _persistedDisconnectPause = null;
+            }
             debugPrint('[KA Music][gate] persist disconnect failed: $error');
             return false;
           }),
@@ -3140,6 +3477,7 @@ class PlayerController extends ChangeNotifier {
   }) {
     if (!bluetoothLyricsEnabled || currentSong == null) return;
     final song = currentSong!;
+    if (!_matchesLoadedMediaSong(song)) return;
     final resolvedIndex = index ?? activeLyricIndex;
     // 行变化判定基准快照（下方 if/else 会更新 _lastBluetoothLyricIndex）
     final prevIndex = _lastBluetoothLyricIndex;
@@ -3288,16 +3626,23 @@ class PlayerController extends ChangeNotifier {
     if (isForeground) {
       // 点开软件或切回前台时，重置用户本次临时关闭悬浮窗的标记，恢复自启动
       _desktopLyricsUserDismissed = false;
-    } else {
-      // 退到后台时立刻落盘一次完整队列。系统可能在任意时刻回收进程，
-      // 只依赖 500ms 防抖 + dispose 会导致「歌曲存了、队列丢了」，
-      // 重启后队列退化成单曲，无法在歌单内切歌。
-      _queueSaveTimer?.cancel();
-      unawaited(_persistQueueState());
     }
     if (_isAppForeground == isForeground) return;
     _isAppForeground = isForeground;
+    if (!isForeground) {
+      // 退到后台时立刻落盘一次完整队列（仅在状态由前转后时执行一次，
+      // 避免 inactive -> hidden -> paused 连续触发三次全量序列化）。
+      _queueSaveTimer?.cancel();
+      if (_queueDirty) {
+        unawaited(_persistQueueState());
+      } else {
+        _saveCurrentPosition();
+      }
+    }
     if (isForeground) {
+      _superLyric.resetRetryBackoff();
+      _listenReportFailures = 0;
+      _listenReportRetryAfter = null;
       // 用户重新打开应用时，车机可能早已连接，不会再有 devicesStream 事件。
       _scheduleBluetoothLyricsAnnouncement(
         delay: const Duration(milliseconds: 300),
@@ -3404,13 +3749,14 @@ class PlayerController extends ChangeNotifier {
           _sleepTimer = null;
           _sleepTimerEnd = null;
           _sleepFinishCurrentSong = true;
+          sleepTimerRemaining = null;
           notifyListeners();
         } else {
           _executeSleepTimer();
         }
       } else {
+        // 仅更新倒计时细粒度通道，避免每秒全量广播导致整应用与小部件重建。
         sleepTimerRemaining = remaining;
-        notifyListeners();
       }
     });
   }
@@ -3519,15 +3865,16 @@ class PlayerController extends ChangeNotifier {
         bluetoothLyricsEnabled;
     final savedPendingMs = prefs.getInt(_pendingListenTimeKey) ?? 0;
     if (savedPendingMs > 0) {
+      // 旧偏好只记录待上报时长，恢复时不重复计入本地统计。
       _pendingListenTime = Duration(milliseconds: savedPendingMs);
-      // 这部分时长在上次运行中已经计入本地统计，水位对齐避免重复累加。
-      _lastStatsFlush = _pendingListenTime;
     }
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ?? true;
     // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则「开机自启播放」
     // 与系统媒体入口会在扬声器上放行（B6 的跨重启语义）。
-    if (prefs.getBool(_disconnectPauseKey) ?? false) {
+    final restoredDisconnectPause = prefs.getBool(_disconnectPauseKey) ?? false;
+    _persistedDisconnectPause = restoredDisconnectPause;
+    if (restoredDisconnectPause) {
       _guard.recordPause(PauseCause.disconnect, _currentRouteSnapshot());
       debugPrint('[KA Music][gate] restored disconnect hold from disk');
     }
@@ -3550,6 +3897,7 @@ class PlayerController extends ChangeNotifier {
     if (savedMuted != null) {
       _isMuted = savedMuted;
     }
+    volumeNotifier.value = volume;
     desktopLyricsEnabled =
         prefs.getBool(_desktopLyricsEnabledSettingKey) ?? desktopLyricsEnabled;
     final dlSettingsRaw = prefs.getString(_desktopLyricsSettingsKey);
@@ -3680,7 +4028,7 @@ class PlayerController extends ChangeNotifier {
     final shouldTrack =
         addListeningTimeEnabled && isPlaying && currentSong != null;
     if (shouldTrack) {
-      _listenTimeStartedAt ??= DateTime.now();
+      _listenTimeStartedAt ??= listeningTimeNow();
       _listenTimeTimer ??= Timer.periodic(
         _listenTimeCheckInterval,
         (_) => unawaited(_onListenTimeTick()),
@@ -3693,24 +4041,26 @@ class PlayerController extends ChangeNotifier {
 
   /// 每 15 秒一次：独立累计本地统计，并按 5 分钟周期向服务端上报。
   Future<void> _onListenTimeTick() async {
-    // 本地统计与本地上报互不影响：先落盘，再尝试上报。
+    _collectListeningTime(paused: false);
     await _flushListenStats();
     await _maybeReportListeningTime();
   }
 
-  void _pauseListeningTimeTracker() {
+  void _collectListeningTime({required bool paused}) {
     final startedAt = _listenTimeStartedAt;
-    if (startedAt != null) {
-      _pendingListenTime += DateTime.now().difference(startedAt);
-      _listenTimeStartedAt = null;
-      SharedPreferences.getInstance()
-          .then((prefs) {
-            prefs.setInt(
-              _pendingListenTimeKey,
-              _pendingListenTime.inMilliseconds,
-            );
-          })
-          .catchError((_) {});
+    if (startedAt == null) return;
+    final now = listeningTimeNow();
+    _listenTimeStartedAt = paused ? null : now;
+    final elapsed = now.difference(startedAt);
+    if (elapsed <= Duration.zero) return;
+    _pendingLocalListenTime += elapsed;
+    _pendingListenTime += elapsed;
+  }
+
+  void _pauseListeningTimeTracker() {
+    if (_listenTimeStartedAt != null) {
+      _collectListeningTime(paused: true);
+      unawaited(_persistPendingListenTime());
       // 暂停/切歌时立刻把已听时长结进本地统计，避免只听了十几秒就退出
       // 导致这段时间完全没有被记录。
       unawaited(_flushListenStats());
@@ -3723,54 +4073,67 @@ class PlayerController extends ChangeNotifier {
   ///
   /// 与服务端上报完全解耦：接口失败、未登录、离线播放都不影响本地统计。
   Future<void> _flushListenStats() async {
-    final tracked = _trackedListeningTime();
-    final delta = tracked - _lastStatsFlush;
+    // 清空期间先累计，避免把清空前的重试量排到删除操作之后写回。
+    if (_clearingPlaybackStats != null) return;
+    final delta = _pendingLocalListenTime;
     if (delta < const Duration(seconds: 1)) return;
-    _lastStatsFlush = tracked;
+    _pendingLocalListenTime = Duration.zero;
     try {
       await _statsService.addListenTime(delta);
     } catch (_) {
-      // 写盘失败时回退基准，下次继续尝试
-      _lastStatsFlush -= delta;
+      // 等待写盘时可能已经暂停或再次结算，合并重试，不能覆盖新时段。
+      _pendingLocalListenTime += delta;
     }
   }
 
   void _resetListeningTimeTracker() {
     _listenTimeStartedAt = null;
     _pendingListenTime = Duration.zero;
-    _lastStatsFlush = Duration.zero;
+    _pendingLocalListenTime = Duration.zero;
     _gradeLedgerSeconds = 0;
     _gradeLedgerSession = null;
+    _listenReportFailures = 0;
+    _listenReportRetryAfter = null;
+    _listenReportBackoffSession = null;
     _listenTimeTimer?.cancel();
     _listenTimeTimer = null;
-    SharedPreferences.getInstance()
-        .then((prefs) {
-          prefs.remove(_pendingListenTimeKey);
-        })
-        .catchError((_) {});
+    unawaited(_persistPendingListenTime());
   }
 
-  Duration _trackedListeningTime() {
-    final startedAt = _listenTimeStartedAt;
-    if (startedAt == null) {
-      return _pendingListenTime;
+  Future<void> _persistPendingListenTime() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ms = _pendingListenTime.inMilliseconds;
+      if (ms > 0) {
+        await prefs.setInt(_pendingListenTimeKey, ms);
+      } else {
+        await prefs.remove(_pendingListenTimeKey);
+      }
+    } catch (error) {
+      debugPrint('[KA Music][listen-time] persist pending failed: $error');
     }
-    return _pendingListenTime + DateTime.now().difference(startedAt);
   }
 
   Future<void> _maybeReportListeningTime() async {
     if (_isReportingListenTime || !addListeningTimeEnabled) {
       return;
     }
-    if (_trackedListeningTime() < listenTimeReportInterval) {
+    if (_pendingListenTime < listenTimeReportInterval) {
+      return;
+    }
+    final currentSession = _api.clientSessionId;
+    if (_listenReportBackoffSession != currentSession) {
+      _listenReportBackoffSession = currentSession;
+      _listenReportFailures = 0;
+      _listenReportRetryAfter = null;
+    }
+    final retryAfter = _listenReportRetryAfter;
+    if (retryAfter != null && listeningTimeNow().isBefore(retryAfter)) {
       return;
     }
 
     _isReportingListenTime = true;
     try {
-      // 先把服务端上报前已累积的本地时长结清，避免上报成功后水位跳变
-      // 让后续增量算成负数而丢失。
-      await _flushListenStats();
       // 上报模式需要同时传 d_sec（服务端基线累计秒数）与 diff_sec（新增秒数），
       // 否则接口只会查询听歌等级而不会累加时长。先查询基线再上报。
       final deltaSeconds = listenTimeReportInterval.inSeconds;
@@ -3795,23 +4158,24 @@ class PlayerController extends ChangeNotifier {
           '听歌等级时长上报被服务端拒绝 (d_sec=$baseline, diff_sec=$deltaSeconds)',
         );
       }
+      _listenReportFailures = 0;
+      _listenReportRetryAfter = null;
       _gradeLedgerSeconds = baseline + deltaSeconds;
-      // 本地统计已由 _flushListenStats 独立累计，这里只清算上报水位。
-      final stillPlaying = isPlaying && currentSong != null;
-      final remainder = _trackedListeningTime() - listenTimeReportInterval;
-      _pendingListenTime = remainder > Duration.zero
-          ? remainder
-          : Duration.zero;
-      _listenTimeStartedAt = stillPlaying ? DateTime.now() : null;
-      // 上报水位与本地统计水位一起归零对齐
-      _lastStatsFlush = _pendingListenTime;
-      if (!stillPlaying) {
-        _listenTimeTimer?.cancel();
-        _listenTimeTimer = null;
+      // 只扣除本次已上报的时长。响应期间的播放由下次计时或暂停结算。
+      if (_pendingListenTime >= listenTimeReportInterval) {
+        _pendingListenTime -= listenTimeReportInterval;
+        await _persistPendingListenTime();
       }
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_pendingListenTimeKey);
     } catch (error) {
+      // 离线/未登录/服务端故障指数退避，避免每 15s 持续制造请求风暴。
+      final idx = _listenReportFailures.clamp(
+        0,
+        _listenReportBackoffDelays.length - 1,
+      );
+      _listenReportRetryAfter = listeningTimeNow().add(
+        _listenReportBackoffDelays[idx],
+      );
+      _listenReportFailures++;
       // 服务端失败不影响本地统计，只记录日志
       debugPrint('[KA Music][listen-time] report failed: $error');
     } finally {
@@ -3954,6 +4318,10 @@ class PlayerController extends ChangeNotifier {
     unawaited(_audioHandler.close());
     unawaited(_desktopLyrics.hide());
     positionNotifier.dispose();
+    playbackTrackNotifier.dispose();
+    sleepTimerRemainingNotifier.dispose();
+    volumeNotifier.dispose();
+    audioEffectsRevisionNotifier.dispose();
     super.dispose();
   }
 
@@ -3999,8 +4367,18 @@ class PlayerController extends ChangeNotifier {
 
   // ===== 播放队列持久化 =====
 
+  int _queueStateVersion = 1;
+  int _persistedQueueVersion = 0;
+  Song? _lastPersistedSong;
+  String? _lastSavedPositionPayload;
+
+  bool get _queueDirty =>
+      _persistedQueueVersion != _queueStateVersion ||
+      !identical(currentSong, _lastPersistedSong);
+
   /// 保存播放队列状态到本地存储（防抖 500ms）。
   void _saveQueueState() {
+    _queueStateVersion++;
     _queueSaveTimer?.cancel();
     _queueSaveTimer = Timer(
       const Duration(milliseconds: _queueSaveDebounceMs),
@@ -4011,6 +4389,7 @@ class PlayerController extends ChangeNotifier {
   final _stateStore = PlaybackStateStore();
 
   Future<void> _persistQueueState() async {
+    final version = _queueStateVersion;
     final song = currentSong;
     final savedToFile = await _stateStore.writeQueue(
       mode: playbackMode,
@@ -4020,21 +4399,45 @@ class PlayerController extends ChangeNotifier {
       navigation: {..._order.snapshot(), 'fm': _isPersonalFmActive},
     );
     if (!savedToFile) return;
+    if (_queueStateVersion == version && identical(currentSong, song)) {
+      _persistedQueueVersion = version;
+      _lastPersistedSong = song;
+    }
 
     // 快照写完后再读取引擎进度，未加载的恢复歌曲不能被 0 覆盖。
     final record = _buildPositionRecord();
     if (record != null) {
-      await _stateStore.writePosition(record);
+      if (record != _lastSavedPositionPayload) {
+        final wrote = await _stateStore.writePosition(record);
+        if (wrote) _lastSavedPositionPayload = record;
+      }
     } else if (song == null && _audioHandler.loadedSong == null) {
+      _lastSavedPositionPayload = null;
       await _stateStore.clearPosition();
     }
     await _stateStore.finishQueueMigration();
+  }
+
+  /// 按播放态同步定时保存进度：仅在真实播放中运行 5 秒定时器，暂停/空闲即停。
+  void _syncPositionSaving() {
+    if (_disposed) return;
+    if (isPlaying) {
+      if (_positionSaveTimer == null) {
+        _startPositionSaving();
+      }
+    } else {
+      _stopPositionSaving();
+    }
   }
 
   /// 启动定时保存播放进度（每 5 秒）。
   void _startPositionSaving() {
     _positionSaveTimer?.cancel();
     _positionSaveTimer = Timer.periodic(_positionSaveInterval, (_) {
+      if (!isPlaying) {
+        _stopPositionSaving();
+        return;
+      }
       _saveCurrentPosition();
     });
   }
@@ -4045,7 +4448,15 @@ class PlayerController extends ChangeNotifier {
   /// 交错时会把这个位置错配到下一首歌上，重进软件就跳到错误位置。
   void _saveCurrentPosition() {
     final payload = _buildPositionRecord();
-    if (payload != null) unawaited(_stateStore.writePosition(payload));
+    if (payload == null || payload == _lastSavedPositionPayload) return;
+    _lastSavedPositionPayload = payload;
+    unawaited(
+      _stateStore.writePosition(payload).then((wrote) {
+        if (!wrote && _lastSavedPositionPayload == payload) {
+          _lastSavedPositionPayload = null;
+        }
+      }),
+    );
   }
 
   /// 生成要落盘的进度记录；null 表示保持磁盘原值不改写。
@@ -4068,8 +4479,11 @@ class PlayerController extends ChangeNotifier {
 
   /// 同步保存当前播放状态（用于 dispose 时紧急保存）。
   void persistCurrentStateSync() {
-    _persistQueueState();
-    _saveCurrentPosition();
+    if (_queueDirty) {
+      unawaited(_persistQueueState());
+    } else {
+      _saveCurrentPosition();
+    }
   }
 
   /// 用服务端「继续播放」列表填充队列并定位到第一首（不自动播放）。
@@ -4136,6 +4550,10 @@ class PlayerController extends ChangeNotifier {
     }
 
     _queueOrigin = restoredOrigin;
+    if (snapshot.fromFile) {
+      _persistedQueueVersion = _queueStateVersion;
+      _lastPersistedSong = currentSong;
+    }
     notifyListeners();
     if (DesktopLyricsService.showsInForeground && currentSong != null) {
       unawaited(_syncDesktopLyricsVisibility());
@@ -4214,6 +4632,9 @@ class PlayerController extends ChangeNotifier {
     );
     climax = null;
     unawaited(_loadClimax(song));
+    final lyricSession = ++_lyricSessionSerial;
+    _pendingLyrics = null;
+    unawaited(loadLyrics(song, expectedLyricSession: lyricSession));
 
     // 在加载前保存恢复的进度（loadSong 会重置 position 为 0）。
     // 优先用磁盘上待应用的进度，其次才是内存中的 position。
@@ -4225,18 +4646,31 @@ class PlayerController extends ChangeNotifier {
       AudioQuality? loadedQuality;
       PlayUrl? resolved;
       final requestedQuality = audioQuality;
-      final local = await downloadController?.localPathFor(
+      var plannedQuality = requestedQuality;
+      var local = await downloadController?.localPathFor(
         song,
         requestedQuality,
         restoring: true,
       );
       if (requestSerial != _playRequestSerial) return;
+      if (local == null && song.source != SongSource.local) {
+        plannedQuality = (await _decideQuality(requestedQuality)).effective;
+        if (requestSerial != _playRequestSerial) return;
+        if (plannedQuality != requestedQuality) {
+          local = await downloadController?.localPathFor(
+            song,
+            plannedQuality,
+            restoring: true,
+          );
+          if (requestSerial != _playRequestSerial) return;
+        }
+      }
       final download = _matchingDownload(song, local);
       if (local != null) {
         url = local;
         loadedQuality = song.source == SongSource.local
             ? null
-            : requestedQuality;
+            : plannedQuality;
       } else if (song.source == SongSource.local) {
         if (_requiresLocalFilePreflight(song) &&
             !await File(song.id).exists()) {
@@ -4248,6 +4682,7 @@ class PlayerController extends ChangeNotifier {
         final (playUrl, resolvedQuality) = await _resolvePlayUrl(
           song,
           requestSerial,
+          plannedQuality: plannedQuality,
         );
         if (requestSerial != _playRequestSerial) return;
         if (playUrl.url.isEmpty) return;
@@ -4266,16 +4701,20 @@ class PlayerController extends ChangeNotifier {
           url: url,
           queueSongs: _mediaQueue,
           queueIndex: currentIndex,
+          requestSerial: requestSerial,
         );
         if (requestSerial != _playRequestSerial) return;
+        _loadedLyricSessionSerial = lyricSession;
         _recordLoadedQuality(loadedQuality, download, resolved);
         notifyListeners();
 
         await _applyLoadedPosition(restoredPosition, requestSerial);
         if (requestSerial != _playRequestSerial) return;
 
-        unawaited(loadLyrics(song));
-        _startPositionSaving();
+        _commitPendingLyrics(song, lyricSession);
+        notifyListeners();
+        _syncLoadedLyricsOutputs(song, expectedLyricSession: lyricSession);
+        _syncPositionSaving();
         await _session.setSwitchMuted(false);
         if (requestSerial != _playRequestSerial) return;
         if (autoPlay) {
@@ -4288,8 +4727,8 @@ class PlayerController extends ChangeNotifier {
             return;
           }
           // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
-          unawaited(_historyService.record(song));
-          unawaited(_statsService.recordPlay(song));
+          unawaited(_historyService.record(song).catchError((_) {}));
+          unawaited(_statsService.recordPlay(song).catchError((_) {}));
         }
       });
     } catch (e) {

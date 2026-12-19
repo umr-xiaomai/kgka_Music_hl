@@ -63,6 +63,8 @@ class DownloadFileVerifier {
         old[2] != now[2];
   }
 
+  static final RegExp _dupSuffixRegExp = RegExp(r' \(\d+\)$');
+
   /// 旧索引给出完整身份和原路径。短标识及两个内嵌标签只能作交叉核对。
   bool matchesLegacyTrack(DownloadEntry entry, Song local) {
     final song = entry.song;
@@ -82,7 +84,7 @@ class DownloadFileVerifier {
     final suffix = name.substring(start, name.lastIndexOf('.'));
     final stem = local.id.substring(0, local.id.lastIndexOf('.'));
     if (stem.endsWith('/${local.title}')) return false;
-    return stem.replaceFirst(RegExp(r' \(\d+\)$'), '').endsWith(suffix);
+    return stem.replaceFirst(_dupSuffixRegExp, '').endsWith(suffix);
   }
 
   Future<String?> playbackDigest(String path, String expected) async {

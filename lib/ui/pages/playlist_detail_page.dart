@@ -64,6 +64,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
   final _songs = <Song>[];
+  int _songsRevision = 0;
+  int _cachedFilterRevision = -1;
+  String? _cachedFilterQuery;
+  _SongSortMode? _cachedFilterSortMode;
+  List<Song> _cachedFilteredSongs = const [];
   // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
   final _removedSongIds = <String>{};
   CacheService get _cache => widget.auth.playlistCache;
@@ -237,14 +242,27 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         .catchError((_) {});
   }
 
-  List<Song> get _filteredSongs =>
-      _filterAndSortSongs(_songs, _searchQuery, _sortMode);
+  List<Song> get _filteredSongs {
+    if (_cachedFilterRevision == _songsRevision &&
+        _cachedFilterQuery == _searchQuery &&
+        _cachedFilterSortMode == _sortMode) {
+      return _cachedFilteredSongs;
+    }
+    _cachedFilterRevision = _songsRevision;
+    _cachedFilterQuery = _searchQuery;
+    _cachedFilterSortMode = _sortMode;
+    _cachedFilteredSongs = _filterAndSortSongs(_songs, _searchQuery, _sortMode);
+    return _cachedFilteredSongs;
+  }
 
   List<Song> _filterAndSortSongs(
-    Iterable<Song> songs,
+    List<Song> songs,
     String query,
     _SongSortMode sortMode,
   ) {
+    if (query.isEmpty && sortMode == _SongSortMode.defaultOrder) {
+      return songs;
+    }
     List<Song> list;
     if (query.isEmpty) {
       list = List<Song>.of(songs);
@@ -374,12 +392,15 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         // 增量追加：保留已有歌曲，仅追加尚未加载的歌曲，
         // 避免先清空再重建列表导致滚动位置被强制重置。
         final existingHashes = _songs.map((s) => s.hash).toSet();
+        var appended = false;
         for (final song in _retainedSongs(allSongs)) {
           if (song.hash.isNotEmpty && !existingHashes.contains(song.hash)) {
             _songs.add(song);
             existingHashes.add(song.hash);
+            appended = true;
           }
         }
+        if (appended) _songsRevision++;
         _allSongsLoaded = true;
         _hasMore = false;
       });
@@ -642,6 +663,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _info = null;
         _albumDetail = null;
         _songs.clear();
+        _songsRevision++;
       });
     }
 
@@ -653,6 +675,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _songs
           ..clear()
           ..addAll(songs);
+        _songsRevision++;
         _isInitialLoading = false;
         _allSongsLoaded = true;
         _hasMore = false;
@@ -694,6 +717,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               .map(Song.fromCache)
               .toList(),
         );
+        _songsRevision++;
         _isInitialLoading = false;
       });
       final expectedCount = widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
@@ -738,6 +762,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             _songs
               ..clear()
               ..addAll(songs);
+            _songsRevision++;
           }
           _nextPage = 1;
           _hasMore = false;
@@ -767,6 +792,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             _songs
               ..clear()
               ..addAll(songs);
+            _songsRevision++;
           }
           _nextPage = 1;
           _hasMore = false;
@@ -877,6 +903,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           (song) => existingHashes.add(song.hash.toLowerCase()),
         );
         _songs.addAll(songs);
+        _songsRevision++;
         _nextPage++;
         _hasMore =
             songPage.rawItemCount == _pageSize &&
@@ -1008,6 +1035,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       setState(() {
         _removedSongIds.add(song.id);
         _songs.removeWhere((item) => item.id == song.id);
+        _songsRevision++;
       });
     }
 
@@ -1371,6 +1399,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final visibleSongs = _filteredSongs;
+    final canEdit = _canEdit;
     final colorScheme = Theme.of(context).colorScheme;
     final info = _info ?? widget.playlist;
     _syncAccent();
@@ -1641,7 +1670,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                         song: song,
                                         player: widget.player,
                                         auth: widget.auth,
-                                        canDelete: _canEdit,
+                                        canDelete: canEdit,
                                         selectionMode: _selectionMode,
                                         selected: _selectedHashes.contains(
                                           song.hash,

@@ -534,7 +534,13 @@ class MusicApi {
   /// `POST /listen/timeadd` 不带参数时为查询模式，返回 `data.d_sec`
   /// 即服务端累计听歌秒数，用于上报时的基线。未登录或响应无效时返回 null。
   Future<int?> listeningGradeSeconds() async {
-    final json = asMap(await _client.postEnvelope('/listen/timeadd'));
+    final json = asMap(
+      await _client.postEnvelope(
+        '/listen/timeadd',
+        retry: false,
+        timeout: const Duration(seconds: 10),
+      ),
+    );
     if (!_gradeResponseAccepted(json)) return null;
     final data = asMap(json['data']);
     final raw = data['d_sec'];
@@ -555,6 +561,8 @@ class MusicApi {
       await _client.postEnvelope(
         '/listen/timeadd',
         query: {'d_sec': baselineSeconds, 'diff_sec': deltaSeconds},
+        retry: false,
+        timeout: const Duration(seconds: 10),
       ),
     );
     return _gradeResponseAccepted(json);

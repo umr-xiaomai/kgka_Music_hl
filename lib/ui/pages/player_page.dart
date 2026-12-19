@@ -811,8 +811,11 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
                     // 约为 26 * 烘焙尺寸 / 屏幕长边（手机竖屏约 11.7）。
                     final maxDimension = MediaQuery.sizeOf(context).longestSide;
                     final decodeSize = liquidGlass ? 360 : 720;
+                    // 对烘焙模糊半径取整量化，避免桌面窗口拖拽缩放时每变化 1px 就重建全屏烘焙图。
                     final bakeSigma = liquidGlass && maxDimension > 0
-                        ? 26 * decodeSize / maxDimension
+                        ? (26 * decodeSize / maxDimension)
+                              .roundToDouble()
+                              .clamp(4.0, 24.0)
                         : 0.0;
                     return BakedCoverImage(
                       url: coverUrl,
@@ -1406,7 +1409,8 @@ LyricStyle _playbackLyricStyle(LyricStyle style) {
   );
 }
 
-class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
+class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
+    with SingleTickerProviderStateMixin {
   static const _lyricScaleKey = 'settings.lyric_scale';
 
   late final _PlayerLyricController _lyricController;
@@ -1446,8 +1450,9 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     // currentSong 变化时 setState），切歌后 isPreparing/lyrics 的后续变化
     // 必须由本组件自己监听 player，否则歌词会一直卡在"正在准备音乐..."。
     widget.player.addListener(_onPlayerChanged);
+    widget.player.positionNotifier.addListener(_onScrubPositionChanged);
     _syncLyrics();
-    _ticker = Ticker(_onTick);
+    _ticker = createTicker(_onTick);
     _syncTicker();
   }
 
@@ -1502,7 +1507,9 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.player != widget.player) {
       oldWidget.player.removeListener(_onPlayerChanged);
+      oldWidget.player.positionNotifier.removeListener(_onScrubPositionChanged);
       widget.player.addListener(_onPlayerChanged);
+      widget.player.positionNotifier.addListener(_onScrubPositionChanged);
     }
     if (oldWidget.songHash != widget.songHash ||
         oldWidget.lyrics != widget.lyrics) {
@@ -1515,6 +1522,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   @override
   void dispose() {
     widget.player.removeListener(_onPlayerChanged);
+    widget.player.positionNotifier.removeListener(_onScrubPositionChanged);
     _selectedCenter.dispose();
     _lyricController.isSelectingNotifier.removeListener(_syncTicker);
     _ticker.dispose();
@@ -1529,21 +1537,31 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel> {
   /// player 状态变化（切歌/加载完成/歌词到达）时自动刷新，不依赖父级 rebuild。
   void _onPlayerChanged() {
     if (!mounted) return;
-    final current = List.of(widget.player.lyrics);
-    final changed =
-        !listEquals(current, _loadedLyrics) ||
-        _lastPreparing != widget.player.isPreparing;
+    final incoming = widget.player.lyrics;
+    final lyricsChanged =
+        !identical(incoming, _loadedLyrics) &&
+        !listEquals(incoming, _loadedLyrics);
+    final changed = lyricsChanged || _lastPreparing != widget.player.isPreparing;
     if (changed || (_useBlurredLandscapeView && _playing != widget.player.isPlaying)) {
       setState(() {
         _playing = widget.player.isPlaying;
         if (changed) {
-          _loadedLyrics = current;
+          _loadedLyrics = lyricsChanged ? incoming : _loadedLyrics;
           _lastPreparing = widget.player.isPreparing;
           _syncLyrics();
         }
       });
     }
     _syncTicker();
+  }
+
+  void _onScrubPositionChanged() {
+    if (!mounted || !_useBlurredLandscapeView || !widget.player.isScrubbing) {
+      return;
+    }
+    if (_loadedLyrics.isNotEmpty) {
+      _lyricController.syncPosition(widget.player);
+    }
   }
 
   void _syncLyrics() {
@@ -2198,12 +2216,14 @@ class _PosterLyricPreview extends StatefulWidget {
   State<_PosterLyricPreview> createState() => _PosterLyricPreviewState();
 }
 
-class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
+class _PosterLyricPreviewState extends State<_PosterLyricPreview>
+    with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   final _positionNotifier = ValueNotifier<Duration>(Duration.zero);
   int _currentIndex = -1;
   List<LyricLine> _lastLyrics = const [];
   bool _lastIsPreparing = false;
+  bool _lastIsPlaying = false;
 
   @override
   void initState() {
@@ -2211,8 +2231,9 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     _positionNotifier.value = widget.player.lyricPosition;
     _lastLyrics = widget.player.lyrics;
     _lastIsPreparing = widget.player.isPreparing;
+    _lastIsPlaying = widget.player.isPlaying;
     _currentIndex = lyricIndexAt(_lastLyrics, _positionNotifier.value);
-    _ticker = Ticker(_onTick);
+    _ticker = createTicker(_onTick);
     widget.player.addListener(_syncTicker);
     _syncTicker();
   }
@@ -2223,6 +2244,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
     if (oldWidget.player != widget.player) {
       oldWidget.player.removeListener(_syncTicker);
       widget.player.addListener(_syncTicker);
+      _lastIsPlaying = widget.player.isPlaying;
     }
     if (!widget.player.isScrubbing) {
       _positionNotifier.value = widget.player.lyricPosition;
@@ -2241,9 +2263,11 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
   void _syncTicker() {
     final lyricsChanged = !identical(widget.player.lyrics, _lastLyrics);
     final preparingChanged = widget.player.isPreparing != _lastIsPreparing;
-    if (lyricsChanged || preparingChanged) {
+    final playingChanged = widget.player.isPlaying != _lastIsPlaying;
+    if (lyricsChanged || preparingChanged || playingChanged) {
       _lastLyrics = widget.player.lyrics;
       _lastIsPreparing = widget.player.isPreparing;
+      _lastIsPlaying = widget.player.isPlaying;
       _positionNotifier.value = widget.player.lyricPosition;
       _currentIndex = lyricIndexAt(_lastLyrics, _positionNotifier.value);
       if (mounted) {
@@ -2325,6 +2349,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
       fontWeight: FontWeight.w500,
     );
 
+    final marqueeActive = widget.isPageVisible && widget.player.isPlaying;
     // 歌词预览每帧更新位置，用 ExcludeSemantics 防止 Windows AXTree 竞态崩溃
     return ExcludeSemantics(
       child: SizedBox(
@@ -2341,6 +2366,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
                 height: compact ? 22 : 36,
                 child: _MarqueeSingleLine(
                   textKey: current.time.inMilliseconds,
+                  active: marqueeActive,
                   child: _LyricText(
                     line: current,
                     active: true,
@@ -2360,6 +2386,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
                           current.translation!.isNotEmpty
                       ? current.time.inMilliseconds
                       : (next?.time.inMilliseconds ?? -1),
+                  active: marqueeActive,
                   child: Text(
                     current.translation != null &&
                             current.translation!.isNotEmpty
@@ -2382,10 +2409,15 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
 }
 
 class _MarqueeSingleLine extends StatefulWidget {
-  const _MarqueeSingleLine({required this.child, required this.textKey});
+  const _MarqueeSingleLine({
+    required this.child,
+    required this.textKey,
+    this.active = true,
+  });
 
   final Widget child;
   final Object textKey;
+  final bool active;
 
   @override
   State<_MarqueeSingleLine> createState() => _MarqueeSingleLineState();
@@ -2414,6 +2446,8 @@ class _MarqueeSingleLineState extends State<_MarqueeSingleLine>
         ..reset();
       _overflow = 0;
       WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    } else if (oldWidget.active != widget.active) {
+      _syncPlaybackAnimation();
     }
   }
 
@@ -2421,6 +2455,18 @@ class _MarqueeSingleLineState extends State<_MarqueeSingleLine>
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _syncPlaybackAnimation() {
+    if (_overflow > 0 && widget.active) {
+      if (!_controller.isAnimating) {
+        _controller
+          ..duration = Duration(milliseconds: (_overflow * 42).round() + 2600)
+          ..repeat(reverse: true);
+      }
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
   }
 
   void _measure() {
@@ -2431,13 +2477,12 @@ class _MarqueeSingleLineState extends State<_MarqueeSingleLine>
     final content = _contentKey.currentContext?.size?.width ?? 0;
     final overflow = math.max(0.0, content - viewport);
     if ((overflow - _overflow).abs() < 1) {
+      _syncPlaybackAnimation();
       return;
     }
     setState(() => _overflow = overflow);
     if (overflow > 0) {
-      _controller
-        ..duration = Duration(milliseconds: (overflow * 42).round() + 2600)
-        ..repeat(reverse: true);
+      _syncPlaybackAnimation();
     } else {
       _controller
         ..stop()
@@ -2756,7 +2801,8 @@ class _LyricViewport extends StatefulWidget {
 
 const double _lyricAnchorFraction = 0.43;
 
-class _LyricViewportState extends State<_LyricViewport> {
+class _LyricViewportState extends State<_LyricViewport>
+    with SingleTickerProviderStateMixin {
   static const double _lyricBlurSigma = 2.2;
   static const double _lyricBlurStep = 0.45;
 
@@ -2770,7 +2816,7 @@ class _LyricViewportState extends State<_LyricViewport> {
     _lyricController.setOnTapLineCallback(_jumpToLine);
 
     _syncLyrics();
-    _ticker = Ticker(_onTick);
+    _ticker = createTicker(_onTick);
     widget.player.addListener(_syncTicker);
     _syncTicker();
   }
@@ -3144,7 +3190,7 @@ class _LyricText extends StatelessWidget {
     }
 
     if (singleLine) {
-      final painter = _KaraokeLinePainter(
+      return _KaraokeLineView(
         line: line,
         positionListenable: positionListenable,
         style: style,
@@ -3155,15 +3201,11 @@ class _LyricText extends StatelessWidget {
         maxLines: 1,
         maxWidth: double.infinity,
       );
-      return CustomPaint(
-        size: Size(painter.width, painter.height),
-        painter: painter,
-      );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final painter = _KaraokeLinePainter(
+        return _KaraokeLineView(
           line: line,
           positionListenable: positionListenable,
           style: style,
@@ -3174,17 +3216,15 @@ class _LyricText extends StatelessWidget {
           maxLines: null,
           maxWidth: constraints.maxWidth,
         );
-        return CustomPaint(
-          size: Size(constraints.maxWidth, painter.height),
-          painter: painter,
-        );
       },
     );
   }
 }
 
-class _KaraokeLinePainter extends CustomPainter {
-  _KaraokeLinePainter({
+/// 持有并释放 [TextPainter]，同时在排版时预计算每个词的几何框，
+/// 避免每帧逐词调用 native `getBoxesForSelection` 与多次全段重绘。
+class _KaraokeLineView extends StatefulWidget {
+  const _KaraokeLineView({
     required this.line,
     this.positionListenable,
     required this.style,
@@ -3194,28 +3234,7 @@ class _KaraokeLinePainter extends CustomPainter {
     required this.textAlign,
     required this.maxLines,
     required this.maxWidth,
-  }) : super(repaint: positionListenable) {
-    _textPainter = TextPainter(
-      text: TextSpan(
-        text: line.text,
-        style: style.copyWith(color: baseColor),
-      ),
-      textDirection: textDirection,
-      textAlign: textAlign,
-      maxLines: maxLines,
-    )..layout(maxWidth: maxLines == 1 ? double.infinity : maxWidth);
-
-    // 预先排版高亮文本画笔，避免在 paint() 循环中每帧重复 new TextPainter()..layout()
-    _highlightPainter = TextPainter(
-      text: TextSpan(
-        text: line.text,
-        style: style.copyWith(color: activeColor),
-      ),
-      textDirection: textDirection,
-      textAlign: textAlign,
-      maxLines: maxLines,
-    )..layout(maxWidth: maxLines == 1 ? double.infinity : maxWidth);
-  }
+  });
 
   final LyricLine line;
   final ValueListenable<Duration>? positionListenable;
@@ -3226,26 +3245,173 @@ class _KaraokeLinePainter extends CustomPainter {
   final TextAlign textAlign;
   final int? maxLines;
   final double maxWidth;
-  late final TextPainter _textPainter;
-  late final TextPainter _highlightPainter;
+
+  @override
+  State<_KaraokeLineView> createState() => _KaraokeLineViewState();
+}
+
+class _KaraokeLineViewState extends State<_KaraokeLineView> {
+  TextPainter? _textPainter;
+  TextPainter? _highlightPainter;
+  List<List<Rect>> _wordRects = const [];
+  int _layoutVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildLayout();
+  }
+
+  @override
+  void didUpdateWidget(covariant _KaraokeLineView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.line != widget.line ||
+        oldWidget.style != widget.style ||
+        oldWidget.baseColor != widget.baseColor ||
+        oldWidget.activeColor != widget.activeColor ||
+        oldWidget.textDirection != widget.textDirection ||
+        oldWidget.textAlign != widget.textAlign ||
+        oldWidget.maxLines != widget.maxLines ||
+        oldWidget.maxWidth != widget.maxWidth) {
+      _rebuildLayout();
+    }
+  }
+
+  void _rebuildLayout() {
+    _textPainter?.dispose();
+    _highlightPainter?.dispose();
+    final layoutWidth =
+        widget.maxLines == 1 ? double.infinity : widget.maxWidth;
+    final basePainter = TextPainter(
+      text: TextSpan(
+        text: widget.line.text,
+        style: widget.style.copyWith(color: widget.baseColor),
+      ),
+      textDirection: widget.textDirection,
+      textAlign: widget.textAlign,
+      maxLines: widget.maxLines,
+    )..layout(maxWidth: layoutWidth);
+
+    final highlightPainter = TextPainter(
+      text: TextSpan(
+        text: widget.line.text,
+        style: widget.style.copyWith(color: widget.activeColor),
+      ),
+      textDirection: widget.textDirection,
+      textAlign: widget.textAlign,
+      maxLines: widget.maxLines,
+    )..layout(maxWidth: layoutWidth);
+
+    final rects = <List<Rect>>[];
+    var start = 0;
+    for (final word in widget.line.words) {
+      final end = start + word.text.length;
+      final boxes = basePainter.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+      );
+      rects.add([for (final box in boxes) box.toRect()]);
+      start = end;
+    }
+
+    _textPainter = basePainter;
+    _highlightPainter = highlightPainter;
+    _wordRects = rects;
+    _layoutVersion++;
+  }
+
+  @override
+  void dispose() {
+    _textPainter?.dispose();
+    _highlightPainter?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textPainter = _textPainter!;
+    final highlightPainter = _highlightPainter!;
+    final width = widget.maxLines == 1 ? textPainter.width : widget.maxWidth;
+    return CustomPaint(
+      size: Size(width, textPainter.height),
+      painter: _KaraokeLinePainter(
+        line: widget.line,
+        positionListenable: widget.positionListenable,
+        textPainter: textPainter,
+        highlightPainter: highlightPainter,
+        wordRects: _wordRects,
+        singleLine: widget.maxLines == 1,
+        layoutVersion: _layoutVersion,
+      ),
+    );
+  }
+}
+
+class _KaraokeLinePainter extends CustomPainter {
+  _KaraokeLinePainter({
+    required this.line,
+    required this.positionListenable,
+    required this.textPainter,
+    required this.highlightPainter,
+    required this.wordRects,
+    required this.singleLine,
+    required this.layoutVersion,
+  }) : super(repaint: positionListenable);
+
+  final LyricLine line;
+  final ValueListenable<Duration>? positionListenable;
+  final TextPainter textPainter;
+  final TextPainter highlightPainter;
+  final List<List<Rect>> wordRects;
+  final bool singleLine;
+  final int layoutVersion;
 
   Duration get _currentPosition => positionListenable?.value ?? Duration.zero;
-  double get width => _textPainter.width;
-  double get height => _textPainter.height;
 
   @override
   void paint(Canvas canvas, Size size) {
-    _textPainter.paint(canvas, Offset.zero);
+    textPainter.paint(canvas, Offset.zero);
 
     final currentPos = _currentPosition;
-    var start = 0;
-    for (final word in line.words) {
-      final end = start + word.text.length;
-      final progress = _wordProgress(word, currentPos);
-      if (progress > 0) {
-        _paintWordProgress(canvas, start, end, progress);
+    final words = line.words;
+    if (words.isEmpty) return;
+
+    if (singleLine) {
+      // 单行卡拉OK只需计算最右高亮边界，单次 clipRect + 单次 paint 完成整行高亮。
+      var minLeft = double.infinity;
+      var maxRight = 0.0;
+      for (var i = 0; i < words.length && i < wordRects.length; i++) {
+        final progress = _wordProgress(words[i], currentPos);
+        if (progress <= 0) continue;
+        for (final rect in wordRects[i]) {
+          final right = rect.left + rect.width * progress;
+          if (rect.left < minLeft) minLeft = rect.left;
+          if (right > maxRight) maxRight = right;
+        }
       }
-      start = end;
+      if (minLeft < maxRight) {
+        canvas.save();
+        canvas.clipRect(
+          Rect.fromLTRB(minLeft, 0, maxRight, size.height),
+        );
+        highlightPainter.paint(canvas, Offset.zero);
+        canvas.restore();
+      }
+      return;
+    }
+
+    for (var i = 0; i < words.length && i < wordRects.length; i++) {
+      final progress = _wordProgress(words[i], currentPos);
+      if (progress <= 0) continue;
+      for (final rect in wordRects[i]) {
+        final clipWidth = rect.width * progress;
+        if (clipWidth <= 0) continue;
+        canvas.save();
+        canvas.clipRect(
+          Rect.fromLTWH(rect.left, rect.top, clipWidth, rect.height),
+        );
+        highlightPainter.paint(canvas, Offset.zero);
+        canvas.restore();
+      }
     }
   }
 
@@ -3257,31 +3423,11 @@ class _KaraokeLinePainter extends CustomPainter {
     return (elapsed / durationMs).clamp(0, 1).toDouble();
   }
 
-  void _paintWordProgress(Canvas canvas, int start, int end, double progress) {
-    final selection = TextSelection(baseOffset: start, extentOffset: end);
-    final boxes = _textPainter.getBoxesForSelection(selection);
-    if (boxes.isEmpty) return;
-
-    for (final box in boxes) {
-      final rect = box.toRect();
-      final clipWidth = rect.width * progress.clamp(0, 1);
-      if (clipWidth <= 0) continue;
-
-      canvas.save();
-      canvas.clipRect(
-        Rect.fromLTWH(rect.left, rect.top, clipWidth, rect.height),
-      );
-      _highlightPainter.paint(canvas, Offset.zero);
-      canvas.restore();
-    }
-  }
-
   @override
   bool shouldRepaint(covariant _KaraokeLinePainter oldDelegate) {
     return oldDelegate.positionListenable != positionListenable ||
-        oldDelegate.line != line ||
-        oldDelegate.style != style ||
-        oldDelegate.maxWidth != maxWidth;
+        oldDelegate.layoutVersion != layoutVersion ||
+        oldDelegate.line != line;
   }
 }
 

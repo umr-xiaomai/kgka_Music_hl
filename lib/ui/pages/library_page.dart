@@ -10,6 +10,7 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../../services/playback_history_service.dart';
 import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import '../widgets/import_playlist_sheet.dart';
@@ -71,28 +72,31 @@ class _LibraryPageState extends State<LibraryPage> {
     return 'id:${playlist.id.trim()}';
   }
 
-  // 「最近」卡片探出的封面：取播放历史第一首歌。
+  // 「最近」卡片探出的封面：取播放历史第一首歌，由历史落盘/清空事件驱动刷新。
   String? _recentCoverUrl;
-  String? _lastPlayerHash;
 
   @override
   void initState() {
     super.initState();
-    _lastPlayerHash = widget.player.currentSong?.hash;
-    widget.player.addListener(_onPlayerChanged);
+    PlaybackHistoryService.revision.addListener(_onHistoryChanged);
     _loadRecentCover();
   }
 
   @override
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      _loadRecentCover();
+    }
+  }
+
+  @override
   void dispose() {
-    widget.player.removeListener(_onPlayerChanged);
+    PlaybackHistoryService.revision.removeListener(_onHistoryChanged);
     super.dispose();
   }
 
-  void _onPlayerChanged() {
-    final hash = widget.player.currentSong?.hash;
-    if (hash == _lastPlayerHash) return;
-    _lastPlayerHash = hash;
+  void _onHistoryChanged() {
     _loadRecentCover();
   }
 
@@ -891,16 +895,19 @@ class _LibraryQuickGrid extends StatelessWidget {
               Expanded(
                 child: AnimatedBuilder(
                   animation: downloads,
-                  builder: (context, _) => _QuickHubTile(
-                    icon: Icons.download_done_rounded,
-                    title: '已下载',
-                    subtitle: '${downloads.downloadedSongs.length} 首',
-                    coverUrl: downloads.downloadedSongs.isEmpty
-                        ? null
-                        : downloads.downloadedSongs.first.coverUrl,
-                    accent: const Color(0xFF2E86FF),
-                    onTap: onOpenDownloads,
-                  ),
+                  builder: (context, _) {
+                    final downloadedSongs = downloads.downloadedSongs;
+                    return _QuickHubTile(
+                      icon: Icons.download_done_rounded,
+                      title: '已下载',
+                      subtitle: '${downloadedSongs.length} 首',
+                      coverUrl: downloadedSongs.isEmpty
+                          ? null
+                          : downloadedSongs.first.coverUrl,
+                      accent: const Color(0xFF2E86FF),
+                      onTap: onOpenDownloads,
+                    );
+                  },
                 ),
               ),
             ],

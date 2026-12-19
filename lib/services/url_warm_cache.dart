@@ -6,7 +6,7 @@ import '../models/music_models.dart';
 /// 命中后立即失效，避免两个请求复用同一条可能已被消费的签名地址。
 class UrlWarmCache {
   UrlWarmCache({
-    this.ttl = const Duration(seconds: 90),
+    this.ttl = const Duration(minutes: 5),
     this.maxEntries = 4,
   });
 

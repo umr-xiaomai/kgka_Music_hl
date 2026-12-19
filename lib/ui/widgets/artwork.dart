@@ -1,7 +1,8 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -67,7 +68,11 @@ class Artwork extends StatelessWidget {
 }
 
 /// 加载 content:// URI 的图片（用于本地音乐专辑封面）。
-class _ContentUriImage extends StatefulWidget {
+///
+/// 通过按 `(albumId, sizePx)` 判等的 [ImageProvider] 直接接入 Flutter `ImageCache`，
+/// 并合并并发同专辑通道请求与缓存无封面结果，避免同专辑多首歌曲同时滚入视口时
+/// 产生 N 次重复 IPC 与 N 份重复位图解码。
+class _ContentUriImage extends StatelessWidget {
   const _ContentUriImage({
     required this.uri,
     required this.size,
@@ -80,109 +85,114 @@ class _ContentUriImage extends StatefulWidget {
   final double borderRadius;
   final IconData icon;
 
-  @override
-  State<_ContentUriImage> createState() => _ContentUriImageState();
-}
-
-class _ContentUriImageState extends State<_ContentUriImage> {
-  static const _channel = MethodChannel('kgka_music_hl/local_music');
-  static const _maxCacheEntries = 64;
-  static final LinkedHashMap<String, Uint8List> _artCache = LinkedHashMap();
-
-  Uint8List? _bytes;
-  bool _loading = true;
-
   int get _targetSizePx =>
-      widget.size.isFinite ? (widget.size * 2).round().clamp(96, 512) : 512;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadImage();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ContentUriImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // 列表刷新/重排时同一位置会复用 State，uri 变化需要重新加载封面，
-    // 否则会显示上一次的旧封面（封面错位）。
-    if (oldWidget.uri != widget.uri) {
-      _bytes = null;
-      _loading = true;
-      _loadImage();
-    }
-  }
-
-  static Uint8List? _readCache(String key) {
-    final hit = _artCache.remove(key);
-    if (hit != null) {
-      _artCache[key] = hit;
-    }
-    return hit;
-  }
-
-  static void _writeCache(String key, Uint8List bytes) {
-    _artCache.remove(key);
-    _artCache[key] = bytes;
-    while (_artCache.length > _maxCacheEntries) {
-      _artCache.remove(_artCache.keys.first);
-    }
-  }
-
-  Future<void> _loadImage() async {
-    // 记录发起加载时的 uri，用于丢弃过期结果，避免快速刷新时的竞态。
-    final uri = widget.uri;
-    final sizePx = _targetSizePx;
-    final cacheKey = '$uri@$sizePx';
-    final cached = _readCache(cacheKey);
-    if (cached != null) {
-      _bytes = cached;
-      _loading = false;
-      return;
-    }
-    try {
-      // 从 content URI 中提取 albumId
-      final albumId = int.tryParse(uri.split('/').last);
-      if (albumId == null || albumId <= 0) {
-        if (mounted && widget.uri == uri) setState(() => _loading = false);
-        return;
-      }
-      final bytes = await _channel.invokeMethod<Uint8List>(
-        'getAlbumArt',
-        {'albumId': albumId, 'sizePx': sizePx},
-      );
-      if (bytes != null && bytes.isNotEmpty) {
-        _writeCache(cacheKey, bytes);
-      }
-      if (!mounted || widget.uri != uri) return;
-      setState(() {
-        _bytes = bytes;
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted && widget.uri == uri) setState(() => _loading = false);
-    }
-  }
+      size.isFinite ? (size * 2).round().clamp(96, 512) : 512;
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return _ShimmerBox(size: widget.size, borderRadius: widget.borderRadius);
+    final albumId = int.tryParse(uri.split('/').last);
+    if (albumId == null || albumId <= 0) {
+      return _Fallback(icon: icon);
     }
-    if (_bytes == null || _bytes!.isEmpty) {
-      return _Fallback(icon: widget.icon);
-    }
-    final cacheDim = _targetSizePx;
-    return Image.memory(
-      _bytes!,
+    final sizePx = _targetSizePx;
+    return Image(
+      image: ResizeImage.resizeIfNeeded(
+        sizePx,
+        sizePx,
+        _ContentAlbumArtProvider(albumId: albumId, sizePx: sizePx),
+      ),
       fit: BoxFit.cover,
-      width: widget.size.isFinite ? widget.size : null,
-      height: widget.size.isFinite ? widget.size : null,
-      cacheWidth: cacheDim,
-      cacheHeight: cacheDim,
-      errorBuilder: (_, _, _) => _Fallback(icon: widget.icon),
+      width: size.isFinite ? size : null,
+      height: size.isFinite ? size : null,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => _Fallback(icon: icon),
     );
   }
+}
+
+class _ContentAlbumArtProvider
+    extends ImageProvider<_ContentAlbumArtProvider> {
+  const _ContentAlbumArtProvider({
+    required this.albumId,
+    required this.sizePx,
+  });
+
+  static const _channel = MethodChannel('kgka_music_hl/local_music');
+  static const _maxMissingEntries = 256;
+  static final Map<String, Future<Uint8List?>> _inflight = {};
+  static final LinkedHashSet<int> _missingAlbumIds = LinkedHashSet();
+
+  final int albumId;
+  final int sizePx;
+
+  @override
+  Future<_ContentAlbumArtProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) {
+    return SynchronousFuture<_ContentAlbumArtProvider>(this);
+  }
+
+  @override
+  ImageStreamCompleter loadImage(
+    _ContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) {
+    return MultiFrameImageStreamCompleter(
+      codec: _loadAsync(key, decode),
+      scale: 1.0,
+      debugLabel: 'content://albumart/${key.albumId}@${key.sizePx}',
+    );
+  }
+
+  static Future<Uint8List?> _fetchBytes(int albumId, int sizePx) {
+    if (_missingAlbumIds.contains(albumId)) {
+      return Future.value(null);
+    }
+    final inflightKey = '$albumId@$sizePx';
+    final existing = _inflight[inflightKey];
+    if (existing != null) return existing;
+    final future = _channel
+        .invokeMethod<Uint8List>(
+          'getAlbumArt',
+          {'albumId': albumId, 'sizePx': sizePx},
+        )
+        .then((bytes) {
+          if (bytes == null || bytes.isEmpty) {
+            _missingAlbumIds.remove(albumId);
+            _missingAlbumIds.add(albumId);
+            while (_missingAlbumIds.length > _maxMissingEntries) {
+              _missingAlbumIds.remove(_missingAlbumIds.first);
+            }
+            return null;
+          }
+          return bytes;
+        })
+        .whenComplete(() {
+          _inflight.remove(inflightKey);
+        });
+    _inflight[inflightKey] = future;
+    return future;
+  }
+
+  Future<ui.Codec> _loadAsync(
+    _ContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) async {
+    final bytes = await _fetchBytes(key.albumId, key.sizePx);
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('Empty album art for albumId=${key.albumId}');
+    }
+    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ContentAlbumArtProvider &&
+      other.albumId == albumId &&
+      other.sizePx == sizePx;
+
+  @override
+  int get hashCode => Object.hash(albumId, sizePx);
 }
 
 class _Fallback extends StatelessWidget {

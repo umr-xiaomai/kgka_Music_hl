@@ -52,7 +52,7 @@ class _FlakyCacheDeleteService extends DownloadService {
   Future<Directory> playCacheDir() async => root;
 
   @override
-  Future<void> deleteCacheFile(
+  Future<bool> deleteCacheFile(
     String path, {
     FutureOr<bool> Function(String path)? isProtected,
     Future<String> Function()? resolveCacheDirPath,
@@ -61,7 +61,7 @@ class _FlakyCacheDeleteService extends DownloadService {
       throw const FileSystemException('Permission denied');
     }
     deleted.add(path);
-    await super.deleteCacheFile(
+    return super.deleteCacheFile(
       path,
       isProtected: isProtected,
       resolveCacheDirPath: resolveCacheDirPath,

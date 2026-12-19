@@ -29,7 +29,7 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 
 - [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引。
 - [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描、点播和下载去重共用文件状态检查，状态变化、缺少状态或恢复原件时核对已有指纹。删除单独核对归属。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
-- [fileSha256](../../lib/services/file_sha256.dart) 计算完整文件的 SHA-256。Android 在无需监测读取停滞时通过后台通道调用系统 MessageDigest，通道未注册时回退到 Dart。Apple 平台优先使用 CommonCrypto。点播校验仍按分块读取进度判断超时，读取失败不授予删除权。
+- [fileSha256](../../lib/services/file_sha256.dart) 计算完整文件的 SHA-256。Android 通过原生通道调用系统 MessageDigest。带读取停滞时限的校验与普通下载摘要分用线程池，通道未注册时回退到 Dart。Apple 平台优先使用 CommonCrypto。点播校验仍按分块读取进度判断超时，读取失败不授予删除权。
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
 
@@ -63,8 +63,8 @@ PlayerController 选择目标后先更新界面。音源、播放请求和意图
 
 仓库按页面、控制器、服务、基础库组织。实际调用还包括以下路径，评估影响时不能只沿目录层次查找。全部 MethodChannel 契约与六平台支持状态见[存储与平台矩阵](storage-and-platforms.md)。
 
-- Android 的 `kgka://` 由 `MainActivity` 通过 `getInitialLink` 或 `onDeepLink` 交给 [DeepLinkService](../../lib/services/deep_link_service.dart)。[清单](../../android/app/src/main/AndroidManifest.xml)在 Activity 上关闭 Flutter 默认深链导航，避免同一 Intent 再次改变页面栈。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
-- Android [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) 注册本地音乐、深链、小部件、音效和歌词等通道。媒体库查询由控制器发起，本地封面组件也使用 `local_music` 通道。更改通道名或参数要核对原生接收端和所有 Dart 调用方。[小部件通道测试](../../test/widget_sync_service_test.dart)检查通道名，设备上的实际刷新另需验证。
+- Android 的 `kgka://` 由 `KaMusicEnginePlugin` 从 Activity 接收，通过 `getInitialLink` 或 `onDeepLink` 交给 [DeepLinkService](../../lib/services/deep_link_service.dart)。[清单](../../android/app/src/main/AndroidManifest.xml)在 Activity 上关闭 Flutter 默认深链导航，避免同一 Intent 再次改变页面栈。打开播放页的请求经 `AppEvents` 交给 `AppShell`，冷启动时可挂起等待消费。[WidgetSyncService](../../lib/services/widget_sync_service.dart) 反向监听播放与会话状态，把快照发给 Android 小部件。
+- Android [MainActivity.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt) 向共享引擎注册 [KaMusicEnginePlugin](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)。插件随引擎管理通道，Activity 重建时重新绑定窗口、深链和权限监听。媒体库查询由控制器发起，本地封面组件也使用 `local_music` 通道。更改通道名或参数要核对原生接收端和所有 Dart 调用方。[小部件通道测试](../../test/widget_sync_service_test.dart)检查通道名，设备上的实际刷新另需验证。
 - Windows [LocalPlaybackPath](../../lib/services/local_playback_path.dart) 为非 ASCII 路径尝试[原生短路径](../../windows/runner/short_path.cpp)和临时别名。Android 的文件权限与 Windows 的路径兼容要分开验收。其他平台的能力以对应实现和运行证据为准。
 
 ## 后续改动建议

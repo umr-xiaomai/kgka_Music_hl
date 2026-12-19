@@ -19,6 +19,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+  @override
   Song? get currentSong => null;
   @override
   LocalMusicController? get localMusic => null;
@@ -232,5 +236,47 @@ void main() {
     expect(find.text('清空下载'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('已下载列表在 CustomScrollView 末尾保留底部安全区留白', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final theme = ThemeController();
+    addTearDown(theme.dispose);
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    addTearDown(service.dispose);
+    final downloads = DownloadController(service, api);
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(400, 800),
+            padding: EdgeInsets.only(bottom: 34),
+          ),
+          child: DownloadedSongsPage(
+            api: api,
+            auth: _Auth(),
+            player: _Player(),
+            downloads: downloads,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    // Scaffold(extendBody: true) 会把 bottomNavigationBar 高度叠加进 MediaQuery.padding.bottom
+    // （34 安全区 + 10 MiniPlayer 底部留白 = 44）。
+    expect(
+      find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.byWidgetPredicate(
+          (w) => w is SizedBox && w.height == 44,
+        ),
+      ),
+      findsOneWidget,
+    );
   });
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -91,8 +92,11 @@ class LogService {
 
   Directory? _logDir;
   File? _currentFile;
+  int _currentFileBytes = 0;
   Timer? _flushTimer;
   bool _initialized = false;
+  bool _hooksInstalled = false;
+  bool _initializingDir = false;
   Future<void>? _activeFlush;
 
   Stream<LogEntry> get logStream => _streamController.stream;
@@ -106,9 +110,13 @@ class LogService {
     if (logDirectoryOverride != null) {
       _logDir = logDirectoryOverride;
       _currentFile = null;
+      _currentFileBytes = 0;
     }
     if (_initialized && logDirectoryOverride == null) return;
     _initialized = true;
+    // 在首个 await 前同步挂载日志钩子，避免并发启动期遗漏 AudioService/ThemeController 输出。
+    _hookGlobalPrintsAndErrors();
+    _initializingDir = true;
 
     try {
       if (logDirectoryOverride != null) {
@@ -123,22 +131,30 @@ class LogService {
         _logDir = Directory('${baseDir.path}${Platform.pathSeparator}logs');
       }
 
-      if (!_logDir!.existsSync()) {
-        _logDir!.createSync(recursive: true);
+      if (!await _logDir!.exists()) {
+        await _logDir!.create(recursive: true);
       }
 
       await _setupCurrentFile();
-      _cleanOldLogFiles();
+      // 过期日志清理放到首帧后异步执行，不阻塞冷启动。
+      unawaited(_cleanOldLogFilesAsync());
     } catch (e) {
       // 容灾：文件系统初始化失败时降级为仅内存模式
       _logDir = null;
+      _pendingWriteBuffer.clear();
+    } finally {
+      _initializingDir = false;
     }
 
-    _hookGlobalPrintsAndErrors();
+    if (_logDir != null && _pendingWriteBuffer.isNotEmpty) {
+      _scheduleFlush();
+    }
     record('=== KA Music Log Session Started (v${AppConfig.appVersion}) ===');
   }
 
   void _hookGlobalPrintsAndErrors() {
+    if (_hooksInstalled) return;
+    _hooksInstalled = true;
     final originalDebugPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {
       originalDebugPrint(message, wrapWidth: wrapWidth);
@@ -205,10 +221,12 @@ class LogService {
       _streamController.add(entry);
     }
 
-    // 磁盘缓冲
-    if (_logDir != null) {
+    // 磁盘缓冲（目录初始化阶段先暂存，就绪后自动刷盘）
+    if (_logDir != null || _initializingDir) {
       _pendingWriteBuffer.add(entry.format());
-      _scheduleFlush();
+      if (_logDir != null) {
+        _scheduleFlush();
+      }
     }
   }
 
@@ -256,12 +274,14 @@ class LogService {
     try {
       await _setupCurrentFile();
       if (_currentFile != null) {
-        final sink = _currentFile!.openWrite(mode: FileMode.append);
-        for (final line in linesToWrite) {
-          sink.writeln(line);
-        }
-        await sink.flush();
-        await sink.close();
+        final payload = '${linesToWrite.join('\n')}\n';
+        final encoded = utf8.encode(payload);
+        await _currentFile!.writeAsBytes(
+          encoded,
+          mode: FileMode.append,
+          flush: false,
+        );
+        _currentFileBytes += encoded.length;
       }
     } catch (_) {
       // 写入失败不抛出，保证应用运行稳定
@@ -271,13 +291,14 @@ class LogService {
   static final RegExp _logFilePattern = RegExp(
     r'^app_(\d{8})(?:_(\d+))?\.log$',
   );
+  static final RegExp _pathSepRegExp = RegExp(r'[/\\]');
 
   /// 按时间正序比较日志文件名：
   /// 同一天内，先滚动归档的 `app_YYYYMMDD_<ts>.log` 排在当前活跃文件 `app_YYYYMMDD.log` 之前。
   @visibleForTesting
   static int compareLogFileNames(String aPath, String bPath) {
-    final aName = aPath.split(RegExp(r'[/\\]')).last;
-    final bName = bPath.split(RegExp(r'[/\\]')).last;
+    final aName = aPath.split(_pathSepRegExp).last;
+    final bName = bPath.split(_pathSepRegExp).last;
     final aMatch = _logFilePattern.firstMatch(aName);
     final bMatch = _logFilePattern.firstMatch(bName);
     if (aMatch == null || bMatch == null) {
@@ -310,36 +331,46 @@ class LogService {
 
     if (_currentFile == null || !_currentFile!.path.endsWith(targetName)) {
       _currentFile = File('${_logDir!.path}${Platform.pathSeparator}$targetName');
-      if (!_currentFile!.existsSync()) {
-        _currentFile!.createSync(recursive: true);
-        final header = _buildSystemInfoHeader();
-        _currentFile!.writeAsStringSync('$header\n');
+      if (!await _currentFile!.exists()) {
+        await _currentFile!.create(recursive: true);
+        final headerBytes = utf8.encode('${_buildSystemInfoHeader()}\n');
+        await _currentFile!.writeAsBytes(headerBytes);
+        _currentFileBytes = headerBytes.length;
+      } else {
+        _currentFileBytes = await _currentFile!.length();
       }
     }
 
-    // 检查文件体积，超过 5MB 时滚动
-    try {
-      if (_currentFile!.existsSync() &&
-          _currentFile!.lengthSync() > maxSingleFileSize) {
-        final rollPath =
-            '${_logDir!.path}${Platform.pathSeparator}app_${dateStr}_${DateTime.now().millisecondsSinceEpoch}.log';
-        _currentFile!.renameSync(rollPath);
-        _currentFile = File('${_logDir!.path}${Platform.pathSeparator}$targetName');
-        _currentFile!.createSync(recursive: true);
-      }
-    } catch (_) {}
+    // 内存跟踪写入字节数，超过 5MB 时滚动，避免每秒 flush 同步 stat/lengthSync。
+    if (_currentFileBytes > maxSingleFileSize) {
+      try {
+        if (await _currentFile!.exists()) {
+          final rollPath =
+              '${_logDir!.path}${Platform.pathSeparator}app_${dateStr}_${DateTime.now().millisecondsSinceEpoch}.log';
+          await _currentFile!.rename(rollPath);
+        }
+        _currentFile = File(
+          '${_logDir!.path}${Platform.pathSeparator}$targetName',
+        );
+        await _currentFile!.create(recursive: true);
+        _currentFileBytes = 0;
+      } catch (_) {}
+    }
   }
 
-  void _cleanOldLogFiles() {
-    if (_logDir == null || !_logDir!.existsSync()) return;
+  Future<void> _cleanOldLogFilesAsync() async {
+    final dir = _logDir;
+    if (dir == null) return;
     try {
-      final now = DateTime.now();
-      final threshold = now.subtract(const Duration(days: maxFileDays));
-      final files = _logDir!.listSync().whereType<File>();
-      for (final file in files) {
-        final stat = file.statSync();
+      if (!await dir.exists()) return;
+      final threshold = DateTime.now().subtract(
+        const Duration(days: maxFileDays),
+      );
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final stat = await entity.stat();
         if (stat.modified.isBefore(threshold)) {
-          file.deleteSync();
+          await entity.delete();
         }
       }
     } catch (_) {}
@@ -414,6 +445,62 @@ class LogService {
             .toList()
           ..sort((a, b) => compareLogFileNames(a.path, b.path));
 
+        if (maxLines != null) {
+          // 仅需末尾 maxLines 行时从最新文件倒序读取，凑满即停，避免载入全部历史日志。
+          final chunks = <List<String>>[];
+          var totalLines = 0;
+          var truncated = false;
+          var lastReadIndex = files.length;
+          for (var i = files.length - 1; i >= 0; i--) {
+            lastReadIndex = i;
+            try {
+              final lines = await files[i].readAsLines();
+              if (lines.isEmpty) continue;
+              chunks.add(lines);
+              totalLines += lines.length;
+              if (totalLines >= maxLines) {
+                if (totalLines > maxLines) truncated = true;
+                break;
+              }
+            } catch (_) {}
+          }
+          if (!truncated && totalLines == maxLines) {
+            // 仅扫描尚未读取的更早文件（< lastReadIndex），避免在存在空文件时重复误判。
+            for (var i = lastReadIndex - 1; i >= 0; i--) {
+              try {
+                if (await files[i].length() > 0) {
+                  truncated = true;
+                  break;
+                }
+              } catch (_) {}
+            }
+          }
+          final collectedLines = <String>[];
+          for (var i = chunks.length - 1; i >= 0; i--) {
+            collectedLines.addAll(chunks[i]);
+          }
+          if (truncated && collectedLines.length > maxLines) {
+            buffer.writeln(
+              '... [Earlier logs truncated for export length: showing last $maxLines lines] ...',
+            );
+            for (final line in collectedLines.sublist(
+              collectedLines.length - maxLines,
+            )) {
+              buffer.writeln(line);
+            }
+          } else {
+            if (truncated) {
+              buffer.writeln(
+                '... [Earlier logs truncated for export length: showing last $maxLines lines] ...',
+              );
+            }
+            for (final line in collectedLines) {
+              buffer.writeln(line);
+            }
+          }
+          return buffer.toString();
+        }
+
         final collectedLines = <String>[];
         for (final file in files) {
           try {
@@ -422,15 +509,8 @@ class LogService {
           } catch (_) {}
         }
 
-        if (maxLines != null && collectedLines.length > maxLines) {
-          buffer.writeln('... [Earlier logs truncated for export length: showing last $maxLines lines] ...');
-          for (final line in collectedLines.sublist(collectedLines.length - maxLines)) {
-            buffer.writeln(line);
-          }
-        } else {
-          for (final line in collectedLines) {
-            buffer.writeln(line);
-          }
+        for (final line in collectedLines) {
+          buffer.writeln(line);
         }
         return buffer.toString();
       } catch (_) {}
@@ -563,6 +643,7 @@ class LogService {
     }
 
     _currentFile = null;
+    _currentFileBytes = 0;
     await _setupCurrentFile();
     record('=== Log cleared and new session started ===');
   }

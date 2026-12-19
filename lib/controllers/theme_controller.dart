@@ -22,6 +22,7 @@ class ThemeController extends ChangeNotifier {
 
   static ThemeController? _instance;
   static ThemeController get instance => _instance!;
+  static ThemeController? get maybeInstance => _instance;
 
   // ===== SharedPreferences keys =====
   static const _seedColorKey = 'theme.seed_color';
@@ -140,12 +141,14 @@ class ThemeController extends ChangeNotifier {
     }
     applyOrientations(AdaptiveLayout.isTabletByPlatform());
     notifyListeners();
+  }
 
-    // 预缓存自定义背景图，避免页面切换时出现纯色闪烁
-    if (_backgroundEnabled && _backgroundImagePath != null) {
-      final provider = FileImage(File(_backgroundImagePath!));
-      provider.resolve(ImageConfiguration.empty);
+  @override
+  void dispose() {
+    if (identical(_instance, this)) {
+      _instance = null;
     }
+    super.dispose();
   }
 
   /// 设置全局外观模式（跟随系统/浅色/深色）。

@@ -33,8 +33,48 @@ class DownloadController extends ChangeNotifier {
     _index,
     _files,
     onChanged: notifyListeners,
+    onProgress: _onDownloadProgress,
     onPathClaimed: _onDownloadPathClaimed,
   );
+
+  final Map<String, _ManagedProgressNotifier> _progressNotifiers = {};
+  bool _disposed = false;
+
+  /// 按单曲订阅节流后的下载进度，避免逐 chunk 进度变化触发全局列表重建。
+  /// 只读查询，不在 build() 期间同步改写已有 notifier.value；无监听且非下载中时自动回收。
+  ValueListenable<double> progressListenableFor(
+    Song song, {
+    double initial = 0.0,
+  }) {
+    final key = DownloadIndex.keyFor(song);
+    final current = _index.downloads[key]?.progress ?? initial;
+    return _progressNotifiers.putIfAbsent(
+      key,
+      () => _ManagedProgressNotifier(
+        current,
+        onEmpty: () => _maybeDisposeProgressNotifier(key),
+      ),
+    );
+  }
+
+  void _onDownloadProgress(String key, double progress) {
+    if (_disposed) return;
+    final notifier = _progressNotifiers[key];
+    if (notifier == null) return;
+    if (notifier.value != progress) {
+      notifier.value = progress;
+    }
+    _maybeDisposeProgressNotifier(key);
+  }
+
+  void _maybeDisposeProgressNotifier(String key) {
+    if (_disposed) return;
+    final notifier = _progressNotifiers[key];
+    if (notifier == null || notifier.hasListeners) return;
+    if (_index.downloads[key]?.status == DownloadStatus.downloading) return;
+    _progressNotifiers.remove(key);
+    notifier.dispose();
+  }
 
   static const _playCacheLimitKey = 'settings.play_cache_limit';
   static const _playLosslessCacheLimitKey =
@@ -186,6 +226,7 @@ class DownloadController extends ChangeNotifier {
       final seenDigests = <String>{};
       final paths = <String>{};
       final ambiguous = <String>{};
+      final toCheck = <MapEntry<String, DownloadEntry>>[];
       for (final item in entries.entries) {
         final entry = item.value;
         if (entry.status != DownloadStatus.downloaded ||
@@ -198,12 +239,18 @@ class DownloadController extends ChangeNotifier {
         if (Platform.isMacOS && digest != null && !seenDigests.add(digest)) {
           repeatedDigests.add(digest);
         }
+        toCheck.add(item);
+      }
+      await _forEachCacheIo(toCheck, (item) async {
+        if (revision != _scanRevision) return;
         final key = item.key;
+        final entry = item.value;
+        final digest = entry.ownership?.audio ?? entry.playbackSha256;
         final check = await _files.check(entry);
         if (revision != _scanRevision) return;
         if (check == null) {
           checkFailed = true;
-          continue;
+          return;
         }
         if (!check.matches) {
           _index.markUnavailable(key, entry);
@@ -214,13 +261,14 @@ class DownloadController extends ChangeNotifier {
               _files.onlyStatusTimeChanged(entry, check.stamp!)) {
             candidates[entry] = check.stamp!;
           }
-          continue;
+          return;
         }
         if (_index.restoreAvailable(key, entry)) {
           _scheduler.forgetAttempt(key);
         }
         if (_index.recordStamp(key, entry, check.stamp!)) stampsChanged = true;
-      }
+      });
+      if (revision != _scanRevision) return;
       if (stampsChanged) await _index.persistDownloads();
       final found = await _service.discover(
         _index.occupiedPaths(_scheduler.pendingFiles),
@@ -369,10 +417,16 @@ class DownloadController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _scanRevision++;
     _cacheRevision++;
     _discoveryDone?.complete();
     _discoveryDone = null;
+    final notifiers = _progressNotifiers.values.toList(growable: false);
+    _progressNotifiers.clear();
+    for (final notifier in notifiers) {
+      notifier.dispose();
+    }
     super.dispose();
   }
 
@@ -482,10 +536,12 @@ class DownloadController extends ChangeNotifier {
     final paths = downloadEntries
         .map((e) => e.filePath)
         .whereType<String>()
-        .toSet();
-    for (final path in paths) {
-      total += await _files.size(path) ?? 0;
-    }
+        .toSet()
+        .toList(growable: false);
+    await _forEachCacheIo(paths, (path) async {
+      final size = await _files.size(path) ?? 0;
+      total += size;
+    });
     return total;
   }
 
@@ -494,12 +550,18 @@ class DownloadController extends ChangeNotifier {
     await initialize();
     final dirCache = <String, String>{};
     var bytes = 0;
-    for (final path in _index.playCache.values.map((e) => e.filePath).toSet()) {
-      if (await _isProtectedDownloadPath(path, dirCache: dirCache)) {
-        continue;
+    final paths = _index.playCache.values
+        .map((e) => e.filePath)
+        .toSet()
+        .toList(growable: false);
+    await _forEachCacheIo(paths, (path) async {
+      final protected = _isProtectedDownloadPath(path, dirCache: dirCache);
+      if (protected is Future<bool> ? await protected : protected) {
+        return;
       }
-      bytes += await _files.size(path) ?? 0;
-    }
+      final size = await _files.size(path) ?? 0;
+      bytes += size;
+    });
     return bytes;
   }
 
@@ -866,21 +928,22 @@ class DownloadController extends ChangeNotifier {
 
     final lossless = entriesOf(true);
     final lossy = entriesOf(false);
-    await _service.prunePlayCache(
+    final losslessSizes = await _service.prunePlayCache(
       lossless,
       maxBytes: _playLosslessCacheLimit,
       excludePaths: excludePaths,
       isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
     );
-    await _service.prunePlayCache(
+    final lossySizes = await _service.prunePlayCache(
       lossy,
       maxBytes: _playCacheLimit,
       excludePaths: excludePaths,
       isProtected: (path) => _isProtectedDownloadPath(path, dirCache: dirCache),
     );
+    final observedSizes = <String, int>{...losslessSizes, ...lossySizes};
     final entries = [...lossless, ...lossy];
 
-    // 清理后校验索引，移除已删除或与下载冲突的条目
+    // 复用 prunePlayCache 已测得的字节数校验索引，避免对每个缓存文件再做第二轮 fileSize。
     await _forEachCacheIo(entries, (entry) async {
       final current = _index.playCache[entry.cacheKey];
       if (current == null || current.filePath != entry.filePath) return;
@@ -895,7 +958,8 @@ class DownloadController extends ChangeNotifier {
         }
         return;
       }
-      final size = await _service.fileSize(entry.filePath);
+      final size =
+          observedSizes[entry.filePath] ?? await _service.fileSize(entry.filePath);
       if (size == 0 &&
           !excludePaths.contains(entry.filePath) &&
           identical(_index.playCache[entry.cacheKey], current)) {
@@ -919,5 +983,19 @@ class DownloadController extends ChangeNotifier {
   Future<void> setCustomDownloadDir(String? path) async {
     await _service.setCustomDownloadDir(path);
     await rescanDownloads();
+  }
+}
+
+class _ManagedProgressNotifier extends ValueNotifier<double> {
+  _ManagedProgressNotifier(super.value, {required this.onEmpty});
+
+  final VoidCallback onEmpty;
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      onEmpty();
+    }
   }
 }

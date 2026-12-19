@@ -69,6 +69,18 @@ class _RhythmGamePageState extends State<RhythmGamePage>
   bool _isGameOver = false;
 
   final double _speedPxPerMs = 0.65;
+  final ValueNotifier<int> _frameTick = ValueNotifier<int>(0);
+  late final _RhythmGamePainter _painter;
+
+  int _renderedScore = 0;
+  int _renderedCombo = 0;
+  int _renderedTotalHits = 0;
+  String? _renderedJudgment;
+  double _renderedJudgmentScale = 1.0;
+  bool _renderedFeverActive = false;
+  double _renderedFeverEnergy = 0.0;
+  Offset _renderedShakeOffset = Offset.zero;
+  bool _renderedGameOver = false;
 
   @override
   void initState() {
@@ -88,11 +100,33 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       ));
     }
 
+    _painter = _RhythmGamePainter(
+      repaint: _frameTick,
+      beats: _beats,
+      spectrumFrames: _spectrumFrames,
+      gameTimeMs: () => _gameTimeMs,
+      speedPxPerMs: _speedPxPerMs,
+      stars: _stars,
+      shockwaves: _shockwaves,
+      particles: _particles,
+      isFeverActive: () => _isFeverActive,
+    );
+
     _ticker = createTicker(_onTick);
-    _ticker.start();
+    _syncTicker();
 
     if (!widget.player.isPlaying) {
       widget.player.play();
+    }
+  }
+
+  void _syncTicker() {
+    final shouldRun = !_isPaused && !_isGameOver;
+    if (shouldRun && !_ticker.isActive) {
+      _lastFrameTime = Duration.zero;
+      _ticker.start();
+    } else if (!shouldRun && _ticker.isActive) {
+      _ticker.stop();
     }
   }
 
@@ -118,6 +152,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
   @override
   void dispose() {
     _ticker.dispose();
+    _frameTick.dispose();
     super.dispose();
   }
 
@@ -188,15 +223,43 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     // 更新星空与特效
     _updateEffects(clampedDt);
 
-    // 衰减屏幕震动
-    _shakeOffset = _shakeOffset * 0.85;
+    // 衰减屏幕震动（趋近零后直接归零，避免持续触发整页 Transform 重建）
+    if (_shakeOffset != Offset.zero) {
+      _shakeOffset = _shakeOffset * 0.85;
+      if (_shakeOffset.distanceSquared < 0.01) {
+        _shakeOffset = Offset.zero;
+      }
+    }
 
     // 4. 到达歌曲尾端触发关卡完成
     if (totalDuration > 0 && currentMsInt >= totalDuration - 500) {
       _finishGame();
     }
 
-    setState(() {});
+    // 画布通过 repaint Listenable 独立重绘；仅 HUD/震动/结算变化时重建 Widget 树。
+    _frameTick.value++;
+    final hudDirty =
+        _renderedScore != _score ||
+        _renderedCombo != _combo ||
+        _renderedTotalHits != _totalHits ||
+        _renderedJudgment != _lastJudgment ||
+        (_renderedJudgmentScale - _judgmentScale).abs() > 0.005 ||
+        _renderedFeverActive != _isFeverActive ||
+        (_renderedFeverEnergy - _feverEnergy).abs() > 0.002 ||
+        _renderedShakeOffset != _shakeOffset ||
+        _renderedGameOver != _isGameOver;
+    if (hudDirty) {
+      _renderedScore = _score;
+      _renderedCombo = _combo;
+      _renderedTotalHits = _totalHits;
+      _renderedJudgment = _lastJudgment;
+      _renderedJudgmentScale = _judgmentScale;
+      _renderedFeverActive = _isFeverActive;
+      _renderedFeverEnergy = _feverEnergy;
+      _renderedShakeOffset = _shakeOffset;
+      _renderedGameOver = _isGameOver;
+      setState(() {});
+    }
   }
 
   void _addFeverEnergy(double amount) {
@@ -431,6 +494,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
         widget.player.play();
       }
     });
+    _syncTicker();
   }
 
   void _finishGame() {
@@ -439,6 +503,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _isGameOver = true;
       _isPaused = true;
     });
+    _syncTicker();
     widget.player.pause();
   }
 
@@ -474,18 +539,8 @@ class _RhythmGamePageState extends State<RhythmGamePage>
                   onPointerDown: _handleTap,
                   onPointerUp: _releaseHold,
                   onPointerCancel: _releaseHold,
-                  child: CustomPaint(
-                    painter: _RhythmGamePainter(
-                      beats: _beats,
-                      spectrumFrames: _spectrumFrames,
-                      gameTimeMs: _gameTimeMs,
-                      speedPxPerMs: _speedPxPerMs,
-                      stars: _stars,
-                      shockwaves: _shockwaves,
-                      particles: _particles,
-                      combo: _combo,
-                      isFeverActive: _isFeverActive,
-                    ),
+                  child: RepaintBoundary(
+                    child: CustomPaint(painter: _painter),
                   ),
                 ),
               ),
@@ -872,6 +927,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
                                       b.judgment = null;
                                     }
                                   });
+                                  _syncTicker();
                                   widget.player.seek(Duration.zero);
                                   widget.player.play();
                                 },
@@ -895,26 +951,26 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 /// 炫酷赛博朋克 Canvas 渲染器 (对齐24 频段模拟频谱能量、长键 Hold 拖尾、金币 Bonus 星芒)
 class _RhythmGamePainter extends CustomPainter {
   _RhythmGamePainter({
+    required super.repaint,
     required this.beats,
     required this.spectrumFrames,
-    required this.gameTimeMs,
+    required double Function() gameTimeMs,
     required this.speedPxPerMs,
     required this.stars,
     required this.shockwaves,
     required this.particles,
-    required this.combo,
-    required this.isFeverActive,
-  });
+    required bool Function() isFeverActive,
+  }) : _gameTimeMs = gameTimeMs,
+       _isFeverActive = isFeverActive;
 
   final List<BeatNode> beats;
   final List<Float32List> spectrumFrames;
-  final double gameTimeMs;
+  final double Function() _gameTimeMs;
   final double speedPxPerMs;
   final List<_Star> stars;
   final List<_ShockwaveRing> shockwaves;
   final List<_Particle> particles;
-  final int combo;
-  final bool isFeverActive;
+  final bool Function() _isFeverActive;
 
   static final Paint _starPaint = Paint()..style = PaintingStyle.fill;
   static final Paint _gridPaint = Paint()
@@ -948,11 +1004,20 @@ class _RhythmGamePainter extends CustomPainter {
   static final Paint _glowHaloPaint = Paint()..style = PaintingStyle.fill;
   static final Paint _spectrumBarPaint = Paint()..style = PaintingStyle.fill;
   static final Paint _holdBeamPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _bonusHaloPaint = Paint()
+    ..color = const Color(0xFFFFD700).withValues(alpha: 0.35)
+    ..style = PaintingStyle.fill;
+  static final Paint _ringPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3.5;
+  static final Paint _particlePaint = Paint()..style = PaintingStyle.fill;
 
   static final Float32List _defaultSpectrum = Float32List(24);
 
   @override
   void paint(Canvas canvas, Size size) {
+    final gameTimeMs = _gameTimeMs();
+    final isFeverActive = _isFeverActive();
     final hitLineY = size.height * 0.78;
     final vanishingPoint = Offset(size.width * 0.5, size.height * 0.12);
 
@@ -1070,7 +1135,7 @@ class _RhythmGamePainter extends CustomPainter {
 
       if (node.noteType == NoteType.bonus && !node.hit) {
         final starRadius = platformHeight * 0.9;
-        canvas.drawCircle(Offset(nodeX, startY), starRadius + 4, Paint()..color = const Color(0xFFFFD700).withValues(alpha: 0.35));
+        canvas.drawCircle(Offset(nodeX, startY), starRadius + 4, _bonusHaloPaint);
         canvas.drawCircle(Offset(nodeX, startY), starRadius, mainPaint);
       } else {
         final rect = RRect.fromRectAndRadius(
@@ -1096,26 +1161,19 @@ class _RhythmGamePainter extends CustomPainter {
 
     // 6. 击打冲击波圈
     for (final s in shockwaves) {
-      final ringPaint = Paint()
-        ..color = s.color.withValues(alpha: s.alpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.5;
-
-      canvas.drawCircle(s.position, s.radius, ringPaint);
+      _ringPaint.color = s.color.withValues(alpha: s.alpha);
+      canvas.drawCircle(s.position, s.radius, _ringPaint);
     }
 
     // 7. 击打高能爆炸粒子
     for (final p in particles) {
-      final particlePaint = Paint()
-        ..color = p.color.withValues(alpha: p.alpha)
-        ..style = PaintingStyle.fill;
-
-      canvas.drawCircle(p.position, p.size, particlePaint);
+      _particlePaint.color = p.color.withValues(alpha: p.alpha);
+      canvas.drawCircle(p.position, p.size, _particlePaint);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _RhythmGamePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _RhythmGamePainter oldDelegate) => false;
 }
 
 /// 星空粒子

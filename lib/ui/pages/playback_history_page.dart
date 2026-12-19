@@ -69,10 +69,15 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
         );
       },
     );
-    if (confirmed != true) return;
-    await widget.player.clearPlaybackHistory();
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.player.clearPlaybackHistory();
+    } catch (_) {
+      Toast.error('未能清空播放历史');
+      return;
+    }
     Toast.success('已清空播放历史');
-    _reload();
+    if (mounted) _reload();
   }
 
   void _openArtist(Song song) {

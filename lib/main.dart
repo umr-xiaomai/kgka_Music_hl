@@ -43,12 +43,17 @@ Future<void> main() async {
   if (!kIsWeb && Platform.isLinux) {
     JustAudioMediaKit.ensureInitialized(windows: false);
   }
-  await LogService.instance.init();
   await AppConfig.loadCustomBaseUrl();
 
   final client = ApiClient();
   final api = MusicApi(client);
-  final audioHandler = await AudioService.init(
+  final themeController = ThemeController();
+
+  // 独立启动项并发初始化，缩短首帧前总等待时长：
+  // 1) 日志目录与文件初始化；2) 系统音频服务初始化；
+  // 3) 车机检测完成后读取主题配置；4) 搜索界面偏好预加载。
+  final logInit = LogService.instance.init();
+  final audioHandlerFuture = AudioService.init(
     builder: MusicAudioHandler.new,
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'kgka_music_hl.playback',
@@ -56,13 +61,13 @@ Future<void> main() async {
       androidStopForegroundOnPause: false,
     ),
   );
+  final themeInit = themeController
+      .detectAutomotive(const DeviceInfoService())
+      .then((_) => themeController.load());
+  final searchUiInit = SearchUiSettings.instance.init();
 
-  final themeController = ThemeController();
-  // 先检测车机，再加载设置：首次安装时据检测结果决定车机模式默认值。
-  await themeController.detectAutomotive(const DeviceInfoService());
-  await themeController.load();
-  // 搜索页界面偏好（如热搜开关）：在首帧前读到本地值，避免闪烁。
-  await SearchUiSettings.instance.init();
+  await Future.wait<void>([logInit, themeInit, searchUiInit]);
+  final audioHandler = await audioHandlerFuture;
 
   runApp(
     KaMusicApp(
@@ -464,19 +469,20 @@ class _AppBackground extends StatefulWidget {
 }
 
 class _AppBackgroundState extends State<_AppBackground> {
-  FileImage? _imageProvider;
+  ImageProvider? _imageProvider;
   String? _cachedPath;
+  int? _cachedDecodeWidth;
 
   @override
   void initState() {
     super.initState();
     widget.themeController.addListener(_onThemeChanged);
-    _updateProvider();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _updateProvider();
     _precacheBackground();
   }
 
@@ -503,16 +509,35 @@ class _AppBackgroundState extends State<_AppBackground> {
     setState(() {});
   }
 
+  int _targetDecodeWidth() {
+    final size = MediaQuery.maybeSizeOf(context);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context);
+    if (size == null || dpr == null) return 1440;
+    final longestPx = (size.longestSide * dpr).round();
+    // 量化到固定宽度档位，避免桌面窗口拖拽缩放或移动端键盘弹出时逐像素重读与冲刷 ImageCache。
+    if (longestPx <= 720) return 720;
+    if (longestPx <= 1080) return 1080;
+    if (longestPx <= 1440) return 1440;
+    return 1920;
+  }
+
   void _updateProvider() {
     final path = widget.themeController.backgroundImagePath;
     if (path == null) {
       _cachedPath = null;
+      _cachedDecodeWidth = null;
       _imageProvider = null;
       return;
     }
-    if (path != _cachedPath) {
+    final decodeWidth = _targetDecodeWidth();
+    if (path != _cachedPath || decodeWidth != _cachedDecodeWidth) {
       _cachedPath = path;
-      _imageProvider = FileImage(File(path));
+      _cachedDecodeWidth = decodeWidth;
+      _imageProvider = ResizeImage.resizeIfNeeded(
+        decodeWidth,
+        null,
+        FileImage(File(path)),
+      );
     }
   }
 

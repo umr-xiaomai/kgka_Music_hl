@@ -628,11 +628,43 @@ class DownloadService {
           await validator.delete();
         }
       }
-      await for (final chunk in stream) {
-        if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
-        await output.writeFrom(chunk);
-        received += chunk.length;
-        task.onProgress?.call(received, total);
+      // 聚合小 TCP 分块至 256KB 再落盘，大幅减少 30~100MB 无损音频的写盘系统调用。
+      const writeBufferSize = 256 * 1024;
+      final writeBuffer = Uint8List(writeBufferSize);
+      var buffered = 0;
+      Future<void> flushWriteBuffer() async {
+        final count = buffered;
+        if (count == 0) return;
+        buffered = 0;
+        await output.writeFrom(writeBuffer, 0, count);
+      }
+
+      try {
+        await for (final chunk in stream) {
+          if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
+          if (chunk.length >= writeBufferSize) {
+            await flushWriteBuffer();
+            await output.writeFrom(chunk);
+          } else {
+            if (buffered + chunk.length > writeBufferSize) {
+              await flushWriteBuffer();
+            }
+            writeBuffer.setRange(buffered, buffered + chunk.length, chunk);
+            buffered += chunk.length;
+          }
+          received += chunk.length;
+          task.onProgress?.call(received, total);
+        }
+        await flushWriteBuffer();
+      } catch (error) {
+        if (!task.cancelToken.isCancelled &&
+            error is! FormatException &&
+            error is! FileSystemException) {
+          try {
+            await flushWriteBuffer();
+          } catch (_) {}
+        }
+        rethrow;
       }
       if (received == offset || (total >= 0 && received != total)) {
         throw const FormatException('下载长度不完整');
@@ -723,17 +755,19 @@ class DownloadService {
   }
 
   /// 只删除缓存索引指定的直属文件，不遍历同目录的下载和用户文件。
-  Future<void> deleteCacheFile(
+  /// 返回 true 表示文件已实际删除或本就不存在；返回 false 表示因保护/符号链接/目录不匹配跳过删盘。
+  Future<bool> deleteCacheFile(
     String path, {
     FutureOr<bool> Function(String path)? isProtected,
     Future<String> Function()? resolveCacheDirPath,
   }) async {
-    if (_hasActivePath(_activeDownloadPaths, path)) return;
+    if (_hasActivePath(_activeDownloadPaths, path)) return false;
     final before = isProtected?.call(path);
-    if (before is Future<bool> ? await before : (before ?? false)) return;
-    if (await FileSystemEntity.type(path, followLinks: false) !=
-        FileSystemEntityType.file) {
-      return;
+    if (before is Future<bool> ? await before : (before ?? false)) return false;
+    final type = await FileSystemEntity.type(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return true;
+    if (type != FileSystemEntityType.file) {
+      return false;
     }
     final dirPath = resolveCacheDirPath != null
         ? await resolveCacheDirPath()
@@ -741,20 +775,22 @@ class DownloadService {
     final parent = File(path).parent.path;
     if (parent != dirPath &&
         !await FileSystemEntity.identical(dirPath, parent)) {
-      return;
+      return false;
     }
-    if (_hasActivePath(_activeDownloadPaths, path)) return;
+    if (_hasActivePath(_activeDownloadPaths, path)) return false;
     final after = isProtected?.call(path);
-    if (after is Future<bool> ? await after : (after ?? false)) return;
-    if (_hasActivePath(_activeDownloadPaths, path)) return;
+    if (after is Future<bool> ? await after : (after ?? false)) return false;
+    if (_hasActivePath(_activeDownloadPaths, path)) return false;
     await deleteFile(path);
+    return true;
   }
 
   /// LRU 清理播放缓存至 [maxBytes]（默认 [AppConfig.playCacheMaxBytes]）以下。
   ///
   /// [entries] 为当前缓存索引（按 cachedAt 升序排列）。
   /// [excludePaths] 中的文件跳过清理（如正在播放的文件）。
-  Future<void> prunePlayCache(
+  /// 返回清理后每个被检查路径的已知字节数（已删/不存在记为 0），供上层复用免二次 stat。
+  Future<Map<String, int>> prunePlayCache(
     List<({String cacheKey, String filePath, DateTime cachedAt})> entries, {
     int? maxBytes,
     Set<String> excludePaths = const {},
@@ -775,8 +811,8 @@ class DownloadService {
     });
 
     final limit = maxBytes ?? AppConfig.playCacheMaxBytes;
-    if (limit < 0) return; // 小于 0 代表无限制
-    if (totalSize <= limit) return;
+    if (limit < 0) return fileSizes; // 小于 0 代表无限制
+    if (totalSize <= limit) return fileSizes;
 
     // 按 cachedAt 升序删除最旧条目
     final sorted = List.of(entries)
@@ -793,24 +829,33 @@ class DownloadService {
       if (size == null) continue;
       if (_hasActivePath(_activeDownloadPaths, entry.filePath)) {
         totalSize -= size;
+        fileSizes.remove(entry.filePath);
         continue;
       }
       final protected = isProtected?.call(entry.filePath);
       if (protected is Future<bool> ? await protected : (protected ?? false)) {
         totalSize -= size;
+        fileSizes.remove(entry.filePath);
         continue;
       }
       try {
-        await deleteCacheFile(
+        final deleted = await deleteCacheFile(
           entry.filePath,
           isProtected: isProtected,
           resolveCacheDirPath: resolveCacheDir,
         );
-        totalSize -= size;
+        if (deleted) {
+          totalSize -= size;
+          fileSizes[entry.filePath] = 0;
+        } else {
+          // 跳过删盘（受保护/非缓存目录/符号链接）时不标 0，交由上层按真实磁盘状态校验。
+          fileSizes.remove(entry.filePath);
+        }
       } catch (error) {
         debugPrint('[Download] LRU 清理跳过异常文件 (${entry.filePath}): $error');
       }
     }
+    return fileSizes;
   }
 
   /// 关闭 Dio（应用退出时调用）。

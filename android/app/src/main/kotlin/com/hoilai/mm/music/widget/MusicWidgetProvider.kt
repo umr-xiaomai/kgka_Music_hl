@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import android.view.KeyEvent
 import android.view.View
 import android.widget.RemoteViews
@@ -16,6 +17,7 @@ import com.hoilai.mm.music.MainActivity
 import com.hoilai.mm.music.R
 import com.ryanheise.audioservice.MediaButtonReceiver
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -37,8 +39,10 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
+        if (appWidgetIds.isEmpty()) return
+        val state = WidgetStateStore.read(context)
         appWidgetIds.forEach { id ->
-            render(context, appWidgetManager, id, layoutId, coverSizePx)
+            render(context, appWidgetManager, id, layoutId, coverSizePx, state, allowPartial = false)
         }
     }
 
@@ -48,30 +52,66 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: android.os.Bundle,
     ) {
-        render(context, appWidgetManager, appWidgetId, layoutId, coverSizePx)
+        val state = WidgetStateStore.read(context)
+        render(context, appWidgetManager, appWidgetId, layoutId, coverSizePx, state, allowPartial = false)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        synchronized(renderLock) {
+            appWidgetIds.forEach { renderedCoverKeyByWidget.remove(it) }
+        }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        synchronized(renderLock) {
+            if (!hasAnyWidgets(context)) {
+                synchronized(coverCache) { coverCache.evictAll() }
+                renderedCoverKeyByWidget.clear()
+            }
+        }
     }
 
     protected abstract val layoutId: Int
     protected open val coverSizePx: Int get() = 220
 
     companion object {
-        private val coverCache = HashMap<String, Bitmap>()
+        private val renderLock = Any()
+        private val coverCache = LruCache<String, Bitmap>(6)
+        private val renderedCoverKeyByWidget = ConcurrentHashMap<Int, String>()
 
-        /** 刷新所有已添加的音乐小部件（三个尺寸）。 */
-        fun updateAll(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            registerAll().forEach { (clazz, layout, cover) ->
-                manager.getAppWidgetIds(ComponentName(context, clazz)).forEach { id ->
-                    render(context, manager, id, layout, cover)
-                }
-            }
-        }
-
-        private fun registerAll(): List<Triple<Class<*>, Int, Int>> = listOf(
+        private val providers = listOf(
             Triple(MusicWidgetSmallProvider::class.java, R.layout.widget_music_small, 128),
             Triple(MusicWidgetMediumProvider::class.java, R.layout.widget_music_medium, 220),
             Triple(MusicWidgetLargeProvider::class.java, R.layout.widget_music_large, 256),
         )
+
+        private fun hasAnyWidgets(context: Context): Boolean {
+            val manager = AppWidgetManager.getInstance(context)
+            return providers.any { (clazz, _, _) ->
+                manager.getAppWidgetIds(ComponentName(context, clazz)).isNotEmpty()
+            }
+        }
+
+        /** 刷新所有已添加的音乐小部件（三个尺寸）。 */
+        fun updateAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val targets = ArrayList<Triple<IntArray, Int, Int>>(providers.size)
+            for ((clazz, layout, cover) in providers) {
+                val ids = manager.getAppWidgetIds(ComponentName(context, clazz))
+                if (ids.isNotEmpty()) {
+                    targets.add(Triple(ids, layout, cover))
+                }
+            }
+            if (targets.isEmpty()) return
+            val state = WidgetStateStore.read(context)
+            for ((ids, layout, cover) in targets) {
+                for (id in ids) {
+                    render(context, manager, id, layout, cover, state, allowPartial = true)
+                }
+            }
+        }
 
         private fun render(
             context: Context,
@@ -79,10 +119,11 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             widgetId: Int,
             layoutId: Int,
             coverPx: Int,
-        ) {
+            state: WidgetStateStore.State,
+            allowPartial: Boolean,
+        ) = synchronized(renderLock) {
             // 4x1 小部件布局缺少 album/progress/prev/next 等控件，条件跳过避免 RemoteViews 崩溃。
             val hasExtendedViews = layoutId != R.layout.widget_music_small
-            val state = WidgetStateStore.read(context)
             val views = RemoteViews(context.packageName, layoutId)
 
             views.setTextViewText(
@@ -95,20 +136,6 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             )
             if (hasExtendedViews) {
                 views.setTextViewText(R.id.widget_album, state.album)
-            }
-
-            val cover = if (state.hasSong && state.coverPath.isNotEmpty()) {
-                coverBitmap(state.coverPath, coverPx)
-            } else {
-                null
-            }
-            if (cover != null) {
-                views.setImageViewBitmap(R.id.widget_cover, cover)
-            } else {
-                views.setImageViewResource(
-                    R.id.widget_cover,
-                    R.drawable.ic_widget_cover_placeholder,
-                )
             }
 
             views.setImageViewResource(
@@ -141,20 +168,39 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_time_total, "")
             }
 
-            // 点击整块小部件直达播放页（与封面/标题一致）；
-            // 没有歌曲时 DeepLink 侧仍会打开 App 首页。
-            views.setOnClickPendingIntent(
-                R.id.widget_root,
-                deepLinkIntent(context, "kgka://player", 1),
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_cover,
-                deepLinkIntent(context, "kgka://player", 10),
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_title,
-                deepLinkIntent(context, "kgka://player", 11),
-            )
+            val coverKey = coverKeyFor(state, coverPx)
+            if (allowPartial && renderedCoverKeyByWidget[widgetId] == coverKey) {
+                // 封面未变时走局部刷新，跳过大位图与 PendingIntent 的重复 Binder 传输；
+                // 若宿主重启或局部刷新抛错，清除标记并降级走全量刷新以恢复完整视图与点击意图。
+                val partialOk = runCatching {
+                    manager.partiallyUpdateAppWidget(widgetId, views)
+                }.isSuccess
+                if (partialOk) {
+                    return@synchronized
+                }
+                renderedCoverKeyByWidget.remove(widgetId)
+            }
+
+            val cover = if (state.hasSong && state.coverPath.isNotEmpty()) {
+                coverBitmap(state.coverPath, coverPx, coverKey)
+            } else {
+                null
+            }
+            val appliedCoverKey = if (cover != null) coverKey else "placeholder@$coverPx"
+            if (cover != null) {
+                views.setImageViewBitmap(R.id.widget_cover, cover)
+            } else {
+                views.setImageViewResource(
+                    R.id.widget_cover,
+                    R.drawable.ic_widget_cover_placeholder,
+                )
+            }
+
+            // 点击整块小部件直达播放页（与封面/标题共用同一 PendingIntent）。
+            val openPlayerIntent = deepLinkIntent(context, "kgka://player", 1)
+            views.setOnClickPendingIntent(R.id.widget_root, openPlayerIntent)
+            views.setOnClickPendingIntent(R.id.widget_cover, openPlayerIntent)
+            views.setOnClickPendingIntent(R.id.widget_title, openPlayerIntent)
             views.setOnClickPendingIntent(
                 R.id.widget_play,
                 mediaIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 20),
@@ -176,13 +222,17 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
             try {
                 manager.updateAppWidget(widgetId, views)
+                renderedCoverKeyByWidget[widgetId] = appliedCoverKey
             } catch (_: Throwable) {
                 // 若封面位图导致 RemoteViews Binder 事务超限，降级为占位图标重试一次，避免小部件假死。
                 views.setImageViewResource(
                     R.id.widget_cover,
                     R.drawable.ic_widget_cover_placeholder,
                 )
-                runCatching { manager.updateAppWidget(widgetId, views) }
+                runCatching {
+                    manager.updateAppWidget(widgetId, views)
+                    renderedCoverKeyByWidget[widgetId] = "placeholder@$coverPx"
+                }
             }
         }
 
@@ -226,12 +276,18 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             return "%d:%02d".format(minutes, seconds)
         }
 
-        private fun coverBitmap(path: String, targetPx: Int): Bitmap? {
-            // 缓存键带上文件修改时间：即使路径相同（旧版固定文件名），
-            // 文件内容更新后也会重新解码，避免切歌后仍显示上一张封面。
-            val stamp = try { File(path).lastModified() } catch (_: Throwable) { 0L }
-            val cacheKey = "$path@$targetPx@$stamp"
-            coverCache[cacheKey]?.let { if (!it.isRecycled) return it }
+        private fun coverKeyFor(state: WidgetStateStore.State, targetPx: Int): String {
+            if (!state.hasSong || state.coverPath.isEmpty()) {
+                return "placeholder@$targetPx"
+            }
+            val stamp = try { File(state.coverPath).lastModified() } catch (_: Throwable) { 0L }
+            return "${state.coverPath}@$targetPx@$stamp"
+        }
+
+        private fun coverBitmap(path: String, targetPx: Int, cacheKey: String): Bitmap? {
+            synchronized(coverCache) {
+                coverCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+            }
             return try {
                 val file = File(path)
                 if (!file.exists()) return null
@@ -248,15 +304,24 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                         inPreferredConfig = Bitmap.Config.RGB_565
                     },
                 ) ?: return null
-                val side = min(bitmap.width, bitmap.height)
-                val x = (bitmap.width - side) / 2
-                val y = (bitmap.height - side) / 2
-                val cropped = Bitmap.createBitmap(bitmap, x, y, side, side)
-                val scaled = Bitmap.createScaledBitmap(cropped, targetPx, targetPx, true)
-                if (bitmap !== scaled && !bitmap.isRecycled) bitmap.recycle()
-                if (cropped !== scaled && !cropped.isRecycled) cropped.recycle()
-                if (coverCache.size > 4) coverCache.clear()
-                coverCache[cacheKey] = scaled
+                val square = if (bitmap.width == bitmap.height) {
+                    bitmap
+                } else {
+                    val side = min(bitmap.width, bitmap.height)
+                    val x = (bitmap.width - side) / 2
+                    val y = (bitmap.height - side) / 2
+                    Bitmap.createBitmap(bitmap, x, y, side, side)
+                }
+                val scaled = if (square.width == targetPx && square.height == targetPx) {
+                    square
+                } else {
+                    Bitmap.createScaledBitmap(square, targetPx, targetPx, true)
+                }
+                if (bitmap !== square && bitmap !== scaled && !bitmap.isRecycled) bitmap.recycle()
+                if (square !== scaled && !square.isRecycled) square.recycle()
+                synchronized(coverCache) {
+                    coverCache.put(cacheKey, scaled)
+                }
                 scaled
             } catch (_: Throwable) {
                 null

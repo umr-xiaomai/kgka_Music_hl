@@ -23,7 +23,7 @@ String? writeCachedCover(String directoryPath, Uint8List bytes) {
   try {
     if (!file.existsSync() || file.lengthSync() == 0) {
       final temp = File('${file.path}.tmp.$pid');
-      temp.writeAsBytesSync(bytes, flush: true);
+      temp.writeAsBytesSync(bytes);
       temp.renameSync(file.path);
     }
     return file.uri.toString();

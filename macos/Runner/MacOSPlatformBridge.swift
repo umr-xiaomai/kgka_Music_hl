@@ -39,6 +39,34 @@ final class MacOSPlatformBridge: NSObject {
   private var isPlaying: Bool = false
   private weak var songInfoMenuItem: NSMenuItem?
   private weak var playPauseMenuItem: NSMenuItem?
+  private var lastButtonTitle: String?
+  private var lastButtonToolTip: String?
+  private var lastButtonPlayingIcon: Bool?
+  private var lastSongInfoTrack: String?
+  private var lastPlayPausePlaying: Bool?
+  private static let whitespaceRegex = try? NSRegularExpression(pattern: "\\s+")
+  private lazy var playingSymbolImage: NSImage? = {
+    if #available(macOS 11.0, *) {
+      let icon = NSImage(
+        systemSymbolName: "music.note",
+        accessibilityDescription: "KA Music"
+      )
+      icon?.isTemplate = true
+      return icon
+    }
+    return nil
+  }()
+  private lazy var pausedSymbolImage: NSImage? = {
+    if #available(macOS 11.0, *) {
+      let icon = NSImage(
+        systemSymbolName: "pause.fill",
+        accessibilityDescription: "KA Music"
+      )
+      icon?.isTemplate = true
+      return icon
+    }
+    return nil
+  }()
 
   private override init() {
     super.init()
@@ -311,6 +339,11 @@ final class MacOSPlatformBridge: NSObject {
       statusItem = nil
       songInfoMenuItem = nil
       playPauseMenuItem = nil
+      lastButtonTitle = nil
+      lastButtonToolTip = nil
+      lastButtonPlayingIcon = nil
+      lastSongInfoTrack = nil
+      lastPlayPausePlaying = nil
     }
     if notifyFlutter {
       desktopLyricsChannel?.invokeMethod(
@@ -329,7 +362,6 @@ final class MacOSPlatformBridge: NSObject {
       : (currentArtist.isEmpty ? currentTitle : "\(currentTitle) - \(currentArtist)")
 
     let barFont = item.button?.font ?? NSFont.menuBarFont(ofSize: 12.5)
-    let menuFont = NSFont.menuFont(ofSize: 0)
 
     let displayText: String
     if !currentLyric.isEmpty {
@@ -341,33 +373,43 @@ final class MacOSPlatformBridge: NSObject {
     }
 
     if let button = item.button {
-      button.title = " \(displayText)"
-      button.toolTip = hasTrack ? fallbackTrack : "KA Music · 暂无播放曲目"
-      if #available(macOS 11.0, *) {
-        let symbolName = isPlaying ? "music.note" : "pause.fill"
-        let icon = NSImage(
-          systemSymbolName: symbolName,
-          accessibilityDescription: "KA Music"
-        )
-        icon?.isTemplate = true
-        button.image = icon
+      let nextTitle = " \(displayText)"
+      if lastButtonTitle != nextTitle {
+        button.title = nextTitle
+        lastButtonTitle = nextTitle
+      }
+      let nextToolTip = hasTrack ? fallbackTrack : "KA Music · 暂无播放曲目"
+      if lastButtonToolTip != nextToolTip {
+        button.toolTip = nextToolTip
+        lastButtonToolTip = nextToolTip
+      }
+      if #available(macOS 11.0, *), lastButtonPlayingIcon != isPlaying {
+        button.image = isPlaying ? playingSymbolImage : pausedSymbolImage
+        lastButtonPlayingIcon = isPlaying
       }
     }
 
-    songInfoMenuItem?.title = hasTrack
-      ? "♪ \(truncateMenuBarText(fallbackTrack, maxWidth: 280, font: menuFont))"
-      : "♪ 暂无播放曲目"
-    playPauseMenuItem?.title = isPlaying ? "暂停" : "播放"
+    let trackMenuKey = hasTrack ? fallbackTrack : ""
+    if lastSongInfoTrack != trackMenuKey {
+      lastSongInfoTrack = trackMenuKey
+      let menuFont = NSFont.menuFont(ofSize: 0)
+      songInfoMenuItem?.title = hasTrack
+        ? "♪ \(truncateMenuBarText(fallbackTrack, maxWidth: 280, font: menuFont))"
+        : "♪ 暂无播放曲目"
+    }
+    if lastPlayPausePlaying != isPlaying {
+      lastPlayPausePlaying = isPlaying
+      playPauseMenuItem?.title = isPlaying ? "暂停" : "播放"
+    }
   }
 
   /// 折叠歌词/标题内部换行、制表符和连续空白，避免菜单栏出现错位或空白截断。
   private func normalizeMenuBarText(_ text: String) -> String {
-    let collapsed = text.replacingOccurrences(
-      of: "\\s+",
-      with: " ",
-      options: .regularExpression
-    )
-    return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "" }
+    guard let regex = Self.whitespaceRegex else { return trimmed }
+    let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+    return regex.stringByReplacingMatches(in: trimmed, options: [], range: range, withTemplate: " ")
   }
 
   /// 基于菜单栏实际字体测量像素宽度截断文本，避免挤占 MacBook 刘海区域。
@@ -469,12 +511,17 @@ final class MacOSPlatformBridge: NSObject {
         return
       }
       let fileURL = URL(fileURLWithPath: path)
-      if FileManager.default.fileExists(atPath: path) {
-        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
-        result(true)
-      } else {
-        let parentURL = fileURL.deletingLastPathComponent()
-        result(NSWorkspace.shared.open(parentURL))
+      DispatchQueue.global(qos: .userInitiated).async {
+        let exists = FileManager.default.fileExists(atPath: path)
+        DispatchQueue.main.async {
+          if exists {
+            NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+            result(true)
+          } else {
+            let parentURL = fileURL.deletingLastPathComponent()
+            result(NSWorkspace.shared.open(parentURL))
+          }
+        }
       }
     case "startWindowDrag":
       let leftPressed = (NSEvent.pressedMouseButtons & 1) != 0

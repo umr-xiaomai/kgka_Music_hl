@@ -15,7 +15,9 @@ import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
+import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/ui/pages/library_page.dart';
+import 'package:kgka_music_hl/ui/widgets/artwork.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -186,5 +188,118 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 3));
     expect(deletedListIds, ['202']);
+  });
+
+  testWidgets('LibraryPage 最近卡片封面以真实播放历史为准，点播失败不提前覆盖', (tester) async {
+    const playedSong = Song(
+      id: 'h1',
+      hash: 'HIST_A',
+      title: '历史已播曲',
+      artist: '歌手A',
+      coverUrl: 'https://cover.invalid/history_a.jpg',
+    );
+    const failedSong = Song(
+      id: 'f1',
+      hash: 'FAIL_B',
+      title: '点播失败曲',
+      artist: '歌手B',
+      coverUrl: 'https://cover.invalid/failed_b.jpg',
+    );
+    await PlaybackHistoryService().record(playedSong);
+
+    final client = ApiClient(
+      client: MockClient((_) async => http.Response('{}', 200)),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    final auth = AuthController(api, CacheService(store: NoDiskStore()));
+    addTearDown(auth.dispose);
+    final handler = MusicAudioHandler(player: SilentAudioPlayer());
+    final player = PlayerController(api, handler);
+    addTearDown(player.dispose);
+    final downloadService = DownloadService();
+    addTearDown(downloadService.dispose);
+    final downloads = DownloadController(downloadService, api);
+    addTearDown(downloads.dispose);
+    final localMusic = LocalMusicController(autoInit: false);
+    addTearDown(localMusic.dispose);
+    final theme = ThemeController();
+    addTearDown(theme.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: Scaffold(
+          body: LibraryPage(
+            api: api,
+            auth: auth,
+            player: player,
+            downloads: downloads,
+            theme: theme,
+            localMusic: localMusic,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == playedSong.coverUrl,
+      ),
+      findsOneWidget,
+    );
+
+    // 模拟点播失败：currentSong 切换为 failedSong，但播放历史并未写入 failedSong
+    player.currentSong = failedSong;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == playedSong.coverUrl,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == failedSong.coverUrl,
+      ),
+      findsNothing,
+    );
+
+    // 模拟真实起播成功写入历史：最近卡片封面立即跟随更新为新歌，不滞后一首
+    const nextPlayedSong = Song(
+      id: 'h2',
+      hash: 'HIST_C',
+      title: '新播成功曲',
+      artist: '歌手C',
+      coverUrl: 'https://cover.invalid/history_c.jpg',
+    );
+    await PlaybackHistoryService().record(nextPlayedSong);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == nextPlayedSong.coverUrl,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == playedSong.coverUrl,
+      ),
+      findsNothing,
+    );
+
+    // 清空播放历史后，最近卡片封面同步清空
+    await PlaybackHistoryService().clear();
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Artwork && w.url == nextPlayedSong.coverUrl,
+      ),
+      findsNothing,
+    );
   });
 }

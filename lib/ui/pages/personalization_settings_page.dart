@@ -416,6 +416,7 @@ class _BackgroundPreviewCard extends StatelessWidget {
                   File(imagePath),
                   key: ValueKey(imagePath),
                   fit: BoxFit.cover,
+                  cacheWidth: 960,
                   errorBuilder: (_, _, _) => Container(
                     color: colorScheme.surfaceContainerHighest,
                     child: const Center(
@@ -487,6 +488,7 @@ class _FullBackgroundPreview extends StatelessWidget {
             child: Image.file(
               File(imagePath),
               fit: BoxFit.cover,
+              cacheWidth: 1920,
               errorBuilder: (_, _, _) =>
                   Container(color: colorScheme.surfaceContainerHighest),
             ),

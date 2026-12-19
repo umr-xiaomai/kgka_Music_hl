@@ -51,7 +51,13 @@ class ShuffleCycle<T> {
 
   Iterable<T> get remaining => _remaining;
 
-  void consume(T item) => _remaining.remove(item);
+  void consume(T item) {
+    if (_remaining.isNotEmpty && _remaining.last == item) {
+      _remaining.removeLast();
+      return;
+    }
+    _remaining.remove(item);
+  }
 
   /// 补全、移除时保持原轮次，只有新增曲目参与补抽。
   void reconcile(Iterable<T> items, {Iterable<T>? restored}) {

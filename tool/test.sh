@@ -27,7 +27,7 @@ for scope in "$@"; do
     playback)
       suites+=(test/{audio_*,playback_*,player_*,source_*,*lyrics,lyric_timeline}_test.dart
                test/{completion_double_switch,deep_link,listen_time_api,playlist_playback_order}_test.dart
-               test/{quality_policy,shuffle_cycle,song_url,netease_song_url,url_warm_cache,rhythm_hold}_test.dart
+               test/{quality_policy,shuffle_cycle,song_url,netease_song_url,url_warm_cache,rhythm_hold,performance_hotpath}_test.dart
                test/flows/{playback,lyrics,downloads}_test.dart) ;;
     downloads)
       suites+=(test/{download_*,file_sha256,folder_filter,id3_tag_writer,local_*,macos_download_library}_test.dart
@@ -41,7 +41,7 @@ for scope in "$@"; do
       suites+=(test/{artist_*,browse_refresh,rank_page,search_*,song_*,netease_song_url}_test.dart
                test/{pinyin_sort,release_date,network_contract,scroll_to_top_button}_test.dart) ;;
     platform)
-      suites+=(test/{android_*,desktop_*,app_events,deep_link,widget_sync_service,bluetooth_lyrics}_test.dart
+      suites+=(test/{android_*,desktop_*,app_events,deep_link,widget_sync_service,bluetooth_lyrics,performance_hotpath}_test.dart
                test/{macos_download_library,local_music_desktop_scan,player_desktop_lyrics}_test.dart
                test/{player_interaction,audio_route_monitor,audio_interruption}_test.dart
                test/flows/{lyrics,playback}_test.dart) ;;

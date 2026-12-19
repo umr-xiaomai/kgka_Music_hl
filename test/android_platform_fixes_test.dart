@@ -134,6 +134,8 @@ class _OutOfRangeEqPlayer extends Fake
     with ChangeNotifier
     implements PlayerController {
   @override
+  final ValueNotifier<int> audioEffectsRevisionNotifier = ValueNotifier(0);
+  @override
   bool get isAudioEffectsSupported => true;
   @override
   bool get equalizerEnabled => true;

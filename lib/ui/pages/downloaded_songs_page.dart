@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
+import '../../core/playback_queue.dart';
 import '../../models/music_models.dart';
 import '../../services/macos_system_service.dart';
 import '../../services/music_api.dart';
@@ -260,52 +261,67 @@ class _DownloadedList extends StatelessWidget {
           );
         }
 
-        return ListView(
-          children: [
+        Widget divider(BuildContext context, int index) => Divider(
+          height: 1,
+          indent: 76,
+          endIndent: 12,
+          color: colorScheme.outlineVariant.withValues(alpha: .7),
+        );
+
+        return CustomScrollView(
+          slivers: [
             if (downloads.relinkableCount > 0)
-              ListTile(
-                leading: const Icon(Icons.link_rounded),
-                title: Text('${downloads.relinkableCount} 首旧下载可核对'),
-                subtitle: Text(
-                  downloads.scanning ? '正在校验文件…' : '恢复关联后可从原歌单离线播放',
-                ),
-                trailing: TextButton(
-                  onPressed: downloads.scanning ? null : onRelink,
-                  child: const Text('恢复关联'),
+              SliverToBoxAdapter(
+                child: ListTile(
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text('${downloads.relinkableCount} 首旧下载可核对'),
+                  subtitle: Text(
+                    downloads.scanning ? '正在校验文件…' : '恢复关联后可从原歌单离线播放',
+                  ),
+                  trailing: TextButton(
+                    onPressed: downloads.scanning ? null : onRelink,
+                    child: const Text('恢复关联'),
+                  ),
                 ),
               )
             else if (downloads.partialScan)
-              ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
-                title: Text(
-                  downloads.hasReplacedDownloads
-                      ? '扫描不完整，部分文件与下载记录不一致'
-                      : '扫描不完整，部分歌曲可能未显示',
-                ),
-                subtitle: Text(
-                  downloads.hasReplacedDownloads
-                      ? '已保留原记录和文件，未确认的音乐可只读播放'
-                      : '请检查下载目录和音频权限',
-                ),
-                trailing: TextButton(
-                  onPressed: downloads.scanning ? null : onRescan,
-                  child: const Text('重新扫描'),
-                ),
-              ),
-            if (completed.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
-                child: AppSectionHeader(
-                  title: '已下载',
-                  subtitle: '${completed.length} 首',
-                  action: TextButton(
-                    onPressed: () => _confirmClearAll(context),
-                    child: const Text('清空下载'),
+              SliverToBoxAdapter(
+                child: ListTile(
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: Text(
+                    downloads.hasReplacedDownloads
+                        ? '扫描不完整，部分文件与下载记录不一致'
+                        : '扫描不完整，部分歌曲可能未显示',
+                  ),
+                  subtitle: Text(
+                    downloads.hasReplacedDownloads
+                        ? '已保留原记录和文件，未确认的音乐可只读播放'
+                        : '请检查下载目录和音频权限',
+                  ),
+                  trailing: TextButton(
+                    onPressed: downloads.scanning ? null : onRescan,
+                    child: const Text('重新扫描'),
                   ),
                 ),
               ),
-              for (var index = 0; index < completed.length; index++) ...[
-                _DownloadedSongRow(
+            if (completed.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                  child: AppSectionHeader(
+                    title: '已下载',
+                    subtitle: '${completed.length} 首',
+                    action: TextButton(
+                      onPressed: () => _confirmClearAll(context),
+                      child: const Text('清空下载'),
+                    ),
+                  ),
+                ),
+              ),
+              SliverList.separated(
+                itemCount: completed.length,
+                separatorBuilder: divider,
+                itemBuilder: (context, index) => _DownloadedSongRow(
                   entry: completed[index],
                   group: completed,
                   api: api,
@@ -313,74 +329,71 @@ class _DownloadedList extends StatelessWidget {
                   player: player,
                   downloads: downloads,
                 ),
-                if (index != completed.length - 1)
-                  Divider(
-                    height: 1,
-                    indent: 76,
-                    endIndent: 12,
-                    color: colorScheme.outlineVariant.withValues(alpha: .7),
-                  ),
-              ],
+              ),
             ],
             if (downloading.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
-                child: AppSectionHeader(
-                  title: '下载中',
-                  subtitle: '${downloading.length} 首',
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
+                  child: AppSectionHeader(
+                    title: '下载中',
+                    subtitle: '${downloading.length} 首',
+                  ),
                 ),
               ),
-              for (var index = 0; index < downloading.length; index++) ...[
-                _DownloadingRow(
+              SliverList.separated(
+                itemCount: downloading.length,
+                separatorBuilder: divider,
+                itemBuilder: (context, index) => _DownloadingRow(
                   entry: downloading[index],
                   downloads: downloads,
                 ),
-                if (index != downloading.length - 1)
-                  Divider(
-                    height: 1,
-                    indent: 76,
-                    endIndent: 12,
-                    color: colorScheme.outlineVariant.withValues(alpha: .7),
-                  ),
-              ],
+              ),
             ],
             if (failed.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
-                child: AppSectionHeader(
-                  title: '下载失败',
-                  subtitle: '${failed.length} 首',
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 2),
+                  child: AppSectionHeader(
+                    title: '下载失败',
+                    subtitle: '${failed.length} 首',
+                  ),
                 ),
               ),
-              for (var index = 0; index < failed.length; index++) ...[
-                _FailedRow(entry: failed[index], downloads: downloads),
-                if (index != failed.length - 1)
-                  Divider(
-                    height: 1,
-                    indent: 76,
-                    endIndent: 12,
-                    color: colorScheme.outlineVariant.withValues(alpha: .7),
-                  ),
-              ],
+              SliverList.separated(
+                itemCount: failed.length,
+                separatorBuilder: divider,
+                itemBuilder: (context, index) => _FailedRow(
+                  entry: failed[index],
+                  downloads: downloads,
+                ),
+              ),
             ],
             if (found.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
-                child: AppSectionHeader(
-                  title: '目录中的音乐',
-                  subtitle: '${found.length} 首 · 只读，清空下载时保留',
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                  child: AppSectionHeader(
+                    title: '目录中的音乐',
+                    subtitle: '${found.length} 首 · 只读，清空下载时保留',
+                  ),
                 ),
               ),
-              for (final entry in found)
-                _DownloadedSongRow(
-                  entry: entry,
+              SliverList.builder(
+                itemCount: found.length,
+                itemBuilder: (context, index) => _DownloadedSongRow(
+                  entry: found[index],
                   group: found,
                   api: api,
                   auth: auth,
                   player: player,
                   downloads: downloads,
                 ),
+              ),
             ],
+            SliverToBoxAdapter(
+              child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
+            ),
           ],
         );
       },
@@ -459,11 +472,14 @@ class _DownloadedSongRow extends StatelessWidget {
     }
 
     final colorScheme = Theme.of(context).colorScheme;
+    final key = trackKey(song);
+    final leading = Artwork(url: song.coverUrl, size: 48, borderRadius: 8);
 
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
-        final isCurrent = player.currentSong?.matchesPlaybackTrack(song) == true;
+    return ValueListenableBuilder<PlaybackTrackState>(
+      valueListenable: player.playbackTrackNotifier,
+      child: leading,
+      builder: (context, track, cachedLeading) {
+        final isCurrent = track.key == key;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTapUp: (details) {
@@ -483,7 +499,7 @@ class _DownloadedSongRow extends StatelessWidget {
               vertical: 3,
             ),
             minVerticalPadding: 8,
-            leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
+            leading: cachedLeading,
             title: Text(
               song.title,
               maxLines: 1,
@@ -703,19 +719,27 @@ class _DownloadingRow extends StatelessWidget {
           SizedBox(
             width: 28,
             height: 28,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                CircularProgressIndicator(
-                  value: entry.progress > 0 ? entry.progress : null,
-                  strokeWidth: 2.5,
-                ),
-                if (entry.progress > 0)
-                  Text(
-                    '${(entry.progress * 100).round()}',
-                    style: const TextStyle(fontSize: 9),
-                  ),
-              ],
+            child: ValueListenableBuilder<double>(
+              valueListenable: downloads.progressListenableFor(
+                song,
+                initial: entry.progress,
+              ),
+              builder: (context, progress, _) {
+                return Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CircularProgressIndicator(
+                      value: progress > 0 ? progress : null,
+                      strokeWidth: 2.5,
+                    ),
+                    if (progress > 0)
+                      Text(
+                        '${(progress * 100).round()}',
+                        style: const TextStyle(fontSize: 9),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
           IconButton(
@@ -788,67 +812,76 @@ class _PlayCacheList extends StatelessWidget {
         }
 
         final totalBytes = entries.fold<int>(0, (sum, e) => sum + e.size);
+        final dividerColor = Theme.of(
+          context,
+        ).colorScheme.outlineVariant.withValues(alpha: .7);
 
-        return ListView(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
-              child: AppSectionHeader(
-                title: '播放缓存',
-                subtitle: '${entries.length} 首 · ${_formatBytes(totalBytes)}',
-                action: TextButton(
-                  onPressed: () => _confirmClearCache(context),
-                  child: const Text('清空缓存'),
+        return CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
+                child: AppSectionHeader(
+                  title: '播放缓存',
+                  subtitle: '${entries.length} 首 · ${_formatBytes(totalBytes)}',
+                  action: TextButton(
+                    onPressed: () => _confirmClearCache(context),
+                    child: const Text('清空缓存'),
+                  ),
                 ),
               ),
             ),
-            for (var index = 0; index < entries.length; index++) ...[
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 3,
-                ),
-                minVerticalPadding: 8,
-                leading: Artwork(
-                  url: entries[index].song.coverUrl,
-                  size: 48,
-                  borderRadius: 8,
-                ),
-                title: Text(
-                  entries[index].song.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${entries[index].song.artist} · ${_formatBytes(entries[index].size)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: () async {
-                    try {
-                      await downloads.deletePlayCache(
-                        entries[index].song,
-                        entries[index].quality,
-                      );
-                    } catch (_) {
-                      Toast.error('未能删除播放缓存');
-                    }
-                  },
-                ),
+            SliverList.separated(
+              itemCount: entries.length,
+              separatorBuilder: (_, _) => Divider(
+                height: 1,
+                indent: 76,
+                endIndent: 12,
+                color: dividerColor,
               ),
-              if (index != entries.length - 1)
-                Divider(
-                  height: 1,
-                  indent: 76,
-                  endIndent: 12,
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.outlineVariant.withValues(alpha: .7),
-                ),
-            ],
+              itemBuilder: (context, index) {
+                final entry = entries[index];
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 3,
+                  ),
+                  minVerticalPadding: 8,
+                  leading: Artwork(
+                    url: entry.song.coverUrl,
+                    size: 48,
+                    borderRadius: 8,
+                  ),
+                  title: Text(
+                    entry.song.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${entry.song.artist} · ${_formatBytes(entry.size)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    onPressed: () async {
+                      try {
+                        await downloads.deletePlayCache(
+                          entry.song,
+                          entry.quality,
+                        );
+                      } catch (_) {
+                        Toast.error('未能删除播放缓存');
+                      }
+                    },
+                  ),
+                );
+              },
+            ),
+            SliverToBoxAdapter(
+              child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
+            ),
           ],
         );
       },

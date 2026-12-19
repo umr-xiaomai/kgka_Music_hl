@@ -113,6 +113,10 @@ class LyricsOverlayService : Service() {
     private var karaokeAnchorUptimeMs = 0L
     private var karaokeLineDurationMs = 0
     private var karaokePlaying = false
+    private var lastKaraokeFrameNanos = 0L
+    private var lastAppliedLocked: Boolean? = null
+    private var lastAppliedWindowFlags: Int? = null
+    private val minKaraokeFrameIntervalNanos = 33_000_000L // ~30fps 上限，兼顾流畅度与后台功耗
 
     // Settings
     private var bgOpacity: Float = 0.8f
@@ -173,6 +177,7 @@ class LyricsOverlayService : Service() {
                 updateKaraokeProgress(progress, lineDurationMs, isPlaying)
             }
             ACTION_UPDATE_SETTINGS -> {
+                val previousLocked = isLocked
                 bgOpacity = intent.getFloatExtra(EXTRA_OPACITY, bgOpacity)
                 isLocked = intent.getBooleanExtra(EXTRA_LOCKED, isLocked)
                 // Lock auto-enables passthrough
@@ -183,9 +188,12 @@ class LyricsOverlayService : Service() {
                 textColor = colorInt
                 backgroundColor = bgColorInt
                 fontSizeSp = sizeSp
-                saveSettings()
+                // MainActivity 在派发 ACTION_UPDATE_SETTINGS 前已调用 saveSettingsToPrefs，
+                // 避免滑块拖动时双写 SharedPreferences；通知仅在锁定态变化时更新。
                 applySettings()
-                updateForegroundNotification()
+                if (previousLocked != isLocked) {
+                    updateForegroundNotification()
+                }
             }
             ACTION_UNLOCK -> {
                 isLocked = false
@@ -235,6 +243,8 @@ class LyricsOverlayService : Service() {
             notifySettingsChanged()
         }
 
+        lastAppliedLocked = null
+        lastAppliedWindowFlags = null
         applySettings()
 
         layoutParams = WindowManager.LayoutParams(
@@ -410,6 +420,7 @@ class LyricsOverlayService : Service() {
         if (karaokeFrameCallback != null) {
             return
         }
+        lastKaraokeFrameNanos = 0L
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 val duration = karaokeLineDurationMs
@@ -422,6 +433,16 @@ class LyricsOverlayService : Service() {
                 val elapsed = (frameTimeMs - karaokeAnchorUptimeMs).coerceAtLeast(0L)
                 val nextProgress = (karaokeAnchorProgress + elapsed.toFloat() / duration)
                     .coerceIn(0f, 1f)
+
+                if (nextProgress < 1f &&
+                    lastKaraokeFrameNanos != 0L &&
+                    frameTimeNanos - lastKaraokeFrameNanos < minKaraokeFrameIntervalNanos
+                ) {
+                    choreographer.postFrameCallback(this)
+                    return
+                }
+                lastKaraokeFrameNanos = frameTimeNanos
+
                 karaokeView?.progress = nextProgress
                 if (nextProgress < 1f) {
                     choreographer.postFrameCallback(this)
@@ -440,9 +461,11 @@ class LyricsOverlayService : Service() {
     }
 
     private fun applySettings() {
-        overlayView?.post {
+        val targetView = overlayView ?: return
+        targetView.post {
+            if (overlayView !== targetView) return@post
             // Background color & opacity
-            overlayView?.background?.let { bg ->
+            targetView.background?.let { bg ->
                 if (bg is android.graphics.drawable.GradientDrawable) {
                     bg.setColor(backgroundColor)
                 }
@@ -470,23 +493,30 @@ class LyricsOverlayService : Service() {
 
             // 锁定后窗口启用 FLAG_NOT_TOUCHABLE 触摸穿透，悬浮窗内按钮不可点击，
             // 同时隐藏关闭与锁定按钮，由前台通知中的「解锁悬浮窗」动作或设置页解除锁定。
-            if (isLocked) {
-                btnClose?.visibility = View.GONE
-                btnLock?.visibility = View.GONE
-            } else {
-                btnClose?.visibility = View.VISIBLE
-                btnLock?.visibility = View.VISIBLE
-                btnLock?.setImageResource(android.R.drawable.ic_lock_lock)
-                btnLock?.alpha = 0.7f
+            if (lastAppliedLocked != isLocked) {
+                lastAppliedLocked = isLocked
+                if (isLocked) {
+                    btnClose?.visibility = View.GONE
+                    btnLock?.visibility = View.GONE
+                } else {
+                    btnClose?.visibility = View.VISIBLE
+                    btnLock?.visibility = View.VISIBLE
+                    btnLock?.setImageResource(android.R.drawable.ic_lock_lock)
+                    btnLock?.alpha = 0.7f
+                }
             }
 
-            // Touch flags
-            if (isShowing) {
+            // Touch flags（仅标志位真正变化时才通知 WindowManager 重建窗口布局）
+            if (isShowing && overlayView === targetView) {
                 layoutParams?.let { lp ->
-                    lp.flags = buildWindowFlags()
-                    try {
-                        windowManager?.updateViewLayout(overlayView, lp)
-                    } catch (_: Exception) {}
+                    val newFlags = buildWindowFlags()
+                    if (lastAppliedWindowFlags != newFlags || lp.flags != newFlags) {
+                        lp.flags = newFlags
+                        lastAppliedWindowFlags = newFlags
+                        try {
+                            windowManager?.updateViewLayout(targetView, lp)
+                        } catch (_: Exception) {}
+                    }
                 }
             }
         }
@@ -535,6 +565,8 @@ class LyricsOverlayService : Service() {
         btnClose = null
         btnLock = null
         layoutParams = null
+        lastAppliedLocked = null
+        lastAppliedWindowFlags = null
         isShowing = false
         isOverlayShowing = false
         notifyVisibilityChanged(visible = false, userClosed = userClosed)

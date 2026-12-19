@@ -32,9 +32,102 @@ class MusicAudioHandler extends BaseAudioHandler
     // addStream，期间任何外部 playbackState.add()（如 refreshMediaControls）
     // 都会抛 "Bad state: You cannot add items while items are being added
     // from addStream"，导致启动阶段白屏。改用 listen + add 的标准写法。
-    audioPlayer.playbackEventStream.listen(
-      (event) => playbackState.add(_playbackStateForEvent(event)),
+    _playbackEventSub = audioPlayer.playbackEventStream.listen(
+      _onPlaybackEvent,
     );
+  }
+
+  StreamSubscription<PlaybackEvent>? _playbackEventSub;
+  bool _hasEmittedPlaybackState = false;
+  ProcessingState? _lastEmittedProcessingState;
+  bool _lastEmittedPlaying = false;
+  Duration _lastEmittedPosition = Duration.zero;
+  DateTime _lastEmittedUpdateTime = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _lastEmittedBuffered = Duration.zero;
+  double _lastEmittedSpeed = 1.0;
+  int _lastEmittedQueueIndex = -1;
+  List<Song>? _lastPublishedQueueSongs;
+  List<String>? _lastPublishedQueueKeys;
+
+  void _onPlaybackEvent(PlaybackEvent event) {
+    final proc = audioPlayer.processingState;
+    final playing = audioPlayer.playing;
+    final buffered = audioPlayer.bufferedPosition;
+    final speed = audioPlayer.speed;
+    final total = audioPlayer.duration;
+    final bufferReachedEnd =
+        total != null &&
+        total > Duration.zero &&
+        buffered >= total &&
+        buffered != _lastEmittedBuffered;
+    if (_hasEmittedPlaybackState &&
+        proc == _lastEmittedProcessingState &&
+        playing == _lastEmittedPlaying &&
+        speed == _lastEmittedSpeed &&
+        _queueIndex == _lastEmittedQueueIndex &&
+        !bufferReachedEnd &&
+        (buffered - _lastEmittedBuffered).abs() < const Duration(seconds: 1)) {
+      if (!playing) {
+        if (event.updatePosition == _lastEmittedPosition) return;
+      } else {
+        final elapsedMs = event.updateTime
+            .difference(_lastEmittedUpdateTime)
+            .inMilliseconds
+            .clamp(0, 10000);
+        final expected =
+            _lastEmittedPosition +
+            Duration(milliseconds: (elapsedMs * speed).round());
+        if ((event.updatePosition - expected).abs() <
+            const Duration(milliseconds: 500)) {
+          return;
+        }
+      }
+    }
+    _emitPlaybackState(event);
+  }
+
+  void _emitPlaybackState(PlaybackEvent event) {
+    _hasEmittedPlaybackState = true;
+    _lastEmittedProcessingState = audioPlayer.processingState;
+    _lastEmittedPlaying = audioPlayer.playing;
+    _lastEmittedPosition = event.updatePosition;
+    _lastEmittedUpdateTime = event.updateTime;
+    _lastEmittedBuffered = audioPlayer.bufferedPosition;
+    _lastEmittedSpeed = audioPlayer.speed;
+    _lastEmittedQueueIndex = _queueIndex;
+    playbackState.add(_playbackStateForEvent(event));
+  }
+
+  static String _queueSongKey(Song song) =>
+      '${song.hash.isEmpty ? song.id : song.hash}|${song.title}|${song.artist}|'
+      '${song.albumName ?? ''}|${song.coverUrl ?? ''}|${song.duration?.inMilliseconds ?? ''}';
+
+  void _publishMediaQueueIfChanged(
+    List<Song> queueSongs, {
+    bool force = false,
+  }) {
+    if (!force && identical(queueSongs, _lastPublishedQueueSongs)) {
+      return;
+    }
+    final prevKeys = _lastPublishedQueueKeys;
+    if (!force && prevKeys != null && prevKeys.length == queueSongs.length) {
+      var same = true;
+      for (var i = 0; i < queueSongs.length; i++) {
+        if (prevKeys[i] != _queueSongKey(queueSongs[i])) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        _lastPublishedQueueSongs = queueSongs;
+        return;
+      }
+    }
+    _lastPublishedQueueSongs = queueSongs;
+    _lastPublishedQueueKeys = queueSongs
+        .map(_queueSongKey)
+        .toList(growable: false);
+    queue.add(queueSongs.map(_mediaItemFor).toList(growable: false));
   }
 
   // Interruption and disconnect policy belongs to PlayerController. Letting
@@ -160,7 +253,7 @@ class MusicAudioHandler extends BaseAudioHandler
     _isFavoriteProvider = null;
     _onFavorite = null;
     _lastFavoriteSignature = null;
-    playbackState.add(_playbackStateForEvent(audioPlayer.playbackEvent));
+    _emitPlaybackState(audioPlayer.playbackEvent);
   }
 
   /// 上次推送到系统媒体通知的收藏签名（歌曲 hash + 音源 + 是否已收藏）。
@@ -179,7 +272,7 @@ class MusicAudioHandler extends BaseAudioHandler
         '${song?.hash ?? ''}|${song?.source.name ?? ''}|${canFavorite && _isFavoriteProvider!(song)}';
     if (signature == _lastFavoriteSignature) return;
     _lastFavoriteSignature = signature;
-    playbackState.add(_playbackStateForEvent(audioPlayer.playbackEvent));
+    _emitPlaybackState(audioPlayer.playbackEvent);
   }
 
   /// 系统媒体通知中的收藏控件：仅酷狗音源注入后可见。
@@ -260,10 +353,9 @@ class MusicAudioHandler extends BaseAudioHandler
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
     _sourceSong = song;
     final currentItem = _mediaItemFor(song);
-    final items = queueSongs.map(_mediaItemFor).toList(growable: false);
 
-    if (items.isNotEmpty) {
-      queue.add(items);
+    if (queueSongs.isNotEmpty) {
+      _publishMediaQueueIfChanged(queueSongs);
     }
     mediaItem.add(currentItem);
     refreshMediaControls();
@@ -403,6 +495,8 @@ class MusicAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> updateQueue(List<MediaItem> queue) async {
+    _lastPublishedQueueSongs = null;
+    _lastPublishedQueueKeys = null;
     this.queue.add(queue);
   }
 
@@ -413,10 +507,11 @@ class MusicAudioHandler extends BaseAudioHandler
   }) async {
     if (currentSong != null) _currentSong = currentSong;
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
-    queue.add(queueSongs.map(_mediaItemFor).toList(growable: false));
+    _publishMediaQueueIfChanged(queueSongs, force: true);
     // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
     final state = playbackState.value;
     if (state.queueIndex != _queueIndex) {
+      _lastEmittedQueueIndex = _queueIndex;
       playbackState.add(
         state.copyWith(
           queueIndex: _queueIndex,
@@ -616,9 +711,14 @@ class MusicAudioHandler extends BaseAudioHandler
 
         if (sessionId != _playSessionId) return;
 
-        // playing 在 play() 后会立即变为 true，稍后再检查一次，
-        // 避免把瞬时变化误当成已经真正启播。
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        // iOS 首次设置音源后，playing 在 play() 后可能短暂为 true 随后因
+        // 音频会话激活未稳定而回落，保留 500ms 稳定窗口；其他平台缩短至 50ms，
+        // 既避免切歌白等 500ms，也保留起播瞬间被暂停/中断的拦截窗口。
+        final stabilityDelay =
+            !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
+            ? const Duration(milliseconds: 500)
+            : const Duration(milliseconds: 50);
+        await Future<void>.delayed(stabilityDelay);
         if (sessionId != _playSessionId) return;
 
         if (audioPlayer.playing) {
@@ -692,6 +792,11 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   Future<void> close() async {
+    final sub = _playbackEventSub;
+    _playbackEventSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     await audioPlayer.dispose();
   }
 

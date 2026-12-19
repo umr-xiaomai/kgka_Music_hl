@@ -68,6 +68,7 @@ class _AppShellState extends State<AppShell>
 
   // 播放页覆盖层与桌面右侧队列抽屉
   bool _playerVisible = false;
+  bool _shellOccluded = false;
   bool _waitingForPlayback = false;
   PlayerRoute? _linkedPlayerRoute;
   Route<void>? _settingsRoute;
@@ -84,7 +85,7 @@ class _AppShellState extends State<AppShell>
     _playerController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
-    );
+    )..addListener(_syncShellOccluded);
     AppEvents.pendingSearch.addListener(_onSearchRequest);
     widget.auth.addListener(_onSearchRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onSearchRequest());
@@ -202,8 +203,16 @@ class _AppShellState extends State<AppShell>
     AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
     AppEvents.openSettingsRequest.removeListener(_onOpenSettingsRequest);
     AppEvents.escapeRequest.removeListener(_onEscapeRequest);
+    _playerController.removeListener(_syncShellOccluded);
     _playerController.dispose();
     super.dispose();
+  }
+
+  void _syncShellOccluded() {
+    final occluded = _playerVisible && _playerController.value >= 1.0;
+    if (occluded != _shellOccluded && mounted) {
+      setState(() => _shellOccluded = occluded);
+    }
   }
 
   void _openPlayer() {
@@ -211,7 +220,10 @@ class _AppShellState extends State<AppShell>
       Toast.info('当前暂无正在播放的歌曲');
       return;
     }
-    setState(() => _playerVisible = true);
+    setState(() {
+      _playerVisible = true;
+      _shellOccluded = false;
+    });
     _playerController.forward(from: 0);
   }
 
@@ -221,9 +233,15 @@ class _AppShellState extends State<AppShell>
         _playerController.isDismissed) {
       return;
     }
+    if (_shellOccluded) {
+      setState(() => _shellOccluded = false);
+    }
     _playerController.reverse().then((_) {
       if (mounted && _playerController.isDismissed) {
-        setState(() => _playerVisible = false);
+        setState(() {
+          _playerVisible = false;
+          _shellOccluded = false;
+        });
       }
     });
   }
@@ -231,11 +249,17 @@ class _AppShellState extends State<AppShell>
   Widget _wrapPlayerOverlay(Widget shell) {
     return Stack(
       children: [
-        // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层，
-        // 避免每帧连带重绘整个首页/列表。
+        // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层；
+        // 完全展开遮挡后关闭底层 Ticker 与 Offstage，避免黑胶旋转、进度环和模糊底栏空转。
         ExcludeSemantics(
           excluding: _playerVisible,
-          child: RepaintBoundary(child: shell),
+          child: TickerMode(
+            enabled: !_shellOccluded,
+            child: Offstage(
+              offstage: _shellOccluded,
+              child: RepaintBoundary(child: shell),
+            ),
+          ),
         ),
         if (_playerVisible)
           Positioned.fill(
@@ -891,7 +915,12 @@ class _LazyIndexedStackState extends State<_LazyIndexedStack> {
       index: widget.index,
       children: [
         for (var i = 0; i < widget.children.length; i++)
-          _built.contains(i) ? widget.children[i] : const SizedBox.shrink(),
+          _built.contains(i)
+              ? TickerMode(
+                  enabled: i == widget.index,
+                  child: widget.children[i],
+                )
+              : const SizedBox.shrink(),
       ],
     );
   }
@@ -1194,6 +1223,8 @@ class _KaNavigationRail extends StatelessWidget {
                     'lib/assets/logo.png',
                     width: 44,
                     height: 44,
+                    cacheWidth: 128,
+                    cacheHeight: 128,
                     fit: BoxFit.cover,
                   ),
                 ),

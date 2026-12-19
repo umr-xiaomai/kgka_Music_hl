@@ -39,7 +39,10 @@ class WidgetSyncService {
   Timer? _progressTimer;
   bool _pushing = false;
   bool _pushQueued = false;
+  bool _forcePendingPush = false;
   bool _started = false;
+  String? _lastPushedSignature;
+  int? _lastPushedPositionMs;
 
   static const _localMusicChannel = MethodChannel('kgka_music_hl/local_music');
   static const _maxCoverRetries = 3;
@@ -57,24 +60,63 @@ class WidgetSyncService {
       return;
     }
     _started = true;
-    player.addListener(_schedulePush);
-    auth.addListener(_schedulePush);
+    player.addListener(_onSourceChanged);
+    auth.addListener(_onSourceChanged);
     _progressTimer = Timer.periodic(_progressInterval, (_) {
-      if (player.isPlaying) _schedulePush();
+      if (player.isPlaying) _schedulePush(force: true);
     });
-    _schedulePush();
+    _schedulePush(force: true);
   }
 
   void dispose() {
     if (!_started) return;
     _started = false;
-    player.removeListener(_schedulePush);
-    auth.removeListener(_schedulePush);
+    player.removeListener(_onSourceChanged);
+    auth.removeListener(_onSourceChanged);
     _debounce?.cancel();
     _progressTimer?.cancel();
   }
 
-  void _schedulePush() {
+  String _stateSignature(Song? song, int durationMs, bool liked) {
+    final key = song == null ? '' : (song.hash.isNotEmpty ? song.hash : song.id);
+    return '${song != null}|$key|${song?.title ?? ''}|${song?.artist ?? ''}|'
+        '${song?.albumName ?? ''}|${song?.coverUrl ?? ''}|'
+        '${player.isPlaying}|$durationMs|$liked|${auth.isLoggedIn}';
+  }
+
+  bool _canRetryMissingCover(Song? song) {
+    if (song == null) return false;
+    final raw = song.coverUrl?.trim();
+    if (raw == null || raw.isEmpty) return false;
+    final key = song.hash.isNotEmpty ? song.hash : song.id;
+    if (key != _coverSongKey || _coverPath != null) return false;
+    if (_coverFailCount >= _maxCoverRetries) return false;
+    final retryAfter = _coverRetryAfter;
+    return retryAfter == null || !DateTime.now().isBefore(retryAfter);
+  }
+
+  void _onSourceChanged() {
+    final song = player.systemMediaSong;
+    final durationMs = player.duration.inMilliseconds;
+    final liked = song != null && auth.isLiked(song);
+    final signature = _stateSignature(song, durationMs, liked);
+    final posMs = player.position.inMilliseconds;
+    final lastPos = _lastPushedPositionMs;
+    final positionThreshold = player.isPlaying ? 3000 : 500;
+    final positionJumped =
+        lastPos == null || (posMs - lastPos).abs() >= positionThreshold;
+    if (!_pushing &&
+        !_forcePendingPush &&
+        signature == _lastPushedSignature &&
+        !positionJumped &&
+        !_canRetryMissingCover(song)) {
+      return;
+    }
+    _schedulePush();
+  }
+
+  void _schedulePush({bool force = false}) {
+    if (force) _forcePendingPush = true;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 120), _push);
   }
@@ -86,9 +128,25 @@ class WidgetSyncService {
       _pushQueued = true;
       return;
     }
+    final forced = _forcePendingPush;
+    _forcePendingPush = false;
     _pushing = true;
     try {
       final song = player.systemMediaSong;
+      final durationMs = player.duration.inMilliseconds;
+      final liked = song != null && auth.isLiked(song);
+      final positionMs = player.position.inMilliseconds;
+      final clampedPos =
+          positionMs.clamp(0, durationMs > 0 ? durationMs : positionMs);
+      final signature = _stateSignature(song, durationMs, liked);
+      final positionThreshold = player.isPlaying ? 3000 : 500;
+      if (!forced &&
+          signature == _lastPushedSignature &&
+          _lastPushedPositionMs != null &&
+          (clampedPos - _lastPushedPositionMs!).abs() < positionThreshold &&
+          !_canRetryMissingCover(song)) {
+        return;
+      }
       final coverPath = song == null ? null : await _ensureCover(song);
       if (!_started) return;
       if (!identical(player.systemMediaSong, song)) {
@@ -96,20 +154,28 @@ class WidgetSyncService {
         _pushQueued = true;
         return;
       }
-      final durationMs = player.duration.inMilliseconds;
-      final positionMs = player.position.inMilliseconds;
+      final finalDurationMs = player.duration.inMilliseconds;
+      final finalPositionMs = player.position.inMilliseconds;
+      final finalClampedPos = finalPositionMs.clamp(
+        0,
+        finalDurationMs > 0 ? finalDurationMs : finalPositionMs,
+      );
+      final finalLiked = song != null && auth.isLiked(song);
+      final finalSignature = _stateSignature(song, finalDurationMs, finalLiked);
       await _channel.invokeMethod<void>('update', {
         'hasSong': song != null,
         'title': song?.title ?? '',
         'artist': song?.artist ?? '',
         'album': song?.albumName ?? '',
         'playing': player.isPlaying,
-        'positionMs': positionMs.clamp(0, durationMs > 0 ? durationMs : positionMs),
-        'durationMs': durationMs,
+        'positionMs': finalClampedPos,
+        'durationMs': finalDurationMs,
         'coverPath': coverPath ?? '',
-        'liked': song != null && auth.isLiked(song),
+        'liked': finalLiked,
         'loggedIn': auth.isLoggedIn,
       });
+      _lastPushedSignature = finalSignature;
+      _lastPushedPositionMs = finalClampedPos;
     } catch (e) {
       debugPrint('[WidgetSync] push failed: $e');
     } finally {
@@ -208,11 +274,24 @@ class WidgetSyncService {
     return null;
   }
 
+  static String _stableCoverFileId(String key) {
+    var hash = 0x811c9dc5;
+    for (final unit in key.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    final safePrefix = key.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final trimmed = safePrefix.length > 24
+        ? safePrefix.substring(0, 24)
+        : safePrefix;
+    final hex = hash.toRadixString(16).padLeft(8, '0');
+    return trimmed.isEmpty ? hex : '${trimmed}_$hex';
+  }
+
   Future<String> _writeTempCover(String key, Uint8List bytes) async {
     final dir = await _tempDirProvider();
-    // 每首歌一个独立文件名：原生按「路径+尺寸」缓存 Bitmap，复用同一路径
-    // 会让切歌后仍显示上一首封面（4x4 大卡复现过）。
-    final safeKey = key.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    // 每首歌一个独立文件名：带 FNV-1a 哈希，避免纯中文路径剔除非 ASCII 后碰撞。
+    final safeKey = _stableCoverFileId(key);
     final file = File('${dir.path}/kamusic_widget_cover_$safeKey.jpg');
     await file.writeAsBytes(bytes, flush: true);
     _deleteOldCover(except: file.path);
@@ -240,9 +319,8 @@ class WidgetSyncService {
   void _deleteOldCover({required String except}) {
     final old = _coverPath;
     if (!_ownsCoverFile || old == null || old == except) return;
-    try {
-      final file = File(old);
-      if (file.existsSync()) file.deleteSync();
-    } catch (_) {}
+    unawaited(
+      File(old).delete().then<void>((_) {}, onError: (_) {}),
+    );
   }
 }

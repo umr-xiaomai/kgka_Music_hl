@@ -193,7 +193,13 @@ class _BakedCoverCache {
 
   static Future<ui.Image> obtain(String key, Future<ui.Image> Function() bake) {
     final pending = _inflight[key];
-    if (pending != null) return pending.then((image) => image.clone());
+    if (pending != null) {
+      return pending.then((_) {
+        final cached = peek(key);
+        if (cached != null) return cached;
+        return obtain(key, bake);
+      });
+    }
     final completer = Completer<ui.Image>();
     _inflight[key] = completer.future;
     bake().then(
@@ -205,6 +211,8 @@ class _BakedCoverCache {
           final evictKey = _images.keys.first;
           _images.remove(evictKey)?.dispose();
         }
+        // 只把缓存主句柄通过 _images 持有；每个调用方各自获取独立 clone，
+        // 避免并发调用方共享同一 clone 时一方先 dispose 导致另一方异常。
         completer.complete(image.clone());
       },
       onError: (Object error, StackTrace stackTrace) {
@@ -258,7 +266,11 @@ ImageProvider _resolveProvider(String url, int decodeWidth, int decodeHeight) {
   final targetSize = decodeWidth / 2;
   final resolvedUrl = CoverService.sized(url, targetSize) ?? url;
   if (CoverService.isNeteaseImage(resolvedUrl)) {
-    return NeteaseImageProvider(resolvedUrl);
+    return ResizeImage.resizeIfNeeded(
+      decodeWidth,
+      decodeHeight,
+      NeteaseImageProvider(resolvedUrl),
+    );
   }
   return ResizeImage(
     NetworkImage(resolvedUrl),
@@ -273,14 +285,18 @@ Future<ImageInfo> _firstImageInfo(ImageProvider provider) {
   final stream = provider.resolve(ImageConfiguration.empty);
   listener = ImageStreamListener(
     (info, synchronousCall) {
-      if (completer.isCompleted) return;
-      completer.complete(info.clone());
       stream.removeListener(listener);
+      if (completer.isCompleted) {
+        info.dispose();
+        return;
+      }
+      // ImageStreamCompleter 已为本监听器克隆独立句柄，直接转交调用方释放。
+      completer.complete(info);
     },
     onError: (Object error, StackTrace? stackTrace) {
+      stream.removeListener(listener);
       if (completer.isCompleted) return;
       completer.completeError(error, stackTrace ?? StackTrace.current);
-      stream.removeListener(listener);
     },
   );
   stream.addListener(listener);

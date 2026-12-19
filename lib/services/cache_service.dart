@@ -179,7 +179,9 @@ class CacheService {
   Future<void> remove(String key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(key);
+      if (prefs.containsKey(key)) {
+        await prefs.remove(key);
+      }
     } catch (_) {}
 
     final canUseFileStore = _fileStoreAvailable ?? await _canUseFileStore();

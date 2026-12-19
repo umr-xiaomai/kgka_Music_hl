@@ -31,18 +31,60 @@ class PlaybackQueue {
   int _cursor = -1;
   QueueStep? selected;
   QueueStep? _prepend;
+  final Map<Song, int> _sourceExactIndex = <Song, int>{};
+  final Map<String, int> _sourceKeyIndex = <String, int>{};
+  bool _sourceHasEmptyHash = false;
+  int _selectedVisibleIndex = -1;
 
   QueueStep? get _played => _cursor < 0 ? null : _history[_cursor];
   int get anchor => selected?.anchor ?? -1;
   bool get hasForward => _cursor + 1 < _history.length;
   bool get hasPriority => hasForward || pending.isNotEmpty;
 
+  void _rebuildSourceIndex() {
+    _sourceExactIndex.clear();
+    _sourceKeyIndex.clear();
+    _sourceHasEmptyHash = false;
+    for (var i = 0; i < source.length; i++) {
+      final song = source[i];
+      _sourceExactIndex.putIfAbsent(song, () => i);
+      _sourceKeyIndex.putIfAbsent(trackKey(song), () => i);
+      if (song.hash.isEmpty) _sourceHasEmptyHash = true;
+    }
+  }
+
+  int sourceIndexOf(Song song) {
+    final exact = _sourceExactIndex[song];
+    if (exact != null) return exact;
+    final byKey = _sourceKeyIndex[trackKey(song)];
+    if (byKey != null && source[byKey].matchesPlaybackTrack(song)) {
+      return byKey;
+    }
+    if (!_sourceHasEmptyHash && song.hash.isNotEmpty) return -1;
+    return source.indexWhere(song.matchesPlaybackTrack);
+  }
+
+  int visibleIndexOf(Song song) {
+    final current = selected;
+    if (current != null &&
+        identical(current.song, song) &&
+        _selectedVisibleIndex >= 0 &&
+        _selectedVisibleIndex < visible.length &&
+        identical(visible[_selectedVisibleIndex], song)) {
+      return _selectedVisibleIndex;
+    }
+    if (identical(visible, source)) return sourceIndexOf(song);
+    return trackIndex(visible, song);
+  }
+
   void reset(List<Song> songs) {
     source = visible = songs;
+    _rebuildSourceIndex();
     pending = const [];
     _history.clear();
     _cursor = -1;
     selected = _prepend = null;
+    _selectedVisibleIndex = -1;
     _round.clear();
   }
 
@@ -58,12 +100,17 @@ class PlaybackQueue {
   void select(QueueStep step) {
     selected = step;
     visible = source;
-    if (step.temporary && trackIndex(source, step.song) < 0) {
-      visible = List.of(source)..insert(step.anchor + 1, step.song);
+    final inSource = sourceIndexOf(step.song);
+    if (step.temporary && inSource < 0) {
+      final insertAt = step.anchor + 1;
+      visible = List.of(source)..insert(insertAt, step.song);
+      _selectedVisibleIndex = insertAt;
+    } else {
+      _selectedVisibleIndex = inSource;
     }
   }
 
-  QueueStep normal(Song song) => QueueStep(song, trackIndex(source, song));
+  QueueStep normal(Song song) => QueueStep(song, sourceIndexOf(song));
   QueueStep request(Song song) => QueueStep(song, anchor, temporary: true);
 
   // 系统媒体会话只接收一张扁平列表。发布和点击共用相同的插入位置及过滤规则。
@@ -159,6 +206,8 @@ class PlaybackQueue {
         current: current == null ? null : trackKey(current),
       );
       if (key == null) return null;
+      final index = _sourceKeyIndex[key];
+      if (index != null) return QueueStep(source[index], index);
       return normal(source.firstWhere((song) => trackKey(song) == key));
     }
     var index = anchor + direction;
@@ -188,22 +237,38 @@ class PlaybackQueue {
       for (var i = 0; i < songs.length; i++) songs[i]: i,
     };
     int locate(Song song) => exact[song] ?? indices[trackKey(song)] ?? -1;
-    for (final step in {..._history, ?selected}) {
-      var i = step.anchor;
-      while (i >= 0 && locate(old[i]) < 0) {
-        i--;
-      }
-      step.anchor = i < 0 ? -1 : locate(old[i]);
+    final remappedAnchor = List<int>.filled(old.length, -1);
+    var lastAlive = -1;
+    for (var i = 0; i < old.length; i++) {
+      final idx = locate(old[i]);
+      if (idx >= 0) lastAlive = idx;
+      remappedAnchor[i] = lastAlive;
     }
-    for (var i = _history.length - 1; i >= 0; i--) {
+    for (final step in {..._history, ?selected}) {
+      final oldAnchor = step.anchor;
+      step.anchor = (oldAnchor >= 0 && oldAnchor < remappedAnchor.length)
+          ? remappedAnchor[oldAnchor]
+          : -1;
+    }
+    var write = 0;
+    var nextCursor = _cursor;
+    for (var i = 0; i < _history.length; i++) {
       final step = _history[i];
       if (!step.temporary && locate(step.song) < 0) {
-        _history.removeAt(i);
-        if (i <= _cursor) _cursor--;
+        if (i <= _cursor) nextCursor--;
+        continue;
       }
+      _history[write++] = step;
     }
+    _history.length = write;
+    _cursor = nextCursor;
     source = visible = songs;
-    if (selected != null) select(selected!);
+    _rebuildSourceIndex();
+    if (selected != null) {
+      select(selected!);
+    } else {
+      _selectedVisibleIndex = -1;
+    }
     if (shuffle) {
       _round.reconcile(songs.map(trackKey));
       if (_played != null) _round.consume(trackKey(_played!.song));
@@ -258,7 +323,10 @@ class PlaybackQueue {
     if (step != null && step.song.matchesPlaybackTrack(song)) {
       select(step);
     } else {
-      if (trackIndex(source, song) < 0) source = [...source, song];
+      if (sourceIndexOf(song) < 0) {
+        source = [...source, song];
+        _rebuildSourceIndex();
+      }
       select(normal(song));
       confirm(song);
     }

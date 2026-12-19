@@ -261,6 +261,8 @@ class _AppLogo extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.xl),
         child: Image.asset(
           'lib/assets/logo.png',
+          cacheWidth: 256,
+          cacheHeight: 256,
           fit: BoxFit.cover,
           errorBuilder: (context, error, stackTrace) {
             return Container(

@@ -103,6 +103,7 @@ class _SearchPageState extends State<SearchPage> {
     if (widget.initialKeyword.isNotEmpty) {
       _onKeywordTap(widget.initialKeyword);
     }
+    _lastRawText = _controller.text;
     _controller.addListener(_onTextChanged);
   }
 
@@ -151,10 +152,14 @@ class _SearchPageState extends State<SearchPage> {
     if (mounted) setState(() => _searchHistory = history);
   }
 
+  String _lastRawText = '';
+
   void _onTextChanged() {
-    setState(() {});
+    final rawText = _controller.text;
+    if (rawText == _lastRawText) return;
+    _lastRawText = rawText;
     _debounce?.cancel();
-    final text = _controller.text.trim();
+    final text = rawText.trim();
     // 修改后再改回原词，也不能让旧请求回填结果或写入历史。光标移动不算修改。
     if (text.isEmpty || (_searched && text != _lastSearchedKeyword)) {
       _searchSerial++;
@@ -169,6 +174,8 @@ class _SearchPageState extends State<SearchPage> {
         _searchError = null;
       });
       if (text.isEmpty) return;
+    } else {
+      setState(() {});
     }
     _debounce = Timer(const Duration(milliseconds: 300), () {
       _fetchSuggestions(text);
@@ -483,12 +490,7 @@ class _SearchPageState extends State<SearchPage> {
               children: [
                 _buildCarSearchHeader(context, colorScheme),
                 const SizedBox(height: 16),
-                Expanded(
-                  child: AnimatedBuilder(
-                    animation: widget.auth,
-                    builder: (context, _) => _buildBody(context),
-                  ),
-                ),
+                Expanded(child: _buildBody(context)),
               ],
             ),
           ),
@@ -635,12 +637,7 @@ class _SearchPageState extends State<SearchPage> {
         body: AdaptiveContentPadding(
           child: Stack(
             children: [
-              Positioned.fill(
-                child: AnimatedBuilder(
-                  animation: widget.auth,
-                  builder: (context, _) => _buildBody(context),
-                ),
-              ),
+              Positioned.fill(child: _buildBody(context)),
               Positioned(
                 left: 0,
                 right: 0,
@@ -1388,8 +1385,10 @@ class _AlbumResults extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      MarqueeText(
-                        text: album.name,
+                      Text(
+                        album.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                           fontSize: 14.5,
@@ -1447,90 +1446,91 @@ class _SearchResults extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        return ListView.separated(
-          controller: controller,
-          padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-          itemCount: songs.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 2),
-          itemBuilder: (context, index) {
-            final song = songs[index];
-            final liked = isLiked(song);
-            // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
-            final isExternal = song.source != SongSource.kugou;
-            return AnimatedBuilder(
-              animation: player,
-              builder: (context, _) {
-                final active = player.currentSong?.hash == song.hash;
-                final activeColor = colorScheme.primary;
-                return InkWell(
+    return ListView.separated(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
+      itemCount: songs.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 2),
+      itemBuilder: (context, index) {
+        final song = songs[index];
+        // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
+        final isExternal = song.source != SongSource.kugou;
+        return AnimatedBuilder(
+          animation: player,
+          builder: (context, _) {
+            final active = player.currentSong?.hash == song.hash;
+            final activeColor = colorScheme.primary;
+            final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: active ? activeColor : null,
+              fontWeight: FontWeight.w700,
+              fontSize: 14.5,
+            );
+            return InkWell(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              onTap: () => onPlay(song),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 9,
+                  horizontal: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: active
+                      ? activeColor.withValues(alpha: .08)
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(AppRadius.lg),
-                  onTap: () => onPlay(song),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 9,
-                      horizontal: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: active
-                          ? activeColor.withValues(alpha: .08)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                    ),
-                    child: Row(
+                ),
+                child: Row(
+                  children: [
+                    Stack(
                       children: [
-                        Stack(
-                          children: [
-                            SongArtwork(song: song, size: 58, borderRadius: 8),
-                            if (active)
-                              Positioned(
-                                right: 5,
-                                bottom: 5,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(context).colorScheme.surface
-                                        .withValues(alpha: .88),
-                                    borderRadius: BorderRadius.circular(
-                                      AppRadius.sm,
-                                    ),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(3),
-                                    child: NowPlayingBadge(
-                                      active: active,
-                                      playing: player.isPlaying,
-                                      color: activeColor,
-                                      size: 14,
-                                    ),
-                                  ),
+                        SongArtwork(song: song, size: 58, borderRadius: 8),
+                        if (active)
+                          Positioned(
+                            right: 5,
+                            bottom: 5,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.surface
+                                    .withValues(alpha: .88),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.sm,
                                 ),
                               ),
-                          ],
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: NowPlayingBadge(
+                                  active: active,
+                                  playing: player.isPlaying,
+                                  color: activeColor,
+                                  size: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: MarqueeText(
-                                      text: song.title,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleSmall
-                                          ?.copyWith(
-                                            color: active ? activeColor : null,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 14.5,
-                                          ),
-                                    ),
-                                  ),
+                              Flexible(
+                                child: active
+                                    ? MarqueeText(
+                                        text: song.title,
+                                        style: titleStyle,
+                                      )
+                                    : Text(
+                                        song.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: titleStyle,
+                                      ),
+                              ),
                                   if (song.needsVip) ...[
                                     const SizedBox(width: 6),
                                     Container(
@@ -1578,18 +1578,24 @@ class _SearchResults extends StatelessWidget {
                         ),
                         const SizedBox(width: 10),
                         if (!isExternal)
-                          IconButton(
-                            onPressed: () => onLikeTap(song),
-                            icon: Icon(
-                              liked
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded,
-                              color: liked
-                                  ? Colors.redAccent
-                                  : colorScheme.outline,
-                              size: 27,
-                            ),
-                            visualDensity: VisualDensity.compact,
+                          AnimatedBuilder(
+                            animation: auth,
+                            builder: (context, _) {
+                              final liked = isLiked(song);
+                              return IconButton(
+                                onPressed: () => onLikeTap(song),
+                                icon: Icon(
+                                  liked
+                                      ? Icons.favorite_rounded
+                                      : Icons.favorite_border_rounded,
+                                  color: liked
+                                      ? Colors.redAccent
+                                      : colorScheme.outline,
+                                  size: 27,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              );
+                            },
                           ),
                         // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
                         // 可下载（wyy /song/url 解析），不再「仅支持播放」。
@@ -1667,8 +1673,6 @@ class _SearchResults extends StatelessWidget {
             );
           },
         );
-      },
-    );
   }
 }
 

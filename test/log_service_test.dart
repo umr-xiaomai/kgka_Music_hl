@@ -170,4 +170,26 @@ void main() {
     expect(tail, contains('SECOND_CONCURRENT'));
     expect(tail, isNot(contains('OLD_ROLLED_LINE')));
   });
+
+  test('LogService.exportLogsText 遇到旧空日志文件不误报截断横幅', () async {
+    await LogService.instance.flush();
+    for (final entity in tempDir.listSync()) {
+      if (entity is File) entity.deleteSync();
+    }
+
+    final oldEmpty = File('${tempDir.path}/app_20250101.log');
+    final newer = File('${tempDir.path}/app_20250102.log');
+    await oldEmpty.writeAsString('');
+    await newer.writeAsString('line1\nline2\nline3\n');
+
+    final exact = await LogService.instance.exportLogsText(maxLines: 3);
+    expect(exact, contains('line1'));
+    expect(exact, contains('line3'));
+    expect(exact, isNot(contains('Earlier logs truncated')));
+
+    await oldEmpty.writeAsString('older_line\n');
+    final truncated = await LogService.instance.exportLogsText(maxLines: 3);
+    expect(truncated, contains('Earlier logs truncated'));
+    expect(truncated, isNot(contains('older_line')));
+  });
 }

@@ -23,6 +23,27 @@ class AudioEffectsPage extends StatefulWidget {
 
 class _AudioEffectsPageState extends State<AudioEffectsPage> {
   var _tabIndex = 0;
+  late Listenable _effectsListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _effectsListenable = Listenable.merge([
+      widget.player,
+      widget.player.audioEffectsRevisionNotifier,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant AudioEffectsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      _effectsListenable = Listenable.merge([
+        widget.player,
+        widget.player.audioEffectsRevisionNotifier,
+      ]);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -56,7 +77,7 @@ class _AudioEffectsPageState extends State<AudioEffectsPage> {
           ],
         ),
         body: AnimatedBuilder(
-          animation: player,
+          animation: _effectsListenable,
           builder: (context, _) {
             if (!player.isAudioEffectsSupported) {
               return _UnsupportedView(colorScheme: colorScheme);

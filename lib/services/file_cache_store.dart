@@ -71,30 +71,30 @@ class FileCacheStore {
   /// 「条目不存在」一起吞掉并返回 null，无法区分两者 —— 用它们探测会
   /// 永远得到「可用」。
   Future<bool> ensureReady() async {
-    final dir = await _tryDirectory();
+    final dir = await _tryDirectory(forceCheck: true);
     return dir != null;
   }
 
-  Future<Directory?> _tryDirectory() async {
+  Future<Directory?> _tryDirectory({bool forceCheck = false}) async {
     if (kIsWeb) return null;
     try {
-      return await _ensureDirectory();
+      return await _ensureDirectory(forceCheck: forceCheck);
     } catch (error) {
       debugPrint('[KA Music][cache] cache dir unavailable: $error');
       return null;
     }
   }
 
-  Future<Directory> _ensureDirectory() async {
+  Future<Directory> _ensureDirectory({bool forceCheck = false}) async {
     final cached = _directory;
-    if (cached != null && cached.existsSync()) return cached;
+    if (cached != null && !forceCheck) return cached;
     final base = _overrideDirectory ?? await getApplicationSupportDirectory();
     // 命名空间作为子目录：不同命名空间互不可见，clear() 不会波及其它。
     final dir = Directory(
       '${base.path}${Platform.pathSeparator}$_dirName'
       '${Platform.pathSeparator}$namespace',
     );
-    if (!dir.existsSync()) {
+    if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     _directory = dir;
@@ -208,9 +208,10 @@ class FileCacheStore {
       final dir = await _tryDirectory();
       if (dir == null) return null;
       final file = _fileFor(dir, key);
-      if (!file.existsSync()) return null;
       final text = await file.readAsString();
       return text.isEmpty ? null : text;
+    } on PathNotFoundException {
+      return null;
     } catch (error) {
       debugPrint('[KA Music][cache] read failed for $key: $error');
       return null;
@@ -225,23 +226,44 @@ class FileCacheStore {
   /// 这类占用是瞬时的，所以先重试几次；仍失败才降级为直接覆盖写。
   ///
   /// 同一 key 的并发调用会串行执行，互不破坏对方的临时文件。
-  Future<bool> writeString(String key, String value) {
-    return _serialize(key, () => _writeUnlocked(key, value));
+  Future<bool> writeString(String key, String value, {bool flush = false}) {
+    return _serialize(key, () => _writeUnlocked(key, value, flush: flush));
   }
 
-  Future<bool> _writeUnlocked(String key, String value) async {
-    final dir = await _tryDirectory();
+  Future<bool> _writeUnlocked(
+    String key,
+    String value, {
+    bool flush = false,
+  }) async {
+    var dir = await _tryDirectory();
     if (dir == null) return false;
-    final file = _fileFor(dir, key);
+    var file = _fileFor(dir, key);
     // 每次写入用独立的临时文件名：即使串行化被绕过，也不会互相截断。
     // 加入 pid 与时间戳，避免多个实例（各自持有独立计数器）撞名。
-    final tmp = File(
+    var tmp = File(
       '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.'
       '${_tmpCounter++}.tmp',
     );
+    var renamed = false;
     try {
       try {
-        await tmp.writeAsString(value, flush: true);
+        await tmp.writeAsString(value, flush: flush);
+      } on PathNotFoundException {
+        // 缓存目录可能被系统或外部清理，重新探测并创建一次后重试。
+        _directory = null;
+        dir = await _tryDirectory();
+        if (dir == null) return false;
+        file = _fileFor(dir, key);
+        tmp = File(
+          '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.'
+          '${_tmpCounter++}.tmp',
+        );
+        try {
+          await tmp.writeAsString(value, flush: flush);
+        } catch (error) {
+          debugPrint('[KA Music][cache] write failed for $key: $error');
+          return false;
+        }
       } catch (error) {
         // 临时文件都写不出来（磁盘满、无权限）：原文件仍是完好旧值，
         // 绝不能继续走覆盖写把旧数据截断。
@@ -254,6 +276,7 @@ class FileCacheStore {
         for (var attempt = 0; attempt < maxAttempts; attempt++) {
           try {
             await tmp.rename(file.path);
+            renamed = true;
             return true;
           } on FileSystemException catch (error) {
             // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
@@ -277,7 +300,7 @@ class FileCacheStore {
         // 失去「原子」这一层保护，但比整次写入彻底失败要好——
         // 这些键（队列快照、播放进度）宁可短暂不原子，也不能不更新。
         try {
-          await file.writeAsString(value, flush: true);
+          await file.writeAsString(value, flush: flush);
           return true;
         } catch (fallbackError) {
           debugPrint(
@@ -287,20 +310,16 @@ class FileCacheStore {
         }
       }
     } finally {
-      // 无论成功与否都清掉本次的临时文件，避免缓存目录里堆积。
-      if (tmp.existsSync()) {
+      // rename 成功后临时文件已移至目标路径，仅在未 rename 时清理临时文件。
+      if (!renamed) {
         try {
           await tmp.delete();
         } catch (_) {}
       }
-      // 顺手清掉历史遗留的旧式临时文件（`<file>.tmp`）：早期实现共用固定
-      // 临时名，进程在写入中途被杀会留下它；不清理会一直占着目录。
-      final legacyTmp = File('${file.path}.tmp');
-      if (legacyTmp.existsSync()) {
-        try {
-          await legacyTmp.delete();
-        } catch (_) {}
-      }
+      // 顺手清掉历史遗留的旧式临时文件（`<file>.tmp`），异步删除避免同步 stat。
+      try {
+        await File('${file.path}.tmp').delete();
+      } catch (_) {}
     }
   }
 
@@ -313,8 +332,9 @@ class FileCacheStore {
       try {
         final dir = await _tryDirectory();
         if (dir == null) return;
-        final file = _fileFor(dir, key);
-        if (file.existsSync()) await file.delete();
+        await _fileFor(dir, key).delete();
+      } on PathNotFoundException {
+        // 已不存在，无需处理。
       } catch (error) {
         debugPrint('[KA Music][cache] remove failed for $key: $error');
       }
@@ -325,7 +345,7 @@ class FileCacheStore {
     try {
       final dir = await _tryDirectory();
       if (dir == null) return false;
-      return _fileFor(dir, key).existsSync();
+      return await _fileFor(dir, key).exists();
     } catch (_) {
       return false;
     }
