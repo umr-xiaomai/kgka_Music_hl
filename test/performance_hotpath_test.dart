@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1188,6 +1189,31 @@ void main() {
 
       theme.dispose();
       expect(ThemeController.maybeInstance, isNull);
+    });
+
+    test('运行时 Logo 与高清母版分离且已移除无引用依赖 liquid_glass_easy', () async {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(pubspec, isNot(contains('liquid_glass_easy')));
+      expect(pubspec, contains('lib/assets/logo_app.png'));
+      expect(pubspec, isNot(contains('- lib/assets/logo.png')));
+
+      final master = File('lib/assets/logo.png');
+      final runtime = File('lib/assets/logo_app.png');
+      expect(master.existsSync(), isTrue);
+      expect(runtime.existsSync(), isTrue);
+      expect(runtime.lengthSync(), lessThan(200 * 1024));
+      expect(runtime.lengthSync(), lessThan(master.lengthSync() ~/ 5));
+
+      final bytes = await runtime.readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      try {
+        expect(frame.image.width, 256);
+        expect(frame.image.height, 256);
+      } finally {
+        frame.image.dispose();
+        codec.dispose();
+      }
     });
   });
 }

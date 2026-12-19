@@ -1220,7 +1220,7 @@ class _KaNavigationRail extends StatelessWidget {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(AppRadius.lg),
                   child: Image.asset(
-                    'lib/assets/logo.png',
+                    'lib/assets/logo_app.png',
                     width: 44,
                     height: 44,
                     cacheWidth: 128,
