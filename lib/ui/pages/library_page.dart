@@ -340,7 +340,8 @@ class _LibraryPageState extends State<LibraryPage> {
               final sortedCollected = _sortedPlaylists(collected);
               final sortedAlbums = _sortedPlaylists(albums);
 
-              return CustomScrollView(
+              final scrollView = CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
                   // 1. 顶部 Header
                   SliverToBoxAdapter(
@@ -590,6 +591,10 @@ class _LibraryPageState extends State<LibraryPage> {
                   ),
                 ],
               );
+              return RefreshIndicator(
+                onRefresh: widget.auth.refreshLibrary,
+                child: scrollView,
+              );
             },
           ),
         ),
@@ -745,7 +750,7 @@ class _UserProfileHeader extends StatelessWidget {
           if (auth.isLoggedIn)
             IconButton(
               tooltip: '同步个人信息',
-              onPressed: auth.isLoading ? null : () => auth.refreshProfile(),
+              onPressed: auth.isLoading ? null : auth.refreshUserInfo,
               icon: auth.isLoading
                   ? const SizedBox.square(
                       dimension: 20,

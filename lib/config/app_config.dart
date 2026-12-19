@@ -31,7 +31,8 @@ class AppConfig {
   /// 数据缓存 TTL（分级）
   static const homeCacheTtl = Duration(minutes: 30); // 首页推荐
   static const playlistDetailTtl = Duration(hours: 24); // 歌单/专辑详情
-  static const userProfileTtl = Duration(hours: 24); // 用户信息+歌单列表
+  static const libraryTtl = Duration(minutes: 30); // 个人歌单与收藏
+  static const userProfileTtl = Duration(hours: 24); // 用户信息与会员资料
 
   /// 播放缓存大小上限（超过则按 LRU 清理），下载不设上限（用户主动管理）
   static const playCacheMaxBytes = 300 * 1024 * 1024; // 300MB（有损缓存池）

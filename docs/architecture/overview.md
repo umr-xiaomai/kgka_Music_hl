@@ -15,7 +15,7 @@
 | 业务 | 谁管理状态 | 主要调用路径与核对点 |
 | --- | --- | --- |
 | 登录、资料与收藏 | [AuthController](../../lib/controllers/auth_controller.dart) 管理会话、个人资料、歌单摘要和喜欢列表 | 登录页、歌曲收藏按钮和系统媒体控件共用会话。切换账号时核对旧请求能否回写，见[收藏反馈测试](../../test/favorite_feedback_test.dart) |
-| 发现、搜索与云盘 | 首页、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。首页先读缓存再刷新，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
+| 发现、搜索与云盘 | 首页、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。首页按账号和保存时间复用推荐缓存，过期后再刷新，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
 | 歌单详情与导入 | [歌单页](../../lib/ui/pages/playlist_detail_page.dart)管理曲目、选择和分页，`AuthController` 刷新用户歌单 | [导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)调用 [PlaylistImportService](../../lib/services/playlist_import_service.dart) 匹配和写入。分别核对匹配结果、远端写入和刷新后的列表 |
 | 播放、队列与歌词 | [PlayerController](../../lib/controllers/player_controller.dart) 管理当前歌曲、队列、播放意图与歌词。歌词组件保留浏览选句 | [MusicAudioHandler](../../lib/services/music_audio_handler.dart) 连接 `audio_service` 和 `just_audio`。页面和系统控制都能触发播放，焦点、耳机状态和主动暂停共同决定能否恢复出声 |
 | 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、只读发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
@@ -47,7 +47,7 @@ PlayerController 选择目标后先更新界面。音源、播放请求和意图
 
 **点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次查找匹配当前音质的缓存。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。
 
-**音源到歌词**　`PlayerController.loadLyrics` 按歌曲来源选择路径。在线歌曲先读歌词缓存再请求刷新，下载到本地播放仍保留其线上身份。`SongSource.local` 交给 [LocalLyricsService](../../lib/services/local_lyrics_service.dart) 查找同名 LRC、内嵌歌词及在线匹配。切歌后返回的歌词须与当前歌曲对应。修改定位时同时核对[本地歌词](../../test/local_lyrics_test.dart)及[播放页交互](../../test/player_interaction_test.dart)。
+**音源到歌词**　`PlayerController.loadLyrics` 按歌曲来源选择路径。在线歌曲优先使用有效期 30 天的歌词缓存（含空结果），缺失或过期时请求刷新，下载到本地播放仍保留其线上身份。`SongSource.local` 交给 [LocalLyricsService](../../lib/services/local_lyrics_service.dart) 查找同名 LRC、内嵌歌词及在线匹配。切歌后返回的歌词须与当前歌曲对应。修改定位时同时核对[本地歌词](../../test/local_lyrics_test.dart)及[播放页交互](../../test/player_interaction_test.dart)。
 
 ## 网络与存储边界
 

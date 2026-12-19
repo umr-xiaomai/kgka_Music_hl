@@ -7,7 +7,9 @@ import 'file_cache_store.dart';
 
 /// 缓存读取结果。
 class CacheResult<T> {
-  const CacheResult({required this.data, required this.isStale});
+  const CacheResult({required this.data, required this.isStale, this.savedAt});
+
+  final DateTime? savedAt;
 
   final T data;
 
@@ -95,11 +97,15 @@ class CacheService {
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
       final savedAt = decoded[_savedAtKey];
-      final isStale =
-          savedAt is! num ||
-          DateTime.now().millisecondsSinceEpoch - savedAt.toInt() >
-              ttl.inMilliseconds;
-      return CacheResult<T>(data: decode(payload), isStale: isStale);
+      final timestamp = savedAt is num
+          ? DateTime.fromMillisecondsSinceEpoch(savedAt.toInt())
+          : null;
+      final age = timestamp == null ? null : DateTime.now().difference(timestamp);
+      return CacheResult<T>(
+        data: decode(payload),
+        savedAt: timestamp,
+        isStale: age == null || age.isNegative || age > ttl,
+      );
     } catch (_) {
       return null;
     }

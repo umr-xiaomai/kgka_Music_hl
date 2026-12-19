@@ -1771,24 +1771,26 @@ class PlayerController extends ChangeNotifier {
       try {
         final cached = await cache.read<List<LyricLine>>(
           cacheKey,
-          decode: (json) => (json['lines'] as List? ?? const [])
+          decode: (json) => (json['lines'] as List)
               .whereType<Map<String, dynamic>>()
               .map(LyricLine.fromCache)
               .toList(),
           ttl: const Duration(days: 30),
         );
-        if (cached != null &&
-            !listEquals(lyrics, cached.data) &&
-            currentSong?.hash == song.hash) {
-          lyrics = cached.data;
-          notifyListeners();
+        if (currentSong?.hash != song.hash) return;
+        if (cached != null) {
+          if (!listEquals(lyrics, cached.data)) {
+            lyrics = cached.data;
+            notifyListeners();
+          }
           _syncDesktopLyrics();
           _announceBluetoothLyrics();
+          if (!cached.isStale) return;
         }
       } catch (_) {}
     }
 
-    // 2. 后台静默刷新
+    // 2. 只有缓存过期或缺失才联网。
     try {
       final fresh = await _api.lyrics(song);
       if (currentSong?.hash != song.hash) return; // 已切歌，丢弃

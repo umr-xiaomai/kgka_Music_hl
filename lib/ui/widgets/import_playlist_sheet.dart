@@ -109,6 +109,8 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
     });
     PlaylistSummary? target;
     try {
+      await widget.auth.waitForSession();
+      if (!mounted) return;
       if (_selectedListId == _newPlaylist) {
         final previousIds = _targetPlaylists.map((p) => p.listId).toSet();
         await widget.auth.createPlaylist(_nameController.text.trim());

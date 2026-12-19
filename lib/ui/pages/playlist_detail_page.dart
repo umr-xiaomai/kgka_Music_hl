@@ -66,7 +66,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   final _songs = <Song>[];
   // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
   final _removedSongIds = <String>{};
-  final _cache = CacheService();
+  CacheService get _cache => widget.auth.playlistCache;
 
   PlaylistSummary? _info;
   AlbumDetail? _albumDetail;
@@ -318,7 +318,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }).toList();
   }
 
-  /// 每次进入歌单详情页只发起一次完整歌曲刷新；页面内所有播放操作复用结果。
+  /// 需要刷新时每轮只发起一次完整歌曲请求；页面内所有播放操作复用结果。
   Future<List<Song>> _refreshSongsOnEntry() {
     return _entrySongsRefreshFuture ??= _fetchEntrySongs();
   }
@@ -352,7 +352,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       } catch (_) {}
 
       List<Song> allSongs;
-      if (fullCached != null) {
+      if (fullCached != null && !fullCached.isStale) {
         allSongs = _uniqueSongs(
           (fullCached.data['songs'] as List? ?? const [])
               .whereType<Map<String, dynamic>>()
@@ -610,26 +610,40 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
   }
 
-  Future<void> _loadInitial() {
-    return _initialLoadFuture ??= _fetchInitial().whenComplete(() {
+  Widget _refreshable(Widget child) {
+    if (_isStaticCollection) return child;
+    return RefreshIndicator(
+      notificationPredicate: (event) => event.depth == 0 &&
+          !_isSearching && !_selectionMode && !_isMutating,
+      onRefresh: () => _loadInitial(force: true),
+      child: child,
+    );
+  }
+
+  Future<void> _loadInitial({bool force = false}) {
+    if (_initialLoadFuture != null) return _initialLoadFuture!;
+    _entrySongsRefreshFuture = null;
+    return _initialLoadFuture = _fetchInitial(force: force).whenComplete(() {
       _initialLoadFuture = null;
     });
   }
 
-  Future<void> _fetchInitial() async {
-    setState(() {
-      _isInitialLoading = true;
-      _isLoadingMore = false;
-      _errorMessage = null;
-      _loadMoreError = null;
-      _nextPage = 1;
-      _hasMore = true;
-      _allSongsLoaded = false;
-      _autoLocateDone = false;
-      _info = null;
-      _albumDetail = null;
-      _songs.clear();
-    });
+  Future<void> _fetchInitial({required bool force}) async {
+    if (!force) {
+      setState(() {
+        _isInitialLoading = true;
+        _isLoadingMore = false;
+        _errorMessage = null;
+        _loadMoreError = null;
+        _nextPage = 1;
+        _hasMore = true;
+        _allSongsLoaded = false;
+        _autoLocateDone = false;
+        _info = null;
+        _albumDetail = null;
+        _songs.clear();
+      });
+    }
 
     if (_isStaticCollection) {
       final songs = List<Song>.of(widget.initialSongs!);
@@ -655,14 +669,18 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
     // 先读缓存，命中则立即显示
     CacheResult<Map<String, dynamic>>? cached;
-    try {
+    if (!force) {
       cached = await _cache.read<Map<String, dynamic>>(
         cacheKey,
-        decode: (json) => json,
+        decode: (json) {
+          if (json['songs'] is! List) throw const FormatException('无效的歌单缓存');
+          return json;
+        },
         ttl: AppConfig.playlistDetailTtl,
       );
-    } catch (_) {}
-    if (cached != null && mounted) {
+    }
+    if (!mounted) return;
+    if (cached != null) {
       final cacheData = cached.data;
       final infoJson = cacheData['info'];
       setState(() {
@@ -678,6 +696,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         );
         _isInitialLoading = false;
       });
+      final expectedCount = widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
+          widget.playlist.songCount ?? _info?.songCount;
+      // 旧版本也可能仅缓存第一页，只有完整、未过期的快照可以跳过全量加载。
+      if (!cached.isStale &&
+          cacheData['complete'] == true &&
+          (cacheData['songs'] as List).length == _songs.length &&
+          (_isAlbum || _info?.id == widget.playlist.id) &&
+          (expectedCount == null || expectedCount == _songs.length)) {
+        _allSongsLoaded = true;
+        _hasMore = false;
+        if (_isAlbum) {
+          unawaited(_loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id));
+        }
+        unawaited(_loadSimilarPlaylists());
+        if (widget.player.currentSong != null) {
+          unawaited(_autoLocateCurrentSong());
+        }
+        return;
+      }
       if (widget.player.currentSong != null) {
         unawaited(_autoLocateCurrentSong());
       }
@@ -708,6 +745,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           _isInitialLoading = false;
         });
         await _cache.write(cacheKey, {
+          'complete': true,
           'songs': songs.map((s) => s.toCache()).toList(),
         });
       } else {
@@ -736,12 +774,17 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           _isInitialLoading = false;
         });
         await _cache.write(cacheKey, {
+          'complete': true,
           'info': info.toCache(),
           'songs': songs.map((s) => s.toCache()).toList(),
         });
       }
     } catch (error) {
       if (!mounted) return;
+      if (force) {
+        Toast.error('刷新失败，已保留当前列表');
+        return;
+      }
       if (cached == null) {
         setState(() {
           _errorMessage = error.toString();
@@ -768,7 +811,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _maybeLoadMore() {
-    if (!_scrollController.hasClients || !_hasMore || _isLoadingMore) {
+    if (_initialLoadFuture != null ||
+        !_scrollController.hasClients || !_hasMore || _isLoadingMore) {
       return;
     }
 
@@ -1347,7 +1391,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 // 移动端保留无障碍功能。
                 ExcludeSemantics(
                   excluding: kIsWeb || !Platform.isWindows,
-                  child: CustomScrollView(
+                  child: _refreshable(CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     controller: _scrollController,
                     slivers: [
                       SliverAppBar(
@@ -1627,7 +1672,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                           ),
                         ),
                     ],
-                  ),
+                  )),
                 ),
                 Positioned(
                   left: 0,

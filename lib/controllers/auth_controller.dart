@@ -29,8 +29,26 @@ class AuthController extends ChangeNotifier {
   late final VipBackgroundTask _vipBackgroundTask = VipBackgroundTask(_api);
 
   VipBackgroundTask get vipClaim => _vipBackgroundTask;
+  // 歌单页和写操作共用同一个文件存储，确保失效与落盘顺序一致。
+  CacheService get playlistCache => _cacheService;
 
   bool isRestoring = true;
+  Future<void>? _sessionCheck;
+
+  /// 启动时允许先看本机资料，涉及远端账号的操作等本轮身份核对结束。
+  Future<void> waitForSession() async {
+    final generation = _likeSessionGeneration;
+    await _sessionCheck;
+    if (generation != _likeSessionGeneration || !isLoggedIn) {
+      throw StateError('登录状态已变化，请重新操作');
+    }
+  }
+
+  Future<void> _runForAccount(Future<void> Function() action) => _run(() async {
+    if (_sessionCheck != null) await waitForSession();
+    await action();
+  });
+
   bool isLoading = false;
   String? errorMessage;
   LoginSession? session;
@@ -102,6 +120,7 @@ class AuthController extends ChangeNotifier {
     _pendingLikes[hash] = liked;
     notifyListeners();
     try {
+      if (_sessionCheck != null) await waitForSession();
       if (generation != _likeSessionGeneration) return;
       if (!liked) {
         // 删除接口需要收藏歌单内的 fileid，播放器里的 song.id 可能是 mixsongid。
@@ -239,25 +258,28 @@ class AuthController extends ChangeNotifier {
   Future<void> createPlaylist(String name, {bool private = false}) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
-    await _run(() async {
+    final generation = _likeSessionGeneration;
+    await _runForAccount(() async {
       await _api.createPlaylist(trimmed, private: private);
-      playlists = await _loadUserPlaylistsWithCache();
+      await _refreshPlaylistSummaries(generation);
     });
   }
 
   Future<void> collectPlaylist(PlaylistSummary playlist) async {
-    await _run(() async {
+    final generation = _likeSessionGeneration;
+    await _runForAccount(() async {
       await _api.collectPlaylist(
         name: playlist.title,
         globalCollectionId: playlist.id,
       );
-      playlists = await _loadUserPlaylistsWithCache();
+      await _refreshPlaylistSummaries(generation);
     });
   }
 
   Future<void> refreshImportedPlaylist(PlaylistSummary playlist) async {
+    final generation = _likeSessionGeneration;
     await _invalidatePlaylistDetailCache(playlist);
-    await refreshProfile(silent: true);
+    await _run(() => _refreshPlaylistSummaries(generation), silent: true);
   }
 
   Future<void> deleteOrUncollectPlaylist(PlaylistSummary playlist) async {
@@ -265,7 +287,7 @@ class AuthController extends ChangeNotifier {
     final listId = _playlistListId(target);
     if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
-    await _run(() async {
+    await _runForAccount(() async {
       await _api.deletePlaylist(listId);
       if (generation != _likeSessionGeneration) return;
       // 已确认删除，即使删掉最后一项也不能用空列表保护逻辑恢复旧缓存。
@@ -284,7 +306,7 @@ class AuthController extends ChangeNotifier {
     final listId = _playlistListId(playlist);
     if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
-    await _run(() async {
+    await _runForAccount(() async {
       if (playlist.isLikedPlaylist) {
         await _setLiked(playlist, song, liked: true);
       } else {
@@ -303,7 +325,7 @@ class AuthController extends ChangeNotifier {
     final listId = _playlistListId(target);
     if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
-    await _run(() async {
+    await _runForAccount(() async {
       if (target.isLikedPlaylist) {
         await _setLiked(target, song, liked: false, playlistTrack: song);
       } else {
@@ -334,56 +356,71 @@ class AuthController extends ChangeNotifier {
       session = restored;
       _api.setSession(restored);
 
-      try {
-        final refreshed = await _api.refreshToken(current: restored);
+      // 只提前展示绑定了明确账号的本地快照。缺少 ID 时等待在线身份。
+      var needProfile = true;
+      var needVip = true;
+      var needLists = true;
+      var needLikes = true;
+      if (storedUserId != null &&
+          storedUserId.isNotEmpty &&
+          storedUserId != '0') {
+        final (user, vip, lists) = await (
+          _cacheService.read<UserProfile>(
+            _userCacheKey,
+            decode: UserProfile.fromCache,
+            ttl: AppConfig.userProfileTtl,
+          ),
+          _cacheService.read<UserVipInfo>(
+            _vipCacheKey,
+            decode: UserVipInfo.fromJson,
+            ttl: AppConfig.userProfileTtl,
+          ),
+          _loadCachedPlaylists(),
+        ).wait;
         if (generation != _likeSessionGeneration) return;
-        if (_hasMismatchedUserId(storedUserId, refreshed.userId)) {
-          await _clearSession();
-          return;
+        profile = user?.data;
+        if (!_hasMismatchedUserId(storedUserId, vip?.data.userId)) {
+          vipInfo = vip?.data;
         }
-        session = refreshed;
-        _api.setSession(refreshed);
-        await prefs.setString(_tokenKey, refreshed.token ?? '');
-        await prefs.setString(_t1Key, refreshed.t1 ?? '');
-        if (refreshed.userId != null &&
-            refreshed.userId!.isNotEmpty &&
-            refreshed.userId != '0') {
-          await prefs.setString(_userIdKey, refreshed.userId!);
-        }
-      } catch (_) {
-        // /login/token failed, continue with stored token
+        playlists = lists.data;
+        needProfile = user == null || user.isStale;
+        needVip = vipInfo == null || vip == null || vip.isStale;
+        needLists = lists.isStale;
+        final loadedLikes = _loadLikedHashes(prefs);
+        final count = likedPlaylist?.songCount;
+        needLikes =
+            !loadedLikes || (count != null && count != _likedHashes.length);
       }
-
+      final check = _sessionCheck = refreshSession();
+      notifyListeners();
+      await check;
       if (generation != _likeSessionGeneration) return;
-      playlists = await _loadCachedPlaylists();
-      await _loadLikedHashes();
-      // 先读缓存的用户信息，静默刷新由 refreshProfile 完成
-      final cachedProfile = await _cacheService.read<UserProfile>(
-        _userCacheKey,
-        decode: UserProfile.fromCache,
-        ttl: AppConfig.userProfileTtl,
-      );
-      if (cachedProfile != null) {
-        profile = cachedProfile.data;
-      }
-      final cachedVip = await _cacheService.read<UserVipInfo>(
-        _vipCacheKey,
-        decode: UserVipInfo.fromJson,
-        ttl: AppConfig.userProfileTtl,
-      );
-      if (cachedVip != null) {
-        vipInfo = cachedVip.data;
-      }
-      // 缓存数据已就绪，立即通知 UI 显示，API 刷新在后台进行
+      _sessionCheck = null;
       isRestoring = false;
       notifyListeners();
-      await refreshProfile(silent: true);
-      _vipBackgroundTask.schedule(session);
+      try {
+        await Future.wait([
+          if (needProfile) _refreshUserInfo(generation),
+          if (needVip) refreshVipInfo(),
+          if (needLists)
+            _refreshLibrary(generation)
+          else if (needLikes)
+            _syncLikedSongs(),
+        ]);
+      } finally {
+        if (generation == _likeSessionGeneration) {
+          _vipBackgroundTask.schedule(session);
+          notifyListeners();
+        }
+      }
     } catch (error) {
-      errorMessage = error.toString();
+      if (generation == _likeSessionGeneration) errorMessage = error.toString();
     } finally {
-      isRestoring = false;
-      notifyListeners();
+      if (generation == _likeSessionGeneration && isRestoring) {
+        _sessionCheck = null;
+        isRestoring = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -425,7 +462,9 @@ class AuthController extends ChangeNotifier {
       session = refreshed;
       _api.setSession(refreshed);
       await prefs.setString(_tokenKey, refreshed.token ?? '');
+      if (generation != _likeSessionGeneration) return;
       await prefs.setString(_t1Key, refreshed.t1 ?? '');
+      if (generation != _likeSessionGeneration) return;
       if (refreshed.userId != null &&
           refreshed.userId!.isNotEmpty &&
           refreshed.userId != '0') {
@@ -530,7 +569,9 @@ class AuthController extends ChangeNotifier {
 
   void _setLoginSession(LoginSession nextSession) {
     playlists = const [];
-    _clearLikedSongs();
+    profile = null;
+    vipInfo = null;
+    _resetAccountState();
     session = nextSession;
     _api.setSession(nextSession);
     notifyListeners();
@@ -540,8 +581,10 @@ class AuthController extends ChangeNotifier {
     if (!isLoggedIn) return;
     final generation = _likeSessionGeneration;
     try {
+      if (_sessionCheck != null) await waitForSession();
       final latestVip = await _api.vipDetail();
       if (generation != _likeSessionGeneration) return;
+      if (_hasMismatchedUserId(session?.userId, latestVip.userId)) return;
       vipInfo = latestVip;
       if (latestVip.userId != null &&
           latestVip.userId!.isNotEmpty &&
@@ -558,27 +601,44 @@ class AuthController extends ChangeNotifier {
           avatarUrl: session?.avatarUrl,
         );
         final prefs = await SharedPreferences.getInstance();
+        if (generation != _likeSessionGeneration) return;
         await prefs.setString(_userIdKey, latestVip.userId!);
       }
+      if (generation != _likeSessionGeneration) return;
       await _cacheService.write(_vipCacheKey, latestVip.toCache());
-      notifyListeners();
+      if (generation == _likeSessionGeneration) notifyListeners();
     } catch (_) {
       // 静默忽略 VIP 查询异常，不影响主资料加载
     }
   }
 
+  Future<void> refreshUserInfo() =>
+      _runForAccount(() => _refreshUserInfo(_likeSessionGeneration));
+
+  Future<void> _refreshUserInfo(int generation) async {
+    final latestProfile = await _api.userDetail();
+    if (generation != _likeSessionGeneration) return;
+    profile = latestProfile;
+    await _cacheService.write(_userCacheKey, latestProfile.toCache());
+  }
+
+  Future<void> refreshLibrary() =>
+      _runForAccount(() => _refreshLibrary(_likeSessionGeneration));
+
+  Future<void> _refreshLibrary(int generation) async {
+    await _refreshPlaylistSummaries(generation);
+    if (generation == _likeSessionGeneration) await _syncLikedSongs();
+  }
+
+  /// 保留完整同步入口供首次登录使用。日常资料与歌单刷新各自独立。
   Future<void> refreshProfile({bool silent = false}) async {
     final generation = _likeSessionGeneration;
     await _run(() async {
-      final latestProfile = await _api.userDetail();
-      if (generation != _likeSessionGeneration) return;
-      profile = latestProfile;
-      await _cacheService.write(_userCacheKey, latestProfile.toCache());
-      if (generation != _likeSessionGeneration) return;
-      await refreshVipInfo();
-      await _refreshPlaylistSummaries(generation);
-      if (generation != _likeSessionGeneration) return;
-      await _syncLikedSongs();
+      await Future.wait([
+        _refreshUserInfo(generation),
+        refreshVipInfo(),
+        _refreshLibrary(generation),
+      ]);
     }, silent: silent);
   }
 
@@ -612,6 +672,7 @@ class AuthController extends ChangeNotifier {
           playlist.listId != likedPlaylist?.listId) {
         return;
       }
+      final previous = Set.of(_likedHashes);
       _likedHashes.clear();
       _likedPlaylistTracks.clear();
       for (final song in songs) {
@@ -620,13 +681,19 @@ class AuthController extends ChangeNotifier {
         _likedHashes.add(hash);
         if (_hasPlaylistFileId(song)) _likedPlaylistTracks[hash] = song;
       }
-      await _persistLikedHashes(generation);
+      await Future.wait([
+        _persistLikedHashes(generation),
+        if (!setEquals(previous, _likedHashes))
+          _invalidatePlaylistDetailCache(playlist),
+      ]);
     } catch (_) {
       // 已恢复的缓存或当前内存中的收藏状态仍可用。
     }
   }
 
-  void _clearLikedSongs() {
+  void _resetAccountState() {
+    _sessionCheck = null;
+    isRestoring = false;
     _likeSessionGeneration++;
     _likedStateRevision++;
     _likedHashes.clear();
@@ -640,10 +707,9 @@ class AuthController extends ChangeNotifier {
     await prefs.setString(_likedHashesKey, jsonEncode(_likedHashes.toList()));
   }
 
-  Future<void> _loadLikedHashes() async {
-    final prefs = await SharedPreferences.getInstance();
+  bool _loadLikedHashes(SharedPreferences prefs) {
     final raw = prefs.getString(_likedHashesKey);
-    if (raw == null || raw.isEmpty) return;
+    if (raw == null || raw.isEmpty) return false;
     try {
       final list = jsonDecode(raw);
       if (list is List) {
@@ -653,8 +719,10 @@ class AuthController extends ChangeNotifier {
               .map((hash) => hash.trim().toLowerCase())
               .where((hash) => hash.isNotEmpty),
         );
+        return true;
       }
     } catch (_) {}
+    return false;
   }
 
   Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache() async {
@@ -677,7 +745,7 @@ class AuthController extends ChangeNotifier {
     await prefs.setInt(_playlistEmptyCountKey, emptyCount);
     if (generation != _likeSessionGeneration) return const [];
 
-    final cached = await _loadCachedPlaylists();
+    final cached = (await _loadCachedPlaylists()).data;
     if (generation != _likeSessionGeneration) return const [];
     if (cached.isNotEmpty && emptyCount < 2) {
       return cached;
@@ -690,7 +758,9 @@ class AuthController extends ChangeNotifier {
     return const [];
   }
 
-  Future<List<PlaylistSummary>> _loadCachedPlaylists() async {
+  Future<CacheResult<List<PlaylistSummary>>> _loadCachedPlaylists() async {
+    const missing = CacheResult<List<PlaylistSummary>>(data: [], isStale: true);
+    final legacyKey = _playlistCacheKey;
     // 优先读 CacheService（统一管理），回退旧 key（兼容旧版本）
     final cached = await _cacheService.read<List<PlaylistSummary>>(
       _playlistCacheKeyV2,
@@ -699,29 +769,30 @@ class AuthController extends ChangeNotifier {
           .map(PlaylistSummary.fromCache)
           .where((playlist) => playlist.id.isNotEmpty)
           .toList(),
-      ttl: AppConfig.userProfileTtl,
+      ttl: AppConfig.libraryTtl,
     );
     if (cached != null) {
-      return cached.data;
+      return cached;
     }
     // 回退旧 key
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_playlistCacheKey);
+    final raw = prefs.getString(legacyKey);
     if (raw == null || raw.isEmpty) {
-      return const [];
+      return missing;
     }
     try {
       final json = jsonDecode(raw);
       if (json is! List) {
-        return const [];
+        return missing;
       }
-      return json
+      final playlists = json
           .whereType<Map>()
           .map((item) => PlaylistSummary.fromCache(asMap(item)))
           .where((playlist) => playlist.id.isNotEmpty)
           .toList();
+      return CacheResult(data: playlists, isStale: true);
     } catch (_) {
-      return const [];
+      return missing;
     }
   }
 
@@ -761,7 +832,7 @@ class AuthController extends ChangeNotifier {
     profile = null;
     vipInfo = null;
     playlists = const [];
-    _clearLikedSongs();
+    _resetAccountState();
     _api.setSession(null);
     await prefs.remove(_tokenKey);
     await prefs.remove(_t1Key);
@@ -790,7 +861,7 @@ class AuthController extends ChangeNotifier {
     } catch (error) {
       errorMessage = _errorText(error);
     } finally {
-      isLoading = false;
+      if (!silent) isLoading = false;
       notifyListeners();
     }
   }
@@ -804,7 +875,7 @@ class AuthController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _clearLikedSongs();
+    _resetAccountState();
     super.dispose();
   }
 }

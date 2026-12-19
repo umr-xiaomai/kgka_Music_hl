@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
@@ -384,8 +386,14 @@ class _Api extends Fake implements MusicApi {
   Completer<PlayUrl>? url;
   Completer<DailyRecommend>? daily;
 
+  int dailyRequests = 0;
+  int lyricRequests = 0;
+
   @override
-  Future<DailyRecommend> dailyRecommend() => daily!.future;
+  Future<DailyRecommend> dailyRecommend() {
+    dailyRequests++;
+    return daily!.future;
+  }
   @override
   Future<List<PlaylistSummary>> recommendedPlaylists({
     int categoryId = 0,
@@ -451,7 +459,10 @@ class _Api extends Fake implements MusicApi {
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
-  Future<List<LyricLine>> lyrics(Song song) async => [];
+  Future<List<LyricLine>> lyrics(Song song) async {
+    lyricRequests++;
+    return [];
+  }
 }
 
 void main() {
@@ -925,6 +936,39 @@ void main() {
     },
   );
 
+  test('重新点歌直接使用有效的歌词缓存，包括空歌词', () async {
+    final cache = CacheService();
+    player.cacheService = cache;
+    final song = player.currentSong!;
+    for (final lines in [
+      [const LyricLine(time: Duration.zero, text: '缓存歌词')],
+      <LyricLine>[],
+    ]) {
+      await cache.write('cache_lyric_${song.hash}', {
+        'lines': lines.map((line) => line.toCache()).toList(),
+      });
+      await player.loadLyrics(song);
+      expect(api.lyricRequests, 0);
+      expect(player.lyrics.map((line) => line.text), lines.map((line) => line.text));
+    }
+    await cache.remove('cache_lyric_${song.hash}');
+    await player.loadLyrics(song);
+    expect(api.lyricRequests, 1);
+  });
+
+  test('过期歌词缓存会重新请求', () async {
+    final song = player.currentSong!;
+    SharedPreferences.setMockInitialValues({
+      'cache_lyric_${song.hash}': jsonEncode({
+        'savedAt': DateTime(2020).millisecondsSinceEpoch,
+        'payload': {'lines': []},
+      }),
+    });
+    player.cacheService = CacheService();
+    await player.loadLyrics(song);
+    expect(api.lyricRequests, 1);
+  });
+
   testWidgets('home startup recommendation is marked as automatic', (
     tester,
   ) async {
@@ -937,7 +981,7 @@ void main() {
     addTearDown(auth.dispose);
     addTearDown(theme.dispose);
     addTearDown(startupPlayer.dispose);
-    await tester.pumpWidget(
+    Future<void> openHome() => tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: HomePage(
@@ -953,6 +997,7 @@ void main() {
       ),
     );
 
+    await openHome();
     api.daily!.complete(const DailyRecommend(title: '每日推荐', songs: [localA]));
     await tester.pump();
     // Run the real homepage's post-frame callback and Windows startup delay.
@@ -961,6 +1006,54 @@ void main() {
     expect(startupPlayer.requestedQueue, [localA]);
     expect(startupPlayer.requestedByUser, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
+    await openHome();
+    await tester.pump();
+    expect(api.dailyRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('首页只复用当前账号的近期持久缓存，换号与过期均刷新', (tester) async {
+    debugDefaultTargetPlatformOverride = null;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => null,
+    );
+    final homePlayer = _HomePlayer();
+    final theme = ThemeController();
+    final cache = CacheService();
+    final auth = AuthController(api, cache)..isRestoring = false;
+    addTearDown(homePlayer.dispose);
+    addTearDown(theme.dispose);
+    addTearDown(auth.dispose);
+    api.daily = Completer<DailyRecommend>()
+      ..complete(const DailyRecommend(title: '在线', songs: []));
+    api.recommendations = Completer<List<Song>>()..complete([]);
+    Future<void> open(String user, {bool stale = false}) async {
+      auth.session = LoginSession(token: 'sample', userId: user);
+      SharedPreferences.setMockInitialValues({
+        'cache_home': jsonEncode({
+          'savedAt': (stale ? DateTime(2020) : DateTime.now()).millisecondsSinceEpoch,
+          'payload': {
+            'userId': '7',
+            'daily': const DailyRecommend(title: '本地', songs: []).toCache(),
+          },
+        }),
+      });
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: HomePage(
+        api: api, auth: auth, player: homePlayer, cache: cache, theme: theme,
+        downloads: _Downloads(), localMusic: _LocalMusic(),
+      ))));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+    await open('7');
+    expect(api.dailyRequests, 0);
+    await open('8');
+    expect(api.dailyRequests, 1);
+    await open('7', stale: true);
+    expect(api.dailyRequests, 2);
     await tester.pump(const Duration(seconds: 2));
   });
 
