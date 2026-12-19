@@ -94,7 +94,11 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 void main() {
   late _Api api;
   late _Player player;
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool complete = false,
+    int? count,
+  }) async {
     tester.view.physicalSize = const Size(420, 940);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -107,6 +111,8 @@ void main() {
     final cache = CacheService();
     await cache.write('cache_playlist_G', {
       'songs': [_b.toCache(), _a.toCache()],
+      if (complete) 'complete': true,
+      if (complete) 'info': _playlist.toCache(),
     });
     final theme = ThemeController();
     api = _Api();
@@ -122,7 +128,14 @@ void main() {
           api: api,
           auth: auth,
           player: player,
-          playlist: _playlist,
+          playlist: count == null
+              ? _playlist
+              : PlaylistSummary(
+                  id: 'G',
+                  title: '测试歌单',
+                  songCount: count,
+                  sourceGlobalId: 'G',
+                ),
         ),
       ),
     );
@@ -140,6 +153,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Bravo'), findsNothing);
   }
+
+  testWidgets('完整且未过期的歌单直接用于播放，下拉时仍可刷新', (tester) async {
+    await open(tester, complete: true);
+    expect(api.fetches, 0);
+    await tester.tap(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    expect(player.requested.map((song) => song.hash), ['b', 'a']);
+    api.refresh.complete([_a, _b, _c]);
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 550),
+    );
+    await tester.pumpAndSettle();
+    expect(api.fetches, 1);
+    expect(find.text('Charlie'), findsOneWidget);
+  });
+
+  testWidgets('歌单摘要曲数变化时忽略有效期并补齐新歌', (tester) async {
+    await open(tester, complete: true, count: 3);
+    expect(api.fetches, 1);
+    api.refresh.complete([_a, _b, _c]);
+    await tester.pumpAndSettle();
+    expect(find.text('Charlie'), findsOneWidget);
+  });
 
   testWidgets('按歌名播放缓存，切换排序后仍以点歌时的排序补全', (tester) async {
     await open(tester);

@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,5 +74,23 @@ void main() {
       expect(restored.totalListenTime, const Duration(minutes: 12));
       expect(restored.formattedListenTime, '12分钟');
     });
+  });
+
+  test('PlaybackHistoryService 大小写去重并串行化并发写入', () async {
+    final service = PlaybackHistoryService();
+    const s1Upper = Song(id: '1', title: '歌1', artist: '人', hash: 'ABCDEF');
+    const s2 = Song(id: '2', title: '歌2', artist: '人', hash: '123456');
+    const s1Lower = Song(id: '1', title: '歌1', artist: '人', hash: 'abcdef');
+
+    await Future.wait([
+      service.record(s1Upper),
+      service.record(s2),
+      service.record(s1Lower),
+    ]);
+
+    final history = await service.getHistory();
+    expect(history.length, 2);
+    expect(history.first.hash.toLowerCase(), 'abcdef');
+    expect(history.last.hash.toLowerCase(), '123456');
   });
 }

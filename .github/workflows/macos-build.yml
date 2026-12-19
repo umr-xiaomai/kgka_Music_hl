@@ -1,0 +1,138 @@
+name: Build macOS DMG
+
+# 触发条件：
+#   1. 推送到 master / main 分支或 v* 标签时自动构建（v* 标签自动发布到 GitHub Release）
+#   2. 任意功能分支发起 Pull Request 时自动构建并上传 DMG 工件，便于合入前实机验收
+#   3. 也支持推送功能分支（D/** 等）及 workflow_dispatch 手动触发
+#
+# 免付费证书策略：关闭沙盒 + 免费 Ad-hoc 深度自签名（codesign --sign -）+ DMG + SHA-256 校验文件，
+# 配合 tool/install_macos.sh（支持 --cn 镜像加速并强制核对官方 SHA-256）或 xattr -cr 零成本打开。
+on:
+  push:
+    branches:
+      - master
+      - main
+      - 'D/**'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build macOS Release DMG
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # 拉取 Git LFS：logo.png、AppIcon PNG 与 project.pbxproj 均在 LFS 跟踪内
+          lfs: true
+
+      - name: Verify LFS files are real
+        run: |
+          git lfs install --local >/dev/null
+          git lfs pull
+          for f in lib/assets/logo.png macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png; do
+            if [ ! -f "$f" ]; then
+              echo "❌ 缺少文件 $f"
+              exit 1
+            fi
+            if [ "$(head -c4 "$f")" != "$(printf '\x89PNG')" ]; then
+              echo "❌ $f 不是真实 PNG（可能是 LFS pointer 未拉取）"
+              exit 1
+            fi
+            echo "  ✓ $f ($(wc -c < "$f" | tr -d ' ') bytes)"
+          done
+          if head -n 1 macos/Runner.xcodeproj/project.pbxproj | grep -q '^version https://git-lfs'; then
+            echo "❌ macos/Runner.xcodeproj/project.pbxproj 仍是 LFS pointer"
+            exit 1
+          fi
+          echo "  ✓ macos/Runner.xcodeproj/project.pbxproj"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.2'
+          cache: true
+
+      - name: Disable Flutter analytics & enable macOS desktop
+        run: |
+          flutter config --no-analytics
+          flutter config --enable-macos-desktop
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods
+          key: pods-macos-${{ hashFiles('pubspec.lock', 'macos/**/Podfile*') }}
+          restore-keys: |
+            pods-macos-
+
+      - name: Regenerate macOS AppIcon from logo.png
+        run: swift tool/make_macos_icon.swift .
+
+      - name: Check dependencies, analyze, test, build and verify macOS app
+        run: bash tool/check.sh --macos
+
+      - name: Package macOS DMG and SHA-256 checksum
+        id: pack
+        run: |
+          ver=$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' pubspec.yaml | head -n 1)
+          dmg="kgmusic_macos_v${ver}.dmg"
+          bash tool/package_macos_dmg.sh "build/macos/Build/Products/Release/KA Music.app" "$dmg"
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "sha=${dmg}.sha256" >> "$GITHUB_OUTPUT"
+          sha_hex=$(awk '{print tolower($1)}' "${dmg}.sha256")
+          {
+            echo "### macOS DMG 交付摘要"
+            echo "- DMG: \`${dmg}\`"
+            echo "- SHA-256: \`${sha_hex}\`"
+            echo "- Homebrew Cask 请将 \`tool/homebrew/ka-music.rb\` 的 \`sha256\` 固定为上述 64 位摘要。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload DMG and checksum as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kgka-music-macos-dmg
+          path: |
+            ${{ steps.pack.outputs.dmg }}
+            ${{ steps.pack.outputs.sha }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release (on tag push only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: KA Music ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            ${{ steps.pack.outputs.dmg }}
+            ${{ steps.pack.outputs.sha }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -300,6 +300,18 @@ class PlaylistSummary {
         (sourceListId != null && sourceListId!.isNotEmpty);
   }
 
+  factory PlaylistSummary.fromAlbum(ArtistAlbum album, {String? artistName}) {
+    final author = album.authorName?.trim();
+    final creator = author == null || author.isEmpty ? artistName : author;
+    return PlaylistSummary(
+      id: album.id,
+      title: album.name,
+      subtitle: creator,
+      creatorName: creator,
+      coverUrl: album.coverUrl,
+    );
+  }
+
   factory PlaylistSummary.fromRecommend(Map<String, dynamic> json) {
     final globalCollectionId = asString(json['global_collection_id']);
     final id = globalCollectionId ?? asString(json['specialid']) ?? '';
@@ -428,6 +440,28 @@ class PlaylistSummary {
       title: title,
       subtitle: subtitle,
       coverUrl: coverUrl ?? this.coverUrl,
+      songCount: songCount,
+      playCount: playCount,
+      isDefault: isDefault,
+      creatorName: creatorName,
+      creatorUserId: creatorUserId,
+      currentUserId: currentUserId,
+      sourceGlobalId: sourceGlobalId,
+      sourceListId: sourceListId,
+      type: type,
+      source: source,
+      listId: listId,
+      musiclibId: musiclibId,
+    );
+  }
+
+  /// 仅替换歌曲数量的副本（收藏/导入后即时同步计数）。
+  PlaylistSummary copyWithSongCount(int? songCount) {
+    return PlaylistSummary(
+      id: id,
+      title: title,
+      subtitle: subtitle,
+      coverUrl: coverUrl,
       songCount: songCount,
       playCount: playCount,
       isDefault: isDefault,
@@ -2356,10 +2390,18 @@ class CloudDriveInfo {
 
 /// 云盘歌曲分页结果。
 class CloudDriveResult {
-  const CloudDriveResult({required this.info, required this.songs});
+  const CloudDriveResult({
+    required this.info,
+    required this.songs,
+    this.rawItemCount,
+  });
 
   final CloudDriveInfo info;
   final List<Song> songs;
+  final int? rawItemCount;
+
+  /// 接口本页返回的原始条目数（过滤空 hash 前），用于准确判断是否还有下一页。
+  int get itemCount => rawItemCount ?? songs.length;
 }
 
 /// 云盘歌曲的额外元数据（文件大小、比特率、扩展名等）。

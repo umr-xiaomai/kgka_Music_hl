@@ -66,6 +66,27 @@ class PlaybackQueue {
   QueueStep normal(Song song) => QueueStep(song, trackIndex(source, song));
   QueueStep request(Song song) => QueueStep(song, anchor, temporary: true);
 
+  // 系统媒体会话只接收一张扁平列表。发布和点击共用相同的插入位置及过滤规则。
+  List<Song> get _mediaPending => pending
+      .where((song) => selected?.song.matchesPlaybackTrack(song) != true)
+      .toList(growable: false);
+
+  List<Song> mediaQueue(int currentIndex) => pending.isEmpty
+      ? visible
+      : (List.of(visible)..insertAll(currentIndex + 1, _mediaPending));
+
+  QueueStep? mediaStep(int index, int currentIndex) {
+    if (index < 0) return null;
+    if (index == currentIndex) return selected;
+    if (index > currentIndex && pending.isNotEmpty) {
+      final inserted = _mediaPending;
+      final offset = index - currentIndex - 1;
+      if (offset < inserted.length) return request(inserted[offset]);
+      index -= inserted.length;
+    }
+    return index < visible.length ? normal(visible[index]) : null;
+  }
+
   bool confirm(Song song) {
     final step = selected;
     if (step == null ||
@@ -74,12 +95,15 @@ class PlaybackQueue {
       return false;
     }
     final existing = _history.indexOf(step);
+    // 回退只浏览历史，前进到已点播的同曲则兑现待播。
+    if (existing < 0 || existing > _cursor) {
+      final queued = pending.indexWhere(song.matchesPlaybackTrack);
+      if (queued >= 0) pending = List.of(pending)..removeAt(queued);
+    }
     if (existing >= 0) {
       _cursor = existing;
     } else {
       _round.consume(trackKey(song));
-      final queued = pending.indexWhere(song.matchesPlaybackTrack);
-      if (queued >= 0) pending = List.of(pending)..removeAt(queued);
       if (identical(step, _prepend)) {
         _history.insert(0, step);
         _cursor = 0;
@@ -95,6 +119,19 @@ class PlaybackQueue {
       }
     }
     _prepend = null;
+    return true;
+  }
+
+  // 只有已从可编辑列表消失的临时前进记录才可自动跳过。
+  bool discardMissingForward(QueueStep step) {
+    if (!hasForward ||
+        !identical(_history[_cursor + 1], step) ||
+        !step.temporary ||
+        trackIndex(visible, step.song) >= 0 ||
+        pending.any(step.song.matchesPlaybackTrack)) {
+      return false;
+    }
+    _history.removeAt(_cursor + 1);
     return true;
   }
 

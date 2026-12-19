@@ -25,6 +25,8 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 
   @override
   int playRequestSerial = 0;
+  @override
+  int get playAttemptSerial => playRequestSerial;
   List<Song>? playedQueue;
   @override
   String? errorMessage;
@@ -67,7 +69,55 @@ class _Scanner extends DownloadService {
   );
 }
 
+class _RelinkController extends DownloadController {
+  _RelinkController(super.service, super.api);
+  int calls = 0;
+
+  @override
+  int get relinkableCount => 1;
+
+  @override
+  Future<int> relinkLegacyDownloads() async {
+    calls++;
+    return 1;
+  }
+}
+
 void main() {
+  testWidgets('恢复旧下载需要确认，取消和扫描结果变化均不修改关联', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    ThemeController();
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    final downloads = _RelinkController(service, api);
+    addTearDown(service.dispose);
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: DownloadedSongsPage(
+          api: api,
+          auth: _Auth(),
+          player: _Player(),
+          downloads: downloads,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final action in ['取消', '变更', '确认']) {
+      await tester.tap(find.text('恢复关联'));
+      await tester.pumpAndSettle();
+      expect(find.text('恢复下载关联？'), findsOneWidget);
+      if (action == '变更') await downloads.rescanDownloads();
+      await tester.tap(find.text(action == '取消' ? '取消' : '恢复关联').last);
+      await tester.pumpAndSettle();
+      expect(downloads.calls, action == '确认' ? 1 : 0);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('扫描结果可查看路径，不提供删除入口，扫描不完整时不报成功', (tester) async {
     SharedPreferences.setMockInitialValues({});
     ThemeController();

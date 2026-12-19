@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/log_service.dart';
+import '../../services/platform_file_dialog.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
 import '../widgets/app_section.dart';
@@ -152,12 +155,47 @@ class _LogViewerPageState extends State<LogViewerPage> {
   }) async {
     setState(() => _isExporting = true);
     try {
-      final savedPath = await LogService.instance.exportLogsToFile(
-        fullLogs: isFull,
-        customContent: customContent,
-      );
+      String? savedPath;
+      var cancelledByUser = false;
+      if (!kIsWeb && (Platform.isAndroid || Platform.isMacOS)) {
+        final text = customContent ??
+            await LogService.instance.exportLogsText(
+              maxLines: isFull ? null : 2000,
+            );
+        final fileName = LogService.instance.buildExportFileName(
+          fullLogs: isFull,
+          isFiltered: customContent != null,
+        );
+        try {
+          savedPath = await PlatformFileDialog.saveFile(
+            fileName: fileName,
+            bytes: Uint8List.fromList(utf8.encode(text)),
+            mimeType: 'text/plain',
+            dialogTitle: '导出诊断日志',
+          );
+          if (savedPath == null || savedPath.isEmpty) {
+            cancelledByUser = true;
+          }
+        } on MissingPluginException {
+          savedPath = await LogService.instance.exportLogsToFile(
+            fullLogs: isFull,
+            customContent: customContent,
+          );
+        } on PlatformException {
+          savedPath = await LogService.instance.exportLogsToFile(
+            fullLogs: isFull,
+            customContent: customContent,
+          );
+        }
+      } else {
+        savedPath = await LogService.instance.exportLogsToFile(
+          fullLogs: isFull,
+          customContent: customContent,
+        );
+      }
       if (!mounted) return;
-      if (savedPath != null) {
+      if (cancelledByUser) return;
+      if (savedPath != null && savedPath.isNotEmpty) {
         final stats = await LogService.instance.getLogStats();
         if (!mounted) return;
         _showExportSuccessDialog(savedPath, isFull: isFull, stats: stats);

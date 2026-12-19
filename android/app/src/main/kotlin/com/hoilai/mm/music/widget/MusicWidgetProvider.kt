@@ -16,6 +16,7 @@ import com.hoilai.mm.music.MainActivity
 import com.hoilai.mm.music.R
 import com.ryanheise.audioservice.MediaButtonReceiver
 import java.io.File
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -68,8 +69,8 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
 
         private fun registerAll(): List<Triple<Class<*>, Int, Int>> = listOf(
             Triple(MusicWidgetSmallProvider::class.java, R.layout.widget_music_small, 128),
-            Triple(MusicWidgetMediumProvider::class.java, R.layout.widget_music_medium, 240),
-            Triple(MusicWidgetLargeProvider::class.java, R.layout.widget_music_large, 400),
+            Triple(MusicWidgetMediumProvider::class.java, R.layout.widget_music_medium, 220),
+            Triple(MusicWidgetLargeProvider::class.java, R.layout.widget_music_large, 256),
         )
 
         private fun render(
@@ -173,7 +174,16 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 favoriteIntent(context),
             )
 
-            manager.updateAppWidget(widgetId, views)
+            try {
+                manager.updateAppWidget(widgetId, views)
+            } catch (_: Throwable) {
+                // 若封面位图导致 RemoteViews Binder 事务超限，降级为占位图标重试一次，避免小部件假死。
+                views.setImageViewResource(
+                    R.id.widget_cover,
+                    R.drawable.ic_widget_cover_placeholder,
+                )
+                runCatching { manager.updateAppWidget(widgetId, views) }
+            }
         }
 
         private const val FLAGS =
@@ -227,11 +237,16 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
                 if (!file.exists()) return null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
                 var sample = 1
-                while (bounds.outWidth / sample > targetPx * 2) sample *= 2
+                val maxDim = max(bounds.outWidth, bounds.outHeight)
+                while (maxDim / sample > targetPx * 2) sample *= 2
                 val bitmap = BitmapFactory.decodeFile(
                     path,
-                    BitmapFactory.Options().apply { inSampleSize = sample },
+                    BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    },
                 ) ?: return null
                 val side = min(bitmap.width, bitmap.height)
                 val x = (bitmap.width - side) / 2
@@ -257,10 +272,10 @@ class MusicWidgetSmallProvider : BaseMusicWidgetProvider() {
 
 class MusicWidgetMediumProvider : BaseMusicWidgetProvider() {
     override val layoutId: Int get() = R.layout.widget_music_medium
-    override val coverSizePx: Int get() = 240
+    override val coverSizePx: Int get() = 220
 }
 
 class MusicWidgetLargeProvider : BaseMusicWidgetProvider() {
     override val layoutId: Int get() = R.layout.widget_music_large
-    override val coverSizePx: Int get() = 400
+    override val coverSizePx: Int get() = 256
 }

@@ -40,9 +40,14 @@ bool supportsComments(Song song) {
 /// - 列表自带的第一条楼层回复 / 被引用评论，可展开查看全部回复（酷狗）
 /// - 底部按页翻页（上一页 / 下一页），刷新按钮重新拉取
 class CommentPage extends StatefulWidget {
-  const CommentPage({super.key, required this.song});
+  const CommentPage({
+    super.key,
+    required this.song,
+    @visibleForTesting this.serviceOverride,
+  });
 
   final Song song;
+  final MusicCommentService? serviceOverride;
 
   @override
   State<CommentPage> createState() => _CommentPageState();
@@ -58,7 +63,7 @@ class _CommentPageState extends State<CommentPage> {
   @override
   void initState() {
     super.initState();
-    _service = _createService(widget.song);
+    _service = widget.serviceOverride ?? _createService(widget.song);
     for (var i = 0; i < _service.tabs.length; i++) {
       _tabKeys.add(GlobalKey<_CommentTabState>());
       _totals.add(null);
@@ -152,15 +157,20 @@ class _CommentPageState extends State<CommentPage> {
           // 只构建当前页签：网易云图片 CDN 并发稍高就会限流拒掉部分请求，
           // 两个页签同时构建会在开页瞬间打出去几十个图片请求，
           // 后发的那些直接失败并永久停在占位图。
-          child: _CommentTab(
-            key: _tabKeys[_tabIndex],
-            service: _service,
-            song: widget.song,
-            kind: tabs[_tabIndex].kind,
-            errorLabel: '${tabs[_tabIndex].label}评论加载失败，点击重试',
-            onTotalChanged: (total) {
-              if (_totals[_tabIndex] == total) return;
-              setState(() => _totals[_tabIndex] = total);
+          child: Builder(
+            builder: (_) {
+              final tabIndex = _tabIndex;
+              return _CommentTab(
+                key: _tabKeys[tabIndex],
+                service: _service,
+                song: widget.song,
+                kind: tabs[tabIndex].kind,
+                errorLabel: '${tabs[tabIndex].label}评论加载失败，点击重试',
+                onTotalChanged: (total) {
+                  if (_totals[tabIndex] == total) return;
+                  setState(() => _totals[tabIndex] = total);
+                },
+              );
             },
           ),
         ),
@@ -224,6 +234,9 @@ class _CommentTabState extends State<_CommentTab> {
   /// 最近一次失败的那一页，重试时直接回到这一页。
   int? _failedPage;
 
+  /// 请求序号：快速刷新或连续翻页时丢弃先发后至的旧响应。
+  int _loadSerial = 0;
+
   @override
   void initState() {
     super.initState();
@@ -240,6 +253,7 @@ class _CommentTabState extends State<_CommentTab> {
   void reload() => _load(_page);
 
   Future<void> _load(int page) async {
+    final serial = ++_loadSerial;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -252,7 +266,7 @@ class _CommentTabState extends State<_CommentTab> {
         page: page,
         pageSize: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || serial != _loadSerial) return;
       setState(() {
         _comments = data.comments;
         _page = data.page < 1
@@ -268,7 +282,7 @@ class _CommentTabState extends State<_CommentTab> {
         _scrollController.jumpTo(0);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || serial != _loadSerial) return;
       setState(() {
         _errorMessage = error is CommentException
             ? error.message

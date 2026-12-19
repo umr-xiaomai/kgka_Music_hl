@@ -7,7 +7,9 @@ import 'file_cache_store.dart';
 
 /// 缓存读取结果。
 class CacheResult<T> {
-  const CacheResult({required this.data, required this.isStale});
+  const CacheResult({required this.data, required this.isStale, this.savedAt});
+
+  final DateTime? savedAt;
 
   final T data;
 
@@ -95,11 +97,15 @@ class CacheService {
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
       final savedAt = decoded[_savedAtKey];
-      final isStale =
-          savedAt is! num ||
-          DateTime.now().millisecondsSinceEpoch - savedAt.toInt() >
-              ttl.inMilliseconds;
-      return CacheResult<T>(data: decode(payload), isStale: isStale);
+      final timestamp = savedAt is num
+          ? DateTime.fromMillisecondsSinceEpoch(savedAt.toInt())
+          : null;
+      final age = timestamp == null ? null : DateTime.now().difference(timestamp);
+      return CacheResult<T>(
+        data: decode(payload),
+        savedAt: timestamp,
+        isStale: age == null || age.isNegative || age > ttl,
+      );
     } catch (_) {
       return null;
     }
@@ -166,21 +172,18 @@ class CacheService {
 
   /// 移除单条缓存。
   ///
-  /// 返回时首选项侧已删除完毕，调用方可以立刻重新读取而不会命中旧值 ——
+  /// 返回时首选项侧与文件侧都已删除完毕，调用方可以立刻重新读取而不会命中旧值 ——
   /// 收藏、歌单编辑等流程依赖「删后即读」这个顺序保证。
-  ///
-  /// 文件侧只在**已经探测过且可用**时才删除，不主动触发探测：探测要调
-  /// `getApplicationSupportDirectory()`，在缺少 path_provider 实现的环境里
-  /// 抛出的 MissingPluginException 会经由平台通道逸出，污染调用方正在等待的
-  /// `Future.wait`（收藏流程把 remove 与持久化放在同一个 wait 里），连带让
-  /// 持久化不执行。写入路径本身已经探测过，所以删除不需要重复探测。
+  /// 即使冷启动后尚未执行过读写，也会先探测文件存储可用性再删除对应文件，
+  /// 避免跳过删盘导致后续读取命中过期磁盘缓存。
   Future<void> remove(String key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(key);
     } catch (_) {}
 
-    if (_fileStoreAvailable == true) {
+    final canUseFileStore = _fileStoreAvailable ?? await _canUseFileStore();
+    if (canUseFileStore) {
       try {
         await _store.remove(key);
       } catch (error) {

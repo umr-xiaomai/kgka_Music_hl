@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
+import '../../services/platform_file_dialog.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../widgets/app_section.dart';
@@ -66,7 +66,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   final _songs = <Song>[];
   // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
   final _removedSongIds = <String>{};
-  final _cache = CacheService();
+  CacheService get _cache => widget.auth.playlistCache;
 
   PlaylistSummary? _info;
   AlbumDetail? _albumDetail;
@@ -318,7 +318,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }).toList();
   }
 
-  /// 每次进入歌单详情页只发起一次完整歌曲刷新；页面内所有播放操作复用结果。
+  /// 需要刷新时每轮只发起一次完整歌曲请求；页面内所有播放操作复用结果。
   Future<List<Song>> _refreshSongsOnEntry() {
     return _entrySongsRefreshFuture ??= _fetchEntrySongs();
   }
@@ -352,7 +352,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       } catch (_) {}
 
       List<Song> allSongs;
-      if (fullCached != null) {
+      if (fullCached != null && !fullCached.isStale) {
         allSongs = _uniqueSongs(
           (fullCached.data['songs'] as List? ?? const [])
               .whereType<Map<String, dynamic>>()
@@ -610,26 +610,40 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
   }
 
-  Future<void> _loadInitial() {
-    return _initialLoadFuture ??= _fetchInitial().whenComplete(() {
+  Widget _refreshable(Widget child) {
+    if (_isStaticCollection) return child;
+    return RefreshIndicator(
+      notificationPredicate: (event) => event.depth == 0 &&
+          !_isSearching && !_selectionMode && !_isMutating,
+      onRefresh: () => _loadInitial(force: true),
+      child: child,
+    );
+  }
+
+  Future<void> _loadInitial({bool force = false}) {
+    if (_initialLoadFuture != null) return _initialLoadFuture!;
+    _entrySongsRefreshFuture = null;
+    return _initialLoadFuture = _fetchInitial(force: force).whenComplete(() {
       _initialLoadFuture = null;
     });
   }
 
-  Future<void> _fetchInitial() async {
-    setState(() {
-      _isInitialLoading = true;
-      _isLoadingMore = false;
-      _errorMessage = null;
-      _loadMoreError = null;
-      _nextPage = 1;
-      _hasMore = true;
-      _allSongsLoaded = false;
-      _autoLocateDone = false;
-      _info = null;
-      _albumDetail = null;
-      _songs.clear();
-    });
+  Future<void> _fetchInitial({required bool force}) async {
+    if (!force) {
+      setState(() {
+        _isInitialLoading = true;
+        _isLoadingMore = false;
+        _errorMessage = null;
+        _loadMoreError = null;
+        _nextPage = 1;
+        _hasMore = true;
+        _allSongsLoaded = false;
+        _autoLocateDone = false;
+        _info = null;
+        _albumDetail = null;
+        _songs.clear();
+      });
+    }
 
     if (_isStaticCollection) {
       final songs = List<Song>.of(widget.initialSongs!);
@@ -655,14 +669,18 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
     // 先读缓存，命中则立即显示
     CacheResult<Map<String, dynamic>>? cached;
-    try {
+    if (!force) {
       cached = await _cache.read<Map<String, dynamic>>(
         cacheKey,
-        decode: (json) => json,
+        decode: (json) {
+          if (json['songs'] is! List) throw const FormatException('无效的歌单缓存');
+          return json;
+        },
         ttl: AppConfig.playlistDetailTtl,
       );
-    } catch (_) {}
-    if (cached != null && mounted) {
+    }
+    if (!mounted) return;
+    if (cached != null) {
       final cacheData = cached.data;
       final infoJson = cacheData['info'];
       setState(() {
@@ -678,6 +696,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         );
         _isInitialLoading = false;
       });
+      final expectedCount = widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
+          widget.playlist.songCount ?? _info?.songCount;
+      // 旧版本也可能仅缓存第一页，只有完整、未过期的快照可以跳过全量加载。
+      if (!cached.isStale &&
+          cacheData['complete'] == true &&
+          (cacheData['songs'] as List).length == _songs.length &&
+          (_isAlbum || _info?.id == widget.playlist.id) &&
+          (expectedCount == null || expectedCount == _songs.length)) {
+        _allSongsLoaded = true;
+        _hasMore = false;
+        if (_isAlbum) {
+          unawaited(_loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id));
+        }
+        unawaited(_loadSimilarPlaylists());
+        if (widget.player.currentSong != null) {
+          unawaited(_autoLocateCurrentSong());
+        }
+        return;
+      }
       if (widget.player.currentSong != null) {
         unawaited(_autoLocateCurrentSong());
       }
@@ -708,6 +745,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           _isInitialLoading = false;
         });
         await _cache.write(cacheKey, {
+          'complete': true,
           'songs': songs.map((s) => s.toCache()).toList(),
         });
       } else {
@@ -736,12 +774,17 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           _isInitialLoading = false;
         });
         await _cache.write(cacheKey, {
+          'complete': true,
           'info': info.toCache(),
           'songs': songs.map((s) => s.toCache()).toList(),
         });
       }
     } catch (error) {
       if (!mounted) return;
+      if (force) {
+        Toast.error('刷新失败，已保留当前列表');
+        return;
+      }
       if (cached == null) {
         setState(() {
           _errorMessage = error.toString();
@@ -749,7 +792,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         });
         return;
       }
-      // 有缓存数据，保持不报错（降级），继续走自动定位。
+      // 有缓存数据，保持不报错（降级）；离线快照关闭滚动分页，避免从第 1 页重复错乱拉取。
+      setState(() {
+        _hasMore = false;
+        _isInitialLoading = false;
+      });
     }
     unawaited(_loadSimilarPlaylists());
     if (widget.player.currentSong != null) {
@@ -768,7 +815,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _maybeLoadMore() {
-    if (!_scrollController.hasClients || !_hasMore || _isLoadingMore) {
+    if (_initialLoadFuture != null ||
+        !_scrollController.hasClients ||
+        !_hasMore ||
+        _isLoadingMore ||
+        _loadMoreError != null) {
       return;
     }
 
@@ -1028,6 +1079,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),
@@ -1093,7 +1152,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           ? await _requestAllSongs()
           : await widget.api.playlistSongsForExport(widget.playlist.id);
       if (!mounted) return;
-      final savedUri = await FilePicker.saveFile(
+      final savedUri = await PlatformFileDialog.saveFile(
         fileName: playlistExportFileName(info.title),
         bytes: encodePlaylistExport(songs),
         mimeType: 'text/plain',
@@ -1343,11 +1402,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               children: [
                 // Windows 平台滚动时 sliver item 回收重建会产生大量语义节点更新，
                 // 触发 Flutter Windows 引擎 AXTree 更新 bug（console 提示
-                // "Failed to update ui::AXTree"）。在 Windows 上排除语义树消除提示，
-                // 移动端保留无障碍功能。
+                // "Failed to update ui::AXTree"）。仅在 Windows 上排除语义树，
+                // 其余平台（含 macOS VoiceOver 与移动端）保留无障碍功能。
                 ExcludeSemantics(
-                  excluding: kIsWeb || !Platform.isWindows,
-                  child: CustomScrollView(
+                  excluding: !kIsWeb && Platform.isWindows,
+                  child: _refreshable(CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     controller: _scrollController,
                     slivers: [
                       SliverAppBar(
@@ -1627,7 +1687,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                           ),
                         ),
                     ],
-                  ),
+                  )),
                 ),
                 Positioned(
                   left: 0,
@@ -2497,7 +2557,61 @@ class _SongRow extends StatelessWidget {
                 ? activeColor.withValues(alpha: .72)
                 : colorScheme.onSurfaceVariant,
           );
-          return InkWell(
+          List<SongSheetAction> buildSongActions() => [
+            SongSheetAction(
+              icon: Icons.play_arrow_rounded,
+              title: '立即播放',
+              onTap: onTap,
+            ),
+            SongSheetAction(
+              icon: Icons.queue_music_rounded,
+              title: '下一首播放',
+              onTap: () => addSongToQueueWithFeedback(
+                context: context,
+                player: player,
+                song: song,
+              ),
+            ),
+            SongSheetAction(
+              icon: Icons.playlist_add_rounded,
+              title: '添加到歌单',
+              onTap: onAddToPlaylist,
+            ),
+            SongSheetAction(
+              icon: Icons.person_rounded,
+              title: '查看歌手',
+              onTap: onViewArtist,
+            ),
+            if (canDelete)
+              SongSheetAction(
+                icon: Icons.delete_outline_rounded,
+                title: '从歌单删除',
+                danger: true,
+                onTap: onDelete,
+              ),
+            if (player.downloadController != null)
+              SongSheetAction(
+                icon: player.downloadController!.isDownloaded(song)
+                    ? Icons.download_done_rounded
+                    : Icons.download_rounded,
+                title: player.downloadController!.isDownloaded(song)
+                    ? '已下载'
+                    : '下载',
+                onTap: () => player.downloadController!
+                    .download(song, player.downloadQuality),
+              ),
+          ];
+
+          return GestureDetector(
+            onSecondaryTapUp: selectionMode
+                ? null
+                : (details) => showDesktopSongContextMenu(
+                    context: context,
+                    globalPosition: details.globalPosition,
+                    song: song,
+                    actions: buildSongActions(),
+                  ),
+            child: InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: selectionMode ? onToggleSelect : onTap,
             child: AnimatedContainer(
@@ -2600,51 +2714,7 @@ class _SongRow extends StatelessWidget {
                         showSongActionSheet(
                           context: context,
                           song: song,
-                          actions: [
-                            SongSheetAction(
-                              icon: Icons.queue_music_rounded,
-                              title: '下一首播放',
-                              onTap: () => addSongToQueueWithFeedback(
-                                context: context,
-                                player: player,
-                                song: song,
-                              ),
-                            ),
-                            SongSheetAction(
-                              icon: Icons.playlist_add_rounded,
-                              title: '添加到歌单',
-                              onTap: onAddToPlaylist,
-                            ),
-                            SongSheetAction(
-                              icon: Icons.person_rounded,
-                              title: '查看歌手',
-                              onTap: onViewArtist,
-                            ),
-                            if (canDelete)
-                              SongSheetAction(
-                                icon: Icons.delete_outline_rounded,
-                                title: '从歌单删除',
-                                danger: true,
-                                onTap: onDelete,
-                              ),
-                            if (player.downloadController != null)
-                              SongSheetAction(
-                                icon:
-                                    player.downloadController!.isDownloaded(
-                                      song,
-                                    )
-                                    ? Icons.download_done_rounded
-                                    : Icons.download_rounded,
-                                title:
-                                    player.downloadController!.isDownloaded(
-                                      song,
-                                    )
-                                    ? '已下载'
-                                    : '下载',
-                                onTap: () => player.downloadController!
-                                    .download(song, player.downloadQuality),
-                              ),
-                          ],
+                          actions: buildSongActions().skip(1).toList(),
                         );
                       },
                       icon: const Icon(Icons.more_vert_rounded, size: 20),
@@ -2653,6 +2723,7 @@ class _SongRow extends StatelessWidget {
                 ],
               ),
             ),
+          ),
           );
         },
       ),

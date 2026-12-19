@@ -279,15 +279,22 @@ class KugouCommentService implements MusicCommentService {
       }
       if (entity.startsWith('#x') || entity.startsWith('#X')) {
         final code = int.tryParse(entity.substring(2), radix: 16);
-        if (code != null) return String.fromCharCode(code);
+        if (code != null && _isValidCodePoint(code)) {
+          return String.fromCharCode(code);
+        }
       }
       if (entity.startsWith('#')) {
         final code = int.tryParse(entity.substring(1));
-        if (code != null) return String.fromCharCode(code);
+        if (code != null && _isValidCodePoint(code)) {
+          return String.fromCharCode(code);
+        }
       }
       return match.group(0) ?? '';
     });
   }
+
+  static bool _isValidCodePoint(int code) =>
+      code >= 0 && code <= 0x10FFFF && (code < 0xD800 || code > 0xDFFF);
 
   List<dynamic> _asList(Object? value) {
     if (value is List) return value;

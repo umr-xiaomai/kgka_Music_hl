@@ -8,12 +8,14 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/macos_system_service.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
 import '../adaptive_layout.dart';
 import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/song_action_sheets.dart';
 import '../widgets/status_bar_overlay.dart';
 import '../widgets/toast.dart';
 
@@ -54,6 +56,50 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 
   bool _requesting = false;
 
+  Future<void> _relink() async {
+    final downloads = widget.downloads;
+    final count = downloads.relinkableCount;
+    final revision = downloads.scanRevision;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('恢复下载关联？'),
+        content: Text(
+          '有 $count 首旧下载的路径、大小、修改时间和歌曲标签与记录一致。确认是原来的音乐后，可恢复歌单离线播放。不会改写文件，清空下载时仍保留这些文件。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('恢复关联'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    if (downloads != widget.downloads || revision != downloads.scanRevision) {
+      Toast.info('扫描结果已更新，请重新确认');
+      return;
+    }
+    setState(() => _requesting = true);
+    try {
+      final restored = await downloads.relinkLegacyDownloads();
+      if (!mounted) return;
+      if (restored == count) {
+        Toast.success('已恢复 $restored 首下载关联');
+      } else {
+        Toast.info('已恢复 $restored 首，其余文件请重新扫描核对');
+      }
+    } catch (_) {
+      if (mounted) Toast.error('未能保存关联，请重新扫描');
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
   Future<void> _rescan() async {
     final local = widget.player.localMusic;
     final downloads = widget.downloads;
@@ -68,6 +114,8 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
       if (!mounted) return;
       if (denied) {
         Toast.info('未授予音频权限，部分旧歌可能不可见');
+      } else if (downloads.relinkableCount > 0) {
+        Toast.info('有 ${downloads.relinkableCount} 首旧下载可核对');
       } else if (downloads.hasReplacedDownloads) {
         Toast.info('部分文件已变更，可在「目录中的音乐」中只读播放');
       } else if (downloads.partialScan) {
@@ -135,6 +183,7 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
               children: [
                 _DownloadedList(
                   onRescan: _requesting ? null : _rescan,
+                  onRelink: _relink,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -160,9 +209,11 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 /// 已下载列表。
 class _DownloadedList extends StatelessWidget {
   final VoidCallback? onRescan;
+  final VoidCallback onRelink;
 
   const _DownloadedList({
     required this.onRescan,
+    required this.onRelink,
     required this.api,
     required this.auth,
     required this.player,
@@ -211,11 +262,31 @@ class _DownloadedList extends StatelessWidget {
 
         return ListView(
           children: [
-            if (downloads.partialScan)
+            if (downloads.relinkableCount > 0)
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: Text('${downloads.relinkableCount} 首旧下载可核对'),
+                subtitle: Text(
+                  downloads.scanning ? '正在校验文件…' : '恢复关联后可从原歌单离线播放',
+                ),
+                trailing: TextButton(
+                  onPressed: downloads.scanning ? null : onRelink,
+                  child: const Text('恢复关联'),
+                ),
+              )
+            else if (downloads.partialScan)
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('扫描不完整，部分歌曲可能未显示'),
-                subtitle: const Text('请检查下载目录和音频权限'),
+                title: Text(
+                  downloads.hasReplacedDownloads
+                      ? '扫描不完整，部分文件与下载记录不一致'
+                      : '扫描不完整，部分歌曲可能未显示',
+                ),
+                subtitle: Text(
+                  downloads.hasReplacedDownloads
+                      ? '已保留原记录和文件，未确认的音乐可只读播放'
+                      : '请检查下载目录和音频权限',
+                ),
                 trailing: TextButton(
                   onPressed: downloads.scanning ? null : onRescan,
                   child: const Text('重新扫描'),
@@ -374,9 +445,10 @@ class _DownloadedSongRow extends StatelessWidget {
         song,
         queue: group.map((item) => item.song).toList(),
       );
-      final request = player.playRequestSerial;
+      final attempt = player.playAttemptSerial;
       await pending;
-      if (!context.mounted || request != player.playRequestSerial ||
+      if (!context.mounted ||
+          attempt != player.playAttemptSerial ||
           ModalRoute.of(context)?.isCurrent != true ||
           player.errorMessage?.isNotEmpty != true) {
         return;
@@ -386,43 +458,115 @@ class _DownloadedSongRow extends StatelessWidget {
           : '播放失败，请检查下载文件或网络连接');
     }
 
-    final isCurrent = player.currentSong?.hash == song.hash;
     final colorScheme = Theme.of(context).colorScheme;
 
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-      minVerticalPadding: 8,
-      leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
-      title: Text(
-        song.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: isCurrent
-            ? TextStyle(color: colorScheme.primary, fontWeight: FontWeight.w600)
-            : null,
-      ),
-      subtitle: Text(
-        song.artist,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.play_circle_fill_rounded),
-            color: colorScheme.primary,
-            onPressed: play,
+    return AnimatedBuilder(
+      animation: player,
+      builder: (context, _) {
+        final isCurrent = player.currentSong?.matchesPlaybackTrack(song) == true;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapUp: (details) {
+            final actions = _buildContextActions(context, song, play);
+            if (actions.isNotEmpty) {
+              showDesktopSongContextMenu(
+                context: context,
+                globalPosition: details.globalPosition,
+                song: song,
+                actions: actions,
+              );
+            }
+          },
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 3,
+            ),
+            minVerticalPadding: 8,
+            leading: Artwork(url: song.coverUrl, size: 48, borderRadius: 8),
+            title: Text(
+              song.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: isCurrent
+                  ? TextStyle(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : null,
+            ),
+            subtitle: Text(
+              song.artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.play_circle_fill_rounded),
+                  color: colorScheme.primary,
+                  onPressed: play,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onPressed: () => _showActions(context, song),
+                ),
+              ],
+            ),
+            onTap: play,
           ),
-          IconButton(
-            icon: const Icon(Icons.more_vert_rounded),
-            onPressed: () => _showActions(context, song),
-          ),
-        ],
-      ),
-      onTap: play,
+        );
+      },
     );
+  }
+
+  List<SongSheetAction> _buildContextActions(
+    BuildContext context,
+    Song song,
+    Future<void> Function() onPlay,
+  ) {
+    final filePath = entry.filePath;
+    return [
+      SongSheetAction(
+        icon: Icons.play_arrow_rounded,
+        title: '立即播放',
+        onTap: onPlay,
+      ),
+      if (filePath != null && filePath.isNotEmpty) ...[
+        SongSheetAction(
+          icon: Icons.folder_open_rounded,
+          title: Platform.isMacOS ? '在访达中显示' : '打开文件夹',
+          onTap: () => _openContainingFolder(filePath),
+        ),
+        SongSheetAction(
+          icon: Icons.copy_rounded,
+          title: '复制文件路径',
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: filePath));
+            Toast.success('路径已复制到剪贴板');
+          },
+        ),
+      ],
+      if (!entry.discovered)
+        SongSheetAction(
+          icon: Icons.delete_outline_rounded,
+          title: entry.ownership == null ? '移除下载记录' : '删除下载',
+          danger: true,
+          onTap: () async {
+            try {
+              final deleted = await downloads.deleteDownload(
+                song,
+                expected: entry,
+              );
+              if (!deleted) Toast.info('已保留本地文件');
+            } catch (_) {
+              Toast.error('删除失败，请检查文件权限后重试');
+            }
+          },
+        ),
+    ];
   }
 
   void _showActions(BuildContext context, Song song) {
@@ -457,7 +601,7 @@ class _DownloadedSongRow extends StatelessWidget {
             if (filePath != null && filePath.isNotEmpty) ...[
               ListTile(
                 leading: const Icon(Icons.folder_open_rounded),
-                title: const Text('打开文件夹'),
+                title: Text(Platform.isMacOS ? '在访达中显示' : '打开文件夹'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _openContainingFolder(filePath);
@@ -494,20 +638,38 @@ class _DownloadedSongRow extends StatelessWidget {
     final dir = file.parent.path;
 
     if (Platform.isWindows) {
-      await Process.run('explorer', [dir]);
+      await Process.run('explorer', ['/select,', filePath]);
     } else if (Platform.isMacOS) {
-      await Process.run('open', [dir]);
+      final ok = await MacosSystemService.revealInFinder(filePath);
+      if (!ok) {
+        await Process.run('open', ['-R', filePath]);
+      }
     } else if (Platform.isLinux) {
       await Process.run('xdg-open', [dir]);
     } else if (Platform.isAndroid) {
-      // Android 无法直接打开文件管理器到指定目录，尝试用 file:// URI
-      final uri = Uri.parse('file://$dir');
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        // 回退：尝试 content URI 方式
+      // Android 7+ 禁止直接暴露 file:// URI（FileUriExposedException），
+      // 公共存储目录走带完整编码的 DocumentsContract URI，失败或私有目录时回退复制路径。
+      var opened = false;
+      if (dir.startsWith('/storage/emulated/0')) {
+        final relative = dir
+            .replaceFirst(RegExp(r'^/storage/emulated/0/?'), '')
+            .replaceAll(RegExp(r'/+$'), '');
+        final docId = relative.isEmpty ? 'primary:' : 'primary:$relative';
         final contentUri = Uri.parse(
-          'content://com.android.externalstorage.documents/document/primary:${dir.replaceFirst('/storage/emulated/0/', '')}',
+          'content://com.android.externalstorage.documents/document/${Uri.encodeComponent(docId)}',
         );
-        await launchUrl(contentUri, mode: LaunchMode.externalApplication);
+        try {
+          opened = await launchUrl(
+            contentUri,
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (_) {
+          opened = false;
+        }
+      }
+      if (!opened) {
+        await Clipboard.setData(ClipboardData(text: dir));
+        Toast.info('无法直接打开文件管理器，已复制目录路径');
       }
     }
   }

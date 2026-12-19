@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'download_metadata_writer.dart';
 import 'download_recovery.dart';
 import 'audio_file_format.dart';
+import 'device_info_service.dart';
 
 import '../config/app_config.dart';
 import '../models/music_models.dart';
@@ -44,7 +45,11 @@ class _PendingTask {
 /// 下载到持久目录（用户主动下载），播放缓存到临时目录（系统可清理）。
 /// 两者共享并发上限，用户主动下载优先。
 class DownloadService {
-  DownloadService();
+  DownloadService({Future<int?> Function()? androidSdkIntProvider})
+    : _androidSdkIntProvider =
+          androidSdkIntProvider ?? const DeviceInfoService().androidSdkInt;
+
+  final Future<int?> Function() _androidSdkIntProvider;
 
   final Dio _dio = Dio(
     BaseOptions(
@@ -59,6 +64,19 @@ class DownloadService {
   final int _maxConcurrent = AppConfig.maxConcurrentDownloads;
   int _running = 0;
   final List<_PendingTask> _queue = [];
+
+  static bool get _caseInsensitivePaths =>
+      Platform.isWindows || Platform.isMacOS || Platform.isAndroid;
+
+  static String _pathKey(String path) =>
+      _caseInsensitivePaths ? path.toLowerCase() : path;
+
+  bool _hasActivePath(Map<String, int> targets, String path) {
+    if (targets.containsKey(path)) return true;
+    if (!_caseInsensitivePaths || targets.isEmpty) return false;
+    final key = _pathKey(path);
+    return targets.keys.any((active) => _pathKey(active) == key);
+  }
 
   /// 当前正在落盘或刚交付的手动下载路径，防止缓存清理误删。
   Set<String> get activeDownloadPaths => _activeDownloadPaths.isEmpty
@@ -113,22 +131,63 @@ class DownloadService {
     return '$trimmed${Platform.pathSeparator}$name';
   }
 
-  /// 只读扫描不走 downloadDir()，避免在启动时弹出写入授权或创建目录。
-  Future<DownloadScan> discover(Set<String> known) async {
+  static String _stripTrailingSeparators(String path) {
+    var result = path;
+    while (result.length > 1 &&
+        (result.endsWith('/') || result.endsWith('\\'))) {
+      // 保留 Windows 盘符根目录如 `C:\`。
+      if (result.length == 3 && result[1] == ':') break;
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
+
+  Future<Set<String>> _downloadRoots() async {
     final custom = (await getCustomDownloadDir())?.trim();
     final roots = <String>{
       if (custom != null && custom.isNotEmpty)
-        Directory(custom).absolute.uri.normalizePath().toFilePath(),
-      if (Platform.isAndroid) _publicRoot,
+        _stripTrailingSeparators(
+          Directory(custom).absolute.uri.normalizePath().toFilePath(),
+        ),
+      if (Platform.isAndroid) _stripTrailingSeparators(_publicRoot),
     };
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          roots.add(
+            _stripTrailingSeparators(
+              _joinPath(downloads.path, AppConfig.downloadDirName),
+            ),
+          );
+        }
+      } on Exception catch (error) {
+        debugPrint('[Download] 无法读取系统下载目录: $error');
+      }
+    }
     try {
       final docs = await getApplicationDocumentsDirectory();
-      roots.add(_joinPath(docs.path, AppConfig.downloadDirName));
+      roots.add(
+        _stripTrailingSeparators(
+          _joinPath(docs.path, AppConfig.downloadDirName),
+        ),
+      );
     } on Exception catch (error) {
       debugPrint('[Download] 无法读取应用目录: $error');
     }
+    return roots;
+  }
+
+  /// 只读扫描不走 downloadDir()，避免在启动时弹出写入授权或创建目录。
+  Future<DownloadScan> discover(Set<String> known) async {
+    final custom = (await getCustomDownloadDir())?.trim();
+    final roots = await _downloadRoots();
     if (roots.isEmpty) return (songs: <Song>[], partial: true);
-    final result = await scanDownloadFiles(roots, known);
+    final result = await scanDownloadFiles(
+      roots,
+      known,
+      recursive: Platform.isMacOS,
+    );
     if (custom != null &&
         custom.isNotEmpty &&
         !await Directory(custom).exists()) {
@@ -141,10 +200,16 @@ class DownloadService {
   Future<String> configuredDownloadPath() async {
     final custom = (await getCustomDownloadDir())?.trim();
     if (custom != null && custom.isNotEmpty) return custom;
-    if (Platform.isAndroid &&
-        (await Permission.manageExternalStorage.isGranted ||
-            await Permission.storage.isGranted)) {
+    if (Platform.isAndroid && await _hasPublicStoragePermission()) {
       return _publicRoot;
+    }
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          return _joinPath(downloads.path, AppConfig.downloadDirName);
+        }
+      } catch (_) {}
     }
     final docs = await getApplicationDocumentsDirectory();
     return _joinPath(docs.path, AppConfig.downloadDirName);
@@ -184,6 +249,20 @@ class DownloadService {
         debugPrint('[KA Music] Failed to access public Download dir: $e');
       }
     }
+    if (Platform.isMacOS) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          final dir = Directory(_joinPath(downloads.path, AppConfig.downloadDirName));
+          if (!dir.existsSync()) {
+            await dir.create(recursive: true);
+          }
+          return dir;
+        }
+      } catch (e) {
+        debugPrint('[KA Music] Failed to access macOS Downloads dir: $e');
+      }
+    }
     final base = await getApplicationDocumentsDirectory();
     final dir = Directory(_joinPath(base.path, AppConfig.downloadDirName));
     if (!dir.existsSync()) {
@@ -192,21 +271,34 @@ class DownloadService {
     return dir;
   }
 
+  Future<bool> _requiresManageExternalStorage() async {
+    final sdk = await _androidSdkIntProvider();
+    // Android 11 (API 30) 及以上写入公共 Download 子目录必须持有 MANAGE_EXTERNAL_STORAGE；
+    // 旧 READ/WRITE_EXTERNAL_STORAGE 在 API 30-32 上会误判为有权限却实际 EACCES。
+    return sdk == null || sdk >= 30;
+  }
+
+  Future<bool> _hasPublicStoragePermission() async {
+    if (!Platform.isAndroid) return true;
+    if (await _requiresManageExternalStorage()) {
+      return Permission.manageExternalStorage.isGranted;
+    }
+    return Permission.storage.isGranted;
+  }
+
   /// 请求存储写入权限。
   Future<bool> _requestStoragePermission() async {
     if (Platform.isAndroid) {
-      // Android 11+ (API 30+): 需要 MANAGE_EXTERNAL_STORAGE
-      if (await Permission.manageExternalStorage.isGranted) {
-        return true;
+      if (await _requiresManageExternalStorage()) {
+        if (await Permission.manageExternalStorage.isGranted) {
+          return true;
+        }
+        final status = await Permission.manageExternalStorage.request();
+        return status.isGranted;
       }
-      // 先尝试请求普通写入权限（Android 10 及以下）
       if (await Permission.storage.isGranted) {
         return true;
       }
-      // 请求 manageExternalStorage（Android 11+）
-      final status = await Permission.manageExternalStorage.request();
-      if (status.isGranted) return true;
-      // 回退请求普通存储权限
       final storageStatus = await Permission.storage.request();
       return storageStatus.isGranted;
     }
@@ -274,9 +366,12 @@ class DownloadService {
         .trim();
   }
 
-  /// 缓存 key：{hash}_{quality.apiValue}
+  /// 缓存 key：{hash}_{quality.apiValue}（hash 统一小写，避免跨入口大小写差异）。
   String cacheKeyFor(Song song, AudioQuality quality) {
-    final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    final safeHash = song.hash
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_-]'), '');
     return '${safeHash}_${quality.apiValue}';
   }
 
@@ -376,7 +471,8 @@ class DownloadService {
       fileNameFor(task.song, task.quality),
     );
     final part = File('$target.part');
-    if (!_writing.add(part.path)) throw StateError('同名文件正在下载');
+    final writingKey = _pathKey(part.path);
+    if (!_writing.add(writingKey)) throw StateError('同名文件正在下载');
     final validator = File('${part.path}.etag');
     try {
       await _receive(task, part, validator);
@@ -428,7 +524,7 @@ class DownloadService {
       } on FileSystemException catch (error) {
         debugPrint('[Download] 无法清理临时文件: $error');
       } finally {
-        _writing.remove(part.path);
+        _writing.remove(writingKey);
       }
     }
   }
@@ -439,7 +535,7 @@ class DownloadService {
   Future<void> _receive(_PendingTask task, File part, File validator) async {
     final identity = jsonEncode([
       task.song.source.name,
-      task.song.hash,
+      task.song.hash.trim().toLowerCase(),
       task.quality.apiValue,
       task.url,
     ]);
@@ -593,6 +689,7 @@ class DownloadService {
 
   /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
   Future<String?> downloadStamp(String path) async {
+    if (await FileSystemEntity.isLink(path)) return null;
     final stat = await File(path).stat();
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
     return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
@@ -631,7 +728,7 @@ class DownloadService {
     FutureOr<bool> Function(String path)? isProtected,
     Future<String> Function()? resolveCacheDirPath,
   }) async {
-    if (_activeDownloadPaths.containsKey(path)) return;
+    if (_hasActivePath(_activeDownloadPaths, path)) return;
     final before = isProtected?.call(path);
     if (before is Future<bool> ? await before : (before ?? false)) return;
     if (await FileSystemEntity.type(path, followLinks: false) !=
@@ -646,10 +743,10 @@ class DownloadService {
         !await FileSystemEntity.identical(dirPath, parent)) {
       return;
     }
-    if (_activeDownloadPaths.containsKey(path)) return;
+    if (_hasActivePath(_activeDownloadPaths, path)) return;
     final after = isProtected?.call(path);
     if (after is Future<bool> ? await after : (after ?? false)) return;
-    if (_activeDownloadPaths.containsKey(path)) return;
+    if (_hasActivePath(_activeDownloadPaths, path)) return;
     await deleteFile(path);
   }
 
@@ -666,11 +763,11 @@ class DownloadService {
     int totalSize = 0;
     final fileSizes = <String, int>{};
     await _forEachCacheIo(entries, (entry) async {
-      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      if (_hasActivePath(_activeDownloadPaths, entry.filePath)) return;
       final before = isProtected?.call(entry.filePath);
       if (before is Future<bool> ? await before : (before ?? false)) return;
       final size = await fileSize(entry.filePath);
-      if (_activeDownloadPaths.containsKey(entry.filePath)) return;
+      if (_hasActivePath(_activeDownloadPaths, entry.filePath)) return;
       final after = isProtected?.call(entry.filePath);
       if (after is Future<bool> ? await after : (after ?? false)) return;
       fileSizes[entry.filePath] = size;
@@ -694,7 +791,7 @@ class DownloadService {
       if (excludePaths.contains(entry.filePath)) continue;
       final size = fileSizes[entry.filePath];
       if (size == null) continue;
-      if (_activeDownloadPaths.containsKey(entry.filePath)) {
+      if (_hasActivePath(_activeDownloadPaths, entry.filePath)) {
         totalSize -= size;
         continue;
       }
@@ -703,12 +800,16 @@ class DownloadService {
         totalSize -= size;
         continue;
       }
-      await deleteCacheFile(
-        entry.filePath,
-        isProtected: isProtected,
-        resolveCacheDirPath: resolveCacheDir,
-      );
-      totalSize -= size;
+      try {
+        await deleteCacheFile(
+          entry.filePath,
+          isProtected: isProtected,
+          resolveCacheDirPath: resolveCacheDir,
+        );
+        totalSize -= size;
+      } catch (error) {
+        debugPrint('[Download] LRU 清理跳过异常文件 (${entry.filePath}): $error');
+      }
     }
   }
 

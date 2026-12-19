@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide LineMetrics;
 import 'package:flutter_lyric/core/lyric_controller.dart';
 import 'package:flutter_lyric/core/lyric_model.dart';
@@ -22,6 +24,7 @@ class BlurredLyricView extends StatefulWidget {
     required this.controller,
     this.playing = true,
     this.onEmptyTap,
+    this.onSelectedCenterChanged,
     this.width,
     this.height,
     this.style,
@@ -32,6 +35,9 @@ class BlurredLyricView extends StatefulWidget {
   final LyricController controller;
   final bool playing;
   final VoidCallback? onEmptyTap;
+
+  /// 相对歌词视口的实际行中心，包含换行和译文高度。
+  final ValueChanged<double>? onSelectedCenterChanged;
   final double? width;
   final double? height;
   final LyricStyle? style;
@@ -126,7 +132,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     }
     controller.isSelectingNotifier.value = false;
     if (updateScroll) {
-      updateScrollY();
+      updateScrollY(animate: kIsWeb || defaultTargetPlatform != TargetPlatform.macOS);
     }
   }
 
@@ -268,6 +274,47 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   @override
+  void updateHighlightWidth() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) {
+      super.updateHighlightWidth();
+      return;
+    }
+    // 播放页逐帧给出歌词时间。再对每一帧启动补间会让高亮一直落后。
+    if (!mounted) return;
+    final index = controller.activeIndexNotifiter.value;
+    final metrics = layout?.metrics;
+    final words = metrics != null && index >= 0 && index < metrics.length
+        ? metrics[index].words
+        : null;
+    if (words == null || words.isEmpty) {
+      activeHighlightWidthNotifier.value = 0;
+      return;
+    }
+    final time =
+        controller.progressNotifier.value +
+        Duration(milliseconds: controller.lyricOffset);
+    var width = 0.0;
+    for (final metric in words) {
+      final word = metric.word;
+      if (time < word.start) continue;
+      final end = word.end;
+      if (end == null || time >= end) {
+        width += metric.highlightWidth;
+      } else {
+        width +=
+            metric.highlightWidth *
+            (time - word.start).inMicroseconds /
+            (end - word.start).inMicroseconds;
+      }
+    }
+    final last = words.last.word;
+    if (last.end != null && time >= last.end!) {
+      width += style.activeHighlightExtraFadeWidth;
+    }
+    activeHighlightWidthNotifier.value = width;
+  }
+
+  @override
   void onLayoutChange(LyricLayout layout) {
     super.onLayoutChange(layout);
     updateHighlightWidth();
@@ -302,9 +349,27 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     super.didUpdateWidget(oldWidget);
   }
 
+  // macOS 的鼠标滚轮和部分触控板发送离散滚动事件，不经过拖动手势。
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy == 0 ||
+        _dragging ||
+        (layout?.metrics.isEmpty ?? true)) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted) return;
+      _dragGeneration++;
+      _fling.stop();
+      controller.isSelectingNotifier.value = true;
+      _moveTo(scrollY + event.scrollDelta.dy);
+      _scheduleResume();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    final gestures = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: _tap,
       onVerticalDragDown: (_) {
@@ -379,6 +444,13 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                             scheduleMicrotask(() {
                               if (mounted) {
                                 controller.selectedIndexNotifier.value = index;
+                                final rect = _lines[index];
+                                if (rect != null &&
+                                    controller.isSelectingNotifier.value) {
+                                  widget.onSelectedCenterChanged?.call(
+                                    rect.center.dy,
+                                  );
+                                }
                               }
                             });
                           },
@@ -399,6 +471,10 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         ),
       ),
     );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      return Listener(onPointerSignal: _onPointerSignal, child: gestures);
+    }
+    return gestures;
   }
 }
 
@@ -457,7 +533,12 @@ class _BlurredLyricPainter extends LyricPainter {
     }
     final shouldStaySharp = distance <= 1 || isSelecting;
     if (shouldStaySharp || maxBlurSigma <= 0) {
-      super.drawLine(canvas, metric, size, index, isInAnchorArea);
+      // 选中行的纯白底色会盖住当前行尚未唱到的文字；当前行已有定位竖条。
+      final keepProgress = !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.macOS &&
+          index == playIndex &&
+          metric.words?.isNotEmpty == true;
+      super.drawLine(canvas, metric, size, index, isInAnchorArea && !keepProgress);
       return;
     }
 

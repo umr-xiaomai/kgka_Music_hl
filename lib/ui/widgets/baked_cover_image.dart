@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../../services/cover_service.dart';
 import '../../services/netease_image_provider.dart';
@@ -236,6 +239,22 @@ Future<ui.Image> _bakeCover({
 }
 
 ImageProvider _resolveProvider(String url, int decodeWidth, int decodeHeight) {
+  if (!kIsWeb && url.startsWith('content://')) {
+    final targetPx = (decodeWidth > decodeHeight ? decodeWidth : decodeHeight)
+        .clamp(128, 720);
+    return ResizeImage(
+      _AndroidContentAlbumArtProvider(uri: url, sizePx: targetPx),
+      width: decodeWidth,
+      height: decodeHeight,
+    );
+  }
+  if (!kIsWeb && url.startsWith('file://')) {
+    return ResizeImage(
+      FileImage(File.fromUri(Uri.parse(url))),
+      width: decodeWidth,
+      height: decodeHeight,
+    );
+  }
   final targetSize = decodeWidth / 2;
   final resolvedUrl = CoverService.sized(url, targetSize) ?? url;
   if (CoverService.isNeteaseImage(resolvedUrl)) {
@@ -292,4 +311,64 @@ Future<ui.Image> _bakeImage(
   } finally {
     picture.dispose();
   }
+}
+
+/// Android 本地音乐 `content://` 专辑封面的 ImageProvider，供全屏模糊背景复用。
+class _AndroidContentAlbumArtProvider
+    extends ImageProvider<_AndroidContentAlbumArtProvider> {
+  const _AndroidContentAlbumArtProvider({
+    required this.uri,
+    required this.sizePx,
+  });
+
+  static const _channel = MethodChannel('kgka_music_hl/local_music');
+
+  final String uri;
+  final int sizePx;
+
+  @override
+  Future<_AndroidContentAlbumArtProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) {
+    return SynchronousFuture<_AndroidContentAlbumArtProvider>(this);
+  }
+
+  @override
+  ImageStreamCompleter loadImage(
+    _AndroidContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) {
+    return MultiFrameImageStreamCompleter(
+      codec: _loadAsync(key, decode),
+      scale: 1.0,
+      debugLabel: key.uri,
+    );
+  }
+
+  Future<ui.Codec> _loadAsync(
+    _AndroidContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) async {
+    final albumId = int.tryParse(key.uri.split('/').last);
+    if (albumId == null || albumId <= 0) {
+      throw StateError('Invalid album art URI: ${key.uri}');
+    }
+    final bytes = await _channel.invokeMethod<Uint8List>(
+      'getAlbumArt',
+      {'albumId': albumId, 'sizePx': key.sizePx},
+    );
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('Empty album art for ${key.uri}');
+    }
+    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _AndroidContentAlbumArtProvider &&
+      other.uri == uri &&
+      other.sizePx == sizePx;
+
+  @override
+  int get hashCode => Object.hash(uri, sizePx);
 }

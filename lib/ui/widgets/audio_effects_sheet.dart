@@ -308,7 +308,10 @@ class _EqualizerBandSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final dbValue = value / 100;
+    final safeMin = min <= max ? min : max;
+    final safeMax = max >= min ? max : min;
+    final clampedValue = value.clamp(safeMin, safeMax);
+    final dbValue = clampedValue / 100;
     return SizedBox(
       width: 72,
       child: Column(
@@ -336,11 +339,13 @@ class _EqualizerBandSlider extends StatelessWidget {
                   inactiveTrackColor: colorScheme.outlineVariant,
                 ),
                 child: Slider(
-                  value: value.toDouble(),
-                  min: min.toDouble(),
-                  max: max.toDouble(),
-                  onChanged: enabled ? (next) => onChanged(next.round()) : null,
-                  onChangeEnd: enabled
+                  value: clampedValue.toDouble(),
+                  min: safeMin.toDouble(),
+                  max: safeMax.toDouble(),
+                  onChanged: enabled && safeMax > safeMin
+                      ? (next) => onChanged(next.round())
+                      : null,
+                  onChangeEnd: enabled && safeMax > safeMin
                       ? (next) => onChangeEnd(next.round())
                       : null,
                 ),
