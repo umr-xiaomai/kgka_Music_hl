@@ -6,11 +6,9 @@ import 'dart:math' as math;
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
-import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../core/api_client.dart';
 import '../core/lyric_timeline.dart';
 import '../core/playback_queue.dart';
 import '../models/music_models.dart';
@@ -20,6 +18,7 @@ import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
 import '../services/playback_state_store.dart';
+import '../services/kugou_quality.dart';
 import '../services/music_api.dart';
 import '../services/macos_system_service.dart';
 import '../services/network_probe.dart';
@@ -72,6 +71,7 @@ class PlayerController extends ChangeNotifier {
   static const _desktopLyricsSettingsKey = 'settings.desktop_lyrics_settings';
   static const _smartQualitySettingKey = 'settings.smart_quality_enabled';
   static const _adaptiveQualitySettingKey = 'settings.adaptive_quality_enabled';
+  static const _bluetoothLimitKey = 'settings.limit_bluetooth_quality';
   static const _allowLosslessOnBluetoothSettingKey =
       'settings.allow_lossless_on_bluetooth';
   static const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
@@ -511,16 +511,8 @@ class PlayerController extends ChangeNotifier {
   /// 底部悬浮播放器是否显示收藏角标（issue #206：误触率高，可关闭）。
   bool showMiniPlayerFavorite = true;
 
-  /// 默认 320K（高品音质）——P0 策略提升：
-  /// 128K 起播体验差，320K 在正常网络下起播速度差异可忽略。
-  /// 已设置过的用户从持久化读取，不受此默认值影响。
-  AudioQuality audioQuality = AudioQuality.high;
-
-  /// 按曲记忆本会话内「上次成功起播的档位」（P0 策略）。
-  /// key = song.hash（网易云为 ne_ 前缀 hash）。
-  /// 同曲重播直接用有效档，不再重复试探降级链。
-  /// 仅内存不落盘：跨会话版权/网络状况可能变化，旧记忆可能已失效。
-  final _effectiveQuality = <String, AudioQuality>{};
+  /// 仅未保存偏好时使用默认档位。
+  AudioQuality audioQuality = AudioQuality.lossless;
 
   /// 下载音质：独立于播放音质（P0 策略）。
   /// 下载是持久性动作，应尽可能取最高可用；
@@ -571,7 +563,8 @@ class PlayerController extends ChangeNotifier {
     _activeDownloadPath = download?.filePath;
     _activePlaybackQuality = download?.quality ?? quality;
     _currentActualBr = resolved?.actualBr;
-    _currentActualFormat = resolved?.actualFormat;
+    _currentActualFormat = resolved?.actualFormat ??
+        (download == null ? null : PlayUrl.formatFromUrl(download.filePath ?? ''));
   }
 
   /// 队列和系统切歌没有页面等待结果，由应用层负责显示失败原因。
@@ -594,13 +587,11 @@ class PlayerController extends ChangeNotifier {
   /// 已设置过的用户从持久化读取，不受此默认值影响。
   bool smartQualityEnabled = true;
 
-  /// 自适应降档（P1）：移动网络或蓝牙输出时把无损自动降到 320K。
-  /// 只降不升，用户设置在 Wi-Fi + 有线/扬声器下始终按原样生效。
-  bool adaptiveQualityEnabled = true;
+  /// 沿用旧自适应设置键管理移动网络。蓝牙限制独立保存。
+  bool adaptiveQualityEnabled = false;
 
-  /// 蓝牙输出时仍然请求无损。默认关闭：A2DP 链路本身有损，
-  /// 无损经蓝牙传输没有实际收益，还会增加缓冲与弱网卡顿。
-  bool allowLosslessOnBluetooth = false;
+  bool allowLosslessOnBluetooth = true;
+  bool get _hasQualityLimit => adaptiveQualityEnabled || !allowLosslessOnBluetooth;
 
   /// 网络类型探测（短 TTL 缓存，避免连续切歌重复查询）。
   final NetworkProbe _networkProbe;
@@ -1130,15 +1121,11 @@ class PlayerController extends ChangeNotifier {
       } else {
         if (!song.isCloudDrive && _prebuffer.isSupported) {
           final songKey = song.hash.isNotEmpty ? song.hash : song.id;
-          final expectedEffective = _effectiveQualityForSong(
-            song,
-            plannedQuality,
-          );
           claimedPrebuffer = await _prebuffer.claim(
             trackKey: songKey,
             requestedQuality: requestedQuality,
             plannedQuality: plannedQuality,
-            effectiveQuality: expectedEffective,
+            effectiveQuality: plannedQuality,
             smartQualityEnabled: smartQualityEnabled,
           );
           if (requestSerial != _playRequestSerial) {
@@ -1149,11 +1136,7 @@ class PlayerController extends ChangeNotifier {
           }
           if (claimedPrebuffer != null) {
             // 同步消费预热地址，保持 prefetchHits 统计语义与原链路完全一致。
-            final consumedWarm =
-                _warmCache.take(songKey, plannedQuality) ??
-                (expectedEffective != plannedQuality
-                    ? _warmCache.take(songKey, expectedEffective)
-                    : null);
+            final consumedWarm = _warmCache.take(songKey, plannedQuality);
             if (consumedWarm != null) {
               unawaited(
                 _statsService
@@ -1352,7 +1335,7 @@ class PlayerController extends ChangeNotifier {
         unawaited(_historyService.record(song).catchError((_) {}));
         unawaited(_statsService.recordPlay(song).catchError((_) {}));
         // 起播确认后再安排预取下一首：长曲推迟至尾声前 60s 再预热，避免签名过期。
-        _armNextPrefetch(song, networkQuality);
+        _armNextPrefetch(song, plannedQuality);
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
           _schedulePlayCache(song, networkQuality, networkUrl);
@@ -1704,16 +1687,17 @@ class PlayerController extends ChangeNotifier {
   /// 不查网络也不看路由，避免无谓的系统调用。
   Future<QualityDecision> _decideQuality(AudioQuality requested) async {
     if (!isAudioSessionControlsSupported ||
-        !adaptiveQualityEnabled ||
+        !_hasQualityLimit ||
         requested != AudioQuality.lossless) {
       return QualityDecision(requested: requested, effective: requested);
     }
-    final network = await _networkProbe.current();
+    final network = adaptiveQualityEnabled
+        ? await _networkProbe.current() : QualityNetworkKind.unknown;
     final decision = decideQuality(
       requested: requested,
       network: network,
       bluetoothOutput: _session.currentRoute.hasBluetoothOutput,
-      adaptiveEnabled: adaptiveQualityEnabled,
+      adaptiveEnabled: _hasQualityLimit,
       allowLosslessOnBluetooth: allowLosslessOnBluetooth,
     );
     if (decision.downgraded) {
@@ -1759,7 +1743,7 @@ class PlayerController extends ChangeNotifier {
         } else {
           return;
         }
-        if (url.url.isEmpty) return;
+        if (url.url.isEmpty || (quality == AudioQuality.lossless && url.isLossy)) return;
         _warmCache.store(key, quality, url);
         debugPrint('[KaMusic][prefetch] warm ${next.title} (${quality.badge})');
       } catch (error) {
@@ -1822,18 +1806,6 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  AudioQuality _effectiveQualityForSong(Song song, AudioQuality planned) {
-    if (song.source != SongSource.kugou || !smartQualityEnabled) {
-      return planned;
-    }
-    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
-    final remembered = _effectiveQuality[songKey];
-    if (remembered != null && remembered.index < planned.index) {
-      return remembered;
-    }
-    return planned;
-  }
-
   /// 只读音质与网络规划（用于下一首预缓冲，不提前写入自适应降档统计）。
   Future<({AudioQuality planned, QualityNetworkKind network})>
   _planQualityAndNetworkWithoutStats(AudioQuality requested) async {
@@ -1844,15 +1816,15 @@ class PlayerController extends ChangeNotifier {
       network = QualityNetworkKind.unknown;
     }
     if (!isAudioSessionControlsSupported ||
-        !adaptiveQualityEnabled ||
+        !_hasQualityLimit ||
         requested != AudioQuality.lossless) {
       return (planned: requested, network: network);
     }
     final decision = decideQuality(
       requested: requested,
-      network: network,
+      network: adaptiveQualityEnabled ? network : QualityNetworkKind.unknown,
       bluetoothOutput: _session.currentRoute.hasBluetoothOutput,
-      adaptiveEnabled: adaptiveQualityEnabled,
+      adaptiveEnabled: _hasQualityLimit,
       allowLosslessOnBluetooth: allowLosslessOnBluetooth,
     );
     return (planned: decision.effective, network: network);
@@ -2031,14 +2003,7 @@ class PlayerController extends ChangeNotifier {
         return;
       }
 
-      final effectiveQuality = _effectiveQualityForSong(next, planned);
-
-      // 优先无损复用既有 UrlWarmCache，避免重复请求播放地址接口。
-      var warmEntry =
-          _warmCache.peekEntry(nextKey, planned) ??
-          (effectiveQuality != planned
-              ? _warmCache.peekEntry(nextKey, effectiveQuality)
-              : null);
+      var warmEntry = _warmCache.peekEntry(nextKey, planned);
 
       if (warmEntry == null) {
         // 原有地址预取正在途：不重复解析，等待下一拍 position 事件自然复用。
@@ -2047,15 +2012,15 @@ class PlayerController extends ChangeNotifier {
         try {
           final PlayUrl resolvedUrl;
           if (next.source == SongSource.netease) {
-            resolvedUrl = await _resolveNeteasePlayUrl(next, effectiveQuality);
+            resolvedUrl = await _resolveNeteasePlayUrl(next, planned);
           } else if (next.source == SongSource.kugou && !next.isCloudDrive) {
-            resolvedUrl = await _api.songUrl(next, quality: effectiveQuality);
+            resolvedUrl = await _api.songUrl(next, quality: planned);
           } else {
             return;
           }
-          if (resolvedUrl.url.isEmpty) return;
+          if (resolvedUrl.url.isEmpty || (planned == AudioQuality.lossless && resolvedUrl.isLossy)) return;
           final now = DateTime.now();
-          _warmCache.store(nextKey, effectiveQuality, resolvedUrl, now: now);
+          _warmCache.store(nextKey, planned, resolvedUrl, now: now);
           warmEntry = (url: resolvedUrl, at: now);
         } catch (error) {
           debugPrint('[KaMusic][prebuffer] resolve skip ${next.title}: $error');
@@ -2072,7 +2037,7 @@ class PlayerController extends ChangeNotifier {
         trackKey: nextKey,
         requestedQuality: requestedQuality,
         plannedQuality: planned,
-        effectiveQuality: effectiveQuality,
+        effectiveQuality: planned,
         smartQualityEnabled: smartEnabled,
         playUrl: warmEntry.url,
         expiresAt: warmEntry.at.add(_warmCache.ttl),
@@ -2095,29 +2060,6 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  static bool _isTransportOrServerFailure(Object error) {
-    if (error is SocketException ||
-        error is TimeoutException ||
-        error is http.ClientException) {
-      return true;
-    }
-    if (error is ApiException) {
-      final code = error.statusCode;
-      return code == null || code >= 500;
-    }
-    return false;
-  }
-
-  /// 解析播放地址。
-  ///
-  /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
-  /// - 网易云歌曲走 wyy `/song/url`（与下载同源）
-  /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
-  ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
-  ///
-  /// [smartQualityEnabled] 时按曲记忆有效档位（会话内），同曲重播
-  /// 直接用上次成功的那档，不再重复试探降级链；同时按当前网络与
-  /// 输出路由算出本次真正请求的档位（自适应降档）。
   Future<(PlayUrl, AudioQuality)> _resolvePlayUrl(
     Song song,
     int requestSerial, {
@@ -2146,43 +2088,12 @@ class PlayerController extends ChangeNotifier {
       return (await _resolveNeteasePlayUrl(song, planned), planned);
     }
 
-    // 按曲记忆：上次成功起播的档位直接使用，跳过试探。
-    var quality = planned;
-    if (smartQualityEnabled) {
-      final remembered = _effectiveQuality[songKey];
-      if (remembered != null && remembered.index < quality.index) {
-        quality = remembered;
-      }
-    }
-    // 每档最多解析一次。只给实际取到的档位写播放缓存，偏好保持不变。
-    while (true) {
-      final lower = smartQualityEnabled ? _nextLowerQuality(quality) : null;
-      try {
-        final result = await _api.songUrl(
-          song,
-          quality: quality,
-          hashOnly: _isPersonalFmActive && _order.selected?.temporary != true,
-        );
-        if (result.url.isNotEmpty) {
-          _effectiveQuality[songKey] = quality;
-          return (result, quality);
-        }
-        if (lower == null || requestSerial != _playRequestSerial) {
-          return (result, quality);
-        }
-      } catch (error) {
-        if (_isTransportOrServerFailure(error) ||
-            lower == null ||
-            requestSerial != _playRequestSerial) {
-          rethrow;
-        }
-      }
-      debugPrint(
-        '[KaMusic][smart-quality] ${song.title} ${quality.badge} 未取到地址，'
-        '降级为 ${lower.badge}',
-      );
-      quality = lower;
-    }
+    return _api.resolveKugou(
+      song, planned,
+      allowFallback: smartQualityEnabled,
+      hashOnly: _isPersonalFmActive && _order.selected?.temporary != true,
+      cancelled: () => requestSerial != _playRequestSerial,
+    );
   }
 
   /// 网易云播放地址：统一走 wyy `/song/url`，失败按分类给出准确提示。
@@ -2199,18 +2110,6 @@ class PlayerController extends ChangeNotifier {
       throw Exception(result.userMessage);
     }
     return playUrl;
-  }
-
-  /// 返回更低一档的音质；已是最低档时返回 null。
-  AudioQuality? _nextLowerQuality(AudioQuality quality) {
-    switch (quality) {
-      case AudioQuality.lossless:
-        return AudioQuality.high;
-      case AudioQuality.high:
-        return AudioQuality.standard;
-      case AudioQuality.standard:
-        return null;
-    }
   }
 
   Future<bool> addToQueue(Song song) async {
@@ -2401,6 +2300,7 @@ class PlayerController extends ChangeNotifier {
     adaptiveQualityEnabled = enabled;
     _cancelNextPrebuffer();
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_bluetoothLimitKey, !allowLosslessOnBluetooth);
     await prefs.setBool(_adaptiveQualitySettingKey, enabled);
     notifyListeners();
   }
@@ -2411,7 +2311,7 @@ class PlayerController extends ChangeNotifier {
     allowLosslessOnBluetooth = enabled;
     _cancelNextPrebuffer();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_allowLosslessOnBluetoothSettingKey, enabled);
+    await prefs.setBool(_bluetoothLimitKey, !enabled);
     notifyListeners();
   }
 
@@ -3296,7 +3196,10 @@ class PlayerController extends ChangeNotifier {
     _resumePosition = null;
   }
 
-  Future<void> _reloadCurrentSongForQuality(AudioQuality quality) async {
+  Future<void> retryOnlineQuality() =>
+      _reloadCurrentSongForQuality(audioQuality, onlineOnly: true);
+
+  Future<void> _reloadCurrentSongForQuality(AudioQuality quality, {bool onlineOnly = false}) async {
     final song = currentSong;
     if (song == null) {
       return;
@@ -3330,7 +3233,7 @@ class PlayerController extends ChangeNotifier {
       String url;
       String? networkUrl;
       PlayUrl? resolved;
-      final local = await downloadController?.localPathFor(song, planned);
+      final local = onlineOnly ? null : await downloadController?.localPathFor(song, planned);
       if (requestSerial != _playRequestSerial) return;
       final download = _matchingDownload(song, local);
       if (local != null) {
@@ -3350,10 +3253,11 @@ class PlayerController extends ChangeNotifier {
           // 起播后切音质会再次拿到 404 / 试听片段，绕过试听过滤。
           playUrl = await _resolveNeteasePlayUrl(song, planned);
         } else {
-          playUrl = await _api.songUrl(
-            song,
-            quality: planned,
+          (playUrl, _) = await _api.resolveKugou(
+            song, planned,
+            allowFallback: false,
             hashOnly: _isPersonalFmActive && _order.selected?.temporary != true,
+            cancelled: () => requestSerial != _playRequestSerial,
           );
         }
         if (playUrl.url.isEmpty) {
@@ -3497,12 +3401,12 @@ class PlayerController extends ChangeNotifier {
         // becomingNoisy 缺席时的兜底通道（B2）：与快通道同一处理，幂等。
         _handleRouteAbandoned(change.context ?? 'device-removed');
       case AudioRouteChangeReason.ready:
-        if (adaptiveQualityEnabled && audioQuality == AudioQuality.lossless) {
+        if (_hasQualityLimit && audioQuality == AudioQuality.lossless) {
           _cancelNextPrebuffer();
         }
         _handleRouteReady(change);
       case AudioRouteChangeReason.snapshot:
-        if (adaptiveQualityEnabled && audioQuality == AudioQuality.lossless) {
+        if (_hasQualityLimit && audioQuality == AudioQuality.lossless) {
           _cancelNextPrebuffer();
         }
         // 快照刷新不需要动作：decide 在每次播放时实时读取当前路由。
@@ -4311,9 +4215,12 @@ class PlayerController extends ChangeNotifier {
         prefs.getBool(_smartQualitySettingKey) ?? smartQualityEnabled;
     adaptiveQualityEnabled =
         prefs.getBool(_adaptiveQualitySettingKey) ?? adaptiveQualityEnabled;
-    allowLosslessOnBluetooth =
-        prefs.getBool(_allowLosslessOnBluetoothSettingKey) ??
-        allowLosslessOnBluetooth;
+    // 旧版总开关关闭时，即使保存了蓝牙限制也不应重新生效。
+    final limitBluetooth = prefs.getBool(_bluetoothLimitKey);
+    allowLosslessOnBluetooth = limitBluetooth != null
+        ? !limitBluetooth
+        : !adaptiveQualityEnabled ||
+            (prefs.getBool(_allowLosslessOnBluetoothSettingKey) ?? false);
     autoPlayOnStartupEnabled =
         prefs.getBool(_autoPlayOnStartupSettingKey) ?? autoPlayOnStartupEnabled;
     resumeLastPlaylistOnStartupEnabled =
@@ -4672,6 +4579,7 @@ class PlayerController extends ChangeNotifier {
 
   void _schedulePlayCache(Song song, AudioQuality quality, String networkUrl) {
     _playCacheTimer?.cancel();
+    if (currentActualQualityLabel.isNotEmpty) return;
     _playCacheTimer = Timer(const Duration(seconds: 15), () {
       if (currentSong?.hash != song.hash || !isPlaying) {
         return;

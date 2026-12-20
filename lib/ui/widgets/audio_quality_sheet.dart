@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../../controllers/player_controller.dart';
@@ -7,28 +6,45 @@ import '../design_tokens.dart';
 import 'toast.dart';
 
 extension PlaybackQualityText on PlayerController {
-  // 已加载档位与用户偏好可能不同。用该音源的回传信息判断实际降档。
-  String get _actualMacQuality {
-    if (defaultTargetPlatform != TargetPlatform.macOS ||
-        activeAudioQuality == null) {
-      return '';
-    }
-    return PlayUrl.qualityLabelFor(
-      br: currentActualBr,
-      format: currentActualFormat,
-      requested: activeAudioQuality,
-    );
+  String get playbackDetails {
+    final format = currentActualFormat?.toUpperCase();
+    final br = currentActualBr;
+    final rate = br == null || br <= 0 ? null : (br >= 10000 ? br ~/ 1000 : br);
+    return [
+      if (isPlayingDownload)
+        '已下载文件'
+      else if (currentSong?.source == SongSource.kugou)
+        '酷狗',
+      ?format,
+      if (rate != null) '$rate kbps',
+      if (format == null && rate == null)
+        '请求 ${displayAudioQuality.badge} · 格式未知',
+    ].join(' · ');
   }
+
+  String get _qualityOverride {
+    if (!isPlayingDownload &&
+        currentActualBr == null &&
+        currentActualFormat?.toLowerCase() == 'mp3') {
+      return 'MP3';
+    }
+    return currentActualQualityLabel;
+  }
+
+  bool get canRetryQuality =>
+      isPlayingDownload ||
+      displayAudioQuality != audioQuality ||
+      currentActualQualityLabel.isNotEmpty;
 
   String get playbackQualityBadge {
     if (isLocalPlaybackFile) return '本地';
-    final actual = _actualMacQuality;
+    final actual = _qualityOverride;
     return actual.isEmpty ? displayAudioQuality.badge : actual;
   }
 
   String get playbackQualityLabel {
     if (isLocalPlaybackFile) return '本地文件';
-    final actual = _actualMacQuality;
+    final actual = _qualityOverride;
     return actual.isEmpty ? displayAudioQuality.label : actual;
   }
 }
@@ -45,13 +61,25 @@ Future<void> showPlaybackQualityPicker(
   final song = player.currentSong;
   final quality = await showAudioQualitySheet(
     context: context,
-    selected: player.isPlayingDownload
-        ? player.audioQuality
-        : player.displayAudioQuality,
+    selected: player.audioQuality,
     title: '切换音质',
     subtitle: player.isPlayingDownload
         ? '当前播放已下载文件，选择仅影响后续在线播放'
-        : '会重新加载当前歌曲并尽量保持播放进度',
+        : player.playbackDetails,
+    retry: player.canRetryQuality
+        ? () async {
+            if (!identical(song, player.currentSong)) return;
+            await player.retryOnlineQuality();
+            if (!context.mounted || !identical(song, player.currentSong)) {
+              return;
+            }
+            if (player.errorMessage != null) {
+              Toast.error('未取得所选音质，已保留当前播放');
+            } else {
+              Toast.info('当前播放 ${player.playbackQualityBadge}');
+            }
+          }
+        : null,
   );
   if (quality == null || !context.mounted) return;
   if (!identical(song, player.currentSong)) return;
@@ -59,15 +87,10 @@ Future<void> showPlaybackQualityPicker(
   if (!context.mounted || !identical(song, player.currentSong)) return;
   if (player.isPlayingDownload) {
     Toast.info('在线播放已设为 ${quality.label}，当前仍播放已下载文件');
-  } else if (defaultTargetPlatform != TargetPlatform.android &&
-      song != null &&
-      player.errorMessage?.isNotEmpty == true &&
-      player.activeAudioQuality != quality) {
+  } else if (song != null && player.errorMessage?.isNotEmpty == true) {
     Toast.error('切换到 ${quality.label} 失败，已保持当前音质，可重试');
   } else {
-    if (defaultTargetPlatform == TargetPlatform.macOS &&
-        song != null &&
-        player.playbackQualityBadge != quality.badge) {
+    if (song != null && player.playbackQualityBadge != quality.badge) {
       Toast.info('已选择 ${quality.label}，当前播放 ${player.playbackQualityBadge}');
     } else {
       Toast.success('已切换到 ${quality.label}');
@@ -80,6 +103,7 @@ Future<AudioQuality?> showAudioQualitySheet({
   required AudioQuality selected,
   String title = '选择音质',
   String? subtitle,
+  Future<void> Function()? retry,
 }) {
   return showModalBottomSheet<AudioQuality>(
     context: context,
@@ -115,6 +139,15 @@ Future<AudioQuality?> showAudioQualitySheet({
                         ?.copyWith(color: colorScheme.onSurfaceVariant),
                   ),
                 ],
+                if (retry != null)
+                  TextButton.icon(
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('重新获取所选在线音质'),
+                    onPressed: () {
+                      Navigator.of(sheetContext).pop();
+                      retry();
+                    },
+                  ),
                 const SizedBox(height: 12),
                 Material(
                   color: colorScheme.surfaceContainer,

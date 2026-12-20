@@ -310,11 +310,11 @@ String _gridQualitySubtitle(PlayerController player) {
 String _actualQualitySubtitle(PlayerController player) {
   if (player.isLocalPlaybackFile) return '本地文件无法切换音质';
   if (player.isPlayingDownload) return '正在播放已下载文件';
-  final actual = player.currentActualQualityLabel;
-  if (actual.isEmpty) return '切换当前播放音质';
-  if (actual == player.audioQuality.badge) return '切换当前播放音质';
-  // 服务端降级了请求的档位（如请求无损但只返回 320K）
-  return '请求 ${player.audioQuality.badge}，实际 $actual';
+  final actual = player.playbackQualityBadge;
+  if (player.canRetryQuality) {
+    return '已选 ${player.audioQuality.badge}，当前 $actual · 点按重试';
+  }
+  return player.playbackDetails;
 }
 
 class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {

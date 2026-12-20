@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:kgka_music_hl/services/kugou_quality.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
@@ -26,6 +28,80 @@ class _RecordingClient extends http.BaseClient {
 }
 
 void main() {
+  test('搜索 SQ/HQ 经缓存恢复后按档位取链，低码率 FLAC 不误降，歌曲身份不变', () async {
+    final song = Song.fromCache(
+      Song.fromSearch({
+        'FileHash': 'base',
+        'HQ': {'Hash': 'high'},
+        'SQ': {'Hash': 'sq'},
+      }).copyWith(albumAudioId: '12').toCache(),
+    );
+    final calls = <String>[];
+    final api = MusicApi(
+      ApiClient(
+        client: MockClient((request) async {
+          final q = request.url.queryParameters;
+          calls.add("${q['hash']}:${q['quality']}");
+          final ext = q['hash'] == 'base' ? 'flac' : 'mp3';
+          return http.Response(
+            jsonEncode({
+              'url': ['https://example.org/song.$ext'],
+              'br': ext == 'flac' ? 650 : 128,
+            }),
+            200,
+          );
+        }),
+      ),
+    );
+    final (url, tier) = await api.resolveKugou(song, AudioQuality.lossless);
+    expect(song.hash, 'base');
+    expect(song.highHash, 'high');
+    expect(tier, AudioQuality.lossless);
+    expect(url.actualFormat, 'flac');
+    expect(url.labelFor(tier), isEmpty);
+    expect(calls, ['sq:flac', 'base:flac']);
+  });
+
+  test('无损返回 MP3 时改取 HQ，关闭降档时拒绝替代，验证失败不连试', () async {
+    final song = Song.fromSearch({
+      'FileHash': 'base',
+      'HQ': {'Hash': 'hq'},
+    });
+    final calls = <String>[];
+    var blocked = false;
+    final api = MusicApi(
+      ApiClient(
+        client: MockClient((request) async {
+          final hash = request.url.queryParameters['hash']!;
+          calls.add(hash);
+          return http.Response(
+            jsonEncode(
+              blocked
+                  ? {'errcode': 20028}
+                  : {
+                      'url': ['https://example.org/$hash.mp3'],
+                    },
+            ),
+            200,
+          );
+        }),
+      ),
+    );
+    final (url, tier) = await api.resolveKugou(song, AudioQuality.lossless);
+    expect(tier, AudioQuality.high);
+    expect(url.url, endsWith('hq.mp3'));
+    await expectLater(
+      api.resolveKugou(song, AudioQuality.lossless, allowFallback: false),
+      throwsA(isA<ApiException>()),
+    );
+    blocked = true;
+    await expectLater(
+      api.resolveKugou(song, AudioQuality.lossless),
+      throwsA(isA<ApiException>()),
+    );
+    expect(calls, ['base', 'hq', 'base', 'base']);
+  });
+
   group('MusicApi.songUrl', () {
     test('不把 hash 等非数字 albumAudioId 传给播放接口', () async {
       final httpClient = _RecordingClient();
