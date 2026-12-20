@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../models/music_models.dart';
@@ -35,6 +36,78 @@ class MusicAudioHandler extends BaseAudioHandler
     _playbackEventSub = audioPlayer.playbackEventStream.listen(
       _onPlaybackEvent,
     );
+    _attachAndroidMediaSessionGuard();
+  }
+
+  static const MethodChannel _androidMediaSessionChannel = MethodChannel(
+    'kgka_music_hl/media_session',
+  );
+  static MusicAudioHandler? _activeAndroidMediaSessionHandler;
+
+  static bool get _isAndroidMediaSessionPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool _checkingAndroidMediaSession = false;
+
+  void _attachAndroidMediaSessionGuard() {
+    if (!_isAndroidMediaSessionPlatform) return;
+    try {
+      _activeAndroidMediaSessionHandler = this;
+      _androidMediaSessionChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onServiceRecovered') {
+          resyncMediaSession();
+        }
+        return null;
+      });
+    } catch (_) {
+      if (identical(_activeAndroidMediaSessionHandler, this)) {
+        _activeAndroidMediaSessionHandler = null;
+      }
+      // 纯 Dart 单元测试未初始化 ServicesBinding 时静默跳过。
+    }
+  }
+
+  Future<void> _ensureAndroidMediaSessionBound() async {
+    if (!_isAndroidMediaSessionPlatform || _checkingAndroidMediaSession) {
+      return;
+    }
+    _checkingAndroidMediaSession = true;
+    try {
+      await _androidMediaSessionChannel.invokeMethod<bool>(
+        'ensureListenerBound',
+      );
+    } on MissingPluginException {
+      // 测试环境或非原生宿主无该通道时静默忽略。
+    } catch (_) {
+      // 不因兜底自检影响正常播放状态推送。
+    } finally {
+      _checkingAndroidMediaSession = false;
+    }
+  }
+
+  /// Android `AudioService` 销毁并重建后补推当前媒体队列、曲目元数据与播放状态。
+  ///
+  /// `AudioService.onDestroy()` 会清空其持有的 `mediaMetadata` 与 `queue`，
+  /// 当共享 `FlutterEngine` 存活且服务重建后，补推一次当前快照以确保流体云、
+  /// 控制中心与锁屏媒体卡片保持完整的封面、曲名与可操作控件。
+  void resyncMediaSession() {
+    final song = _currentSong;
+    final queueSongs = _lastPublishedQueueSongs;
+    if (queueSongs != null && queueSongs.isNotEmpty) {
+      _publishMediaQueueIfChanged(queueSongs, force: true);
+    }
+    if (song != null) {
+      final previous = mediaItem.value;
+      final currentId = song.hash.isEmpty ? song.id : song.hash;
+      if (previous != null && previous.id == currentId) {
+        mediaItem.add(previous);
+      } else {
+        mediaItem.add(_mediaItemFor(song));
+      }
+    }
+    if (_hasEmittedPlaybackState || song != null) {
+      _emitPlaybackState(audioPlayer.playbackEvent, checkAndroidBinding: false);
+    }
   }
 
   StreamSubscription<PlaybackEvent>? _playbackEventSub;
@@ -86,16 +159,28 @@ class MusicAudioHandler extends BaseAudioHandler
     _emitPlaybackState(event);
   }
 
-  void _emitPlaybackState(PlaybackEvent event) {
+  void _emitPlaybackState(
+    PlaybackEvent event, {
+    bool checkAndroidBinding = true,
+  }) {
+    final proc = audioPlayer.processingState;
+    final playing = audioPlayer.playing;
+    final stateChanged =
+        !_hasEmittedPlaybackState ||
+        proc != _lastEmittedProcessingState ||
+        playing != _lastEmittedPlaying;
     _hasEmittedPlaybackState = true;
-    _lastEmittedProcessingState = audioPlayer.processingState;
-    _lastEmittedPlaying = audioPlayer.playing;
+    _lastEmittedProcessingState = proc;
+    _lastEmittedPlaying = playing;
     _lastEmittedPosition = event.updatePosition;
     _lastEmittedUpdateTime = event.updateTime;
     _lastEmittedBuffered = audioPlayer.bufferedPosition;
     _lastEmittedSpeed = audioPlayer.speed;
     _lastEmittedQueueIndex = _queueIndex;
     playbackState.add(_playbackStateForEvent(event));
+    if (checkAndroidBinding && stateChanged) {
+      unawaited(_ensureAndroidMediaSessionBound());
+    }
   }
 
   static String _queueSongKey(Song song) =>
@@ -792,6 +877,12 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   Future<void> close() async {
+    if (identical(_activeAndroidMediaSessionHandler, this)) {
+      _activeAndroidMediaSessionHandler = null;
+      try {
+        _androidMediaSessionChannel.setMethodCallHandler(null);
+      } catch (_) {}
+    }
     final sub = _playbackEventSub;
     _playbackEventSub = null;
     if (sub != null) {
