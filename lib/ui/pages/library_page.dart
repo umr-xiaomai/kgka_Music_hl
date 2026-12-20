@@ -935,8 +935,8 @@ class _LibraryQuickGrid extends StatelessWidget {
                     String? firstCover;
                     for (final entry in downloads.downloadEntries) {
                       if (entry.status == DownloadStatus.downloaded) {
+                        if (count == 0) firstCover = entry.song.coverUrl;
                         count++;
-                        firstCover ??= entry.song.coverUrl;
                       }
                     }
                     return (count: count, coverUrl: firstCover);
