@@ -41,6 +41,30 @@ class UrlWarmCache {
     }
   }
 
+  /// 非破坏性查看一条未过期的预热地址（供下一首预缓冲复用，不消费缓存）。
+  ///
+  /// 若已过期则返回 null 并顺带移除过期项。
+  ({PlayUrl url, DateTime at})? peekEntry(
+    String hash,
+    AudioQuality quality, {
+    DateTime? now,
+  }) {
+    final key = _key(hash, quality);
+    final entry = _entries[key];
+    if (entry == null) return null;
+    final at = now ?? DateTime.now();
+    if (at.difference(entry.at) > ttl) {
+      _entries.remove(key);
+      return null;
+    }
+    return (url: entry.url, at: entry.at);
+  }
+
+  /// 移除指定曲目与音质的预热项（如预缓冲阶段确认直链已 403/404 失效时）。
+  void remove(String hash, AudioQuality quality) {
+    _entries.remove(_key(hash, quality));
+  }
+
   /// 取用并移除一条预热地址；过期返回 null（同时丢弃该条）。
   PlayUrl? take(String hash, AudioQuality quality, {DateTime? now}) {
     final entry = _entries.remove(_key(hash, quality));
