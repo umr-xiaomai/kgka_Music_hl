@@ -58,6 +58,9 @@ class BlurredLyricView extends StatefulWidget {
   @visibleForTesting
   static VoidCallback? debugOnBlurCacheHit;
 
+  @visibleForTesting
+  static VoidCallback? debugOnBlurCacheCreate;
+
   @override
   State<BlurredLyricView> createState() => _BlurredLyricViewState();
 }
@@ -714,12 +717,14 @@ enum _TextPainterSlot {
 class _CachedStyledPainter {
   _CachedStyledPainter({
     required this.index,
+    required this.sourcePainter,
     required this.colorValue,
     required this.maxWidth,
     required this.painter,
   });
 
   final int index;
+  final TextPainter sourcePainter;
   final int colorValue;
   final double maxWidth;
   final TextPainter painter;
@@ -742,6 +747,8 @@ class _StyledTextPainterCache {
     final existing = _slots[slot];
     if (existing != null &&
         existing.index == index &&
+        // 同一预选句变为当前句时颜色不变，但字号和换行已变。
+        identical(existing.sourcePainter, sourcePainter) &&
         existing.colorValue == colorValue &&
         existing.maxWidth == maxWidth) {
       return existing.painter;
@@ -757,6 +764,7 @@ class _StyledTextPainterCache {
     )..layout(maxWidth: maxWidth);
     _slots[slot] = _CachedStyledPainter(
       index: index,
+      sourcePainter: sourcePainter,
       colorValue: colorValue,
       maxWidth: maxWidth,
       painter: painter,
@@ -790,6 +798,7 @@ class _CachedBlurredLine {
 /// 消除 480ms 行滚动动画期间每帧对 6~10 行重复执行 GPU 模糊 saveLayer。
 class _BlurredLineImageCache {
   static const int _maxEntries = 24;
+  Duration? _lastCreationFrame;
 
   LyricLayout? _layout;
   LyricStyle? _style;
@@ -848,6 +857,13 @@ class _BlurredLineImageCache {
       return null;
     }
 
+    // Android 换行时多行同时改变模糊半径。分帧生成位图，其余行本帧仍实时绘制。
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final frame = WidgetsBinding.instance.currentSystemFrameTimeStamp;
+      if (frame == _lastCreationFrame) return null;
+      _lastCreationFrame = frame;
+    }
+
     ui.Picture? picture;
     try {
       final recorder = ui.PictureRecorder();
@@ -859,6 +875,10 @@ class _BlurredLineImageCache {
       recordCanvas.restore();
       picture = recorder.endRecording();
       final image = picture.toImageSync(pw, ph);
+      assert(() {
+        BlurredLyricView.debugOnBlurCacheCreate?.call();
+        return true;
+      }());
       picture.dispose();
       picture = null;
 

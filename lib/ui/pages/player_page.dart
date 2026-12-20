@@ -1986,6 +1986,18 @@ String _formatSleepRemaining(Duration? remaining) {
   return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }
 
+bool _isPhonePortrait(BuildContext context) {
+  if (kIsWeb ||
+      (defaultTargetPlatform != TargetPlatform.android &&
+          defaultTargetPlatform != TargetPlatform.iOS)) {
+    return false;
+  }
+  final size = MediaQuery.sizeOf(context);
+  return size.height > size.width &&
+      !AdaptiveLayout.isWatchSize(size) &&
+      !AdaptiveLayout.isTablet(context);
+}
+
 class _PosterPlayerPage extends StatefulWidget {
   const _PosterPlayerPage({
     super.key,
@@ -2068,12 +2080,13 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
         // 极矮横屏（某些分辨率）下：唱片区弹性缩放，控制按钮永不被挤出屏幕
         final tiny = constraints.maxHeight < 460;
         final portrait = constraints.maxHeight > constraints.maxWidth;
+        final phonePortrait = _isPhonePortrait(context);
         // 竖屏将进度条和播控提到单手自然握持区，消除评论与进度条之间的空档，同时封顶底部留白。
         final lift = portrait
             ? ((constraints.maxHeight - 580) * .38).clamp(0.0, 56.0)
             : 0.0;
         final artworkMaxWidth = portrait
-            ? math.min(constraints.maxWidth * .74, 400.0)
+            ? math.min(constraints.maxWidth * (phonePortrait ? .8 : .74), 400.0)
             : math.min(constraints.maxWidth - 56, 400.0);
         final artworkRadius = compact ? 14.0 : 18.0;
 
@@ -2116,19 +2129,33 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
           child: Column(
             children: [
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Flexible(child: artwork),
-                    if (!tiny) ...[
-                      SizedBox(height: compact ? 12 : 20),
-                      _PosterLyricPreview(
-                        player: widget.player,
-                        isPageVisible: widget.isPageVisible,
-                        compact: compact,
+                child: LayoutBuilder(
+                  builder: (context, space) {
+                    if (tiny) return Center(child: artwork);
+                    final gap = compact ? 12.0 : 20.0;
+                    // 手机歌词随封面实际宽度对齐，平板和桌面保留整行预览。
+                    final available =
+                        space.maxHeight -
+                        gap -
+                        _PosterLyricPreview.heightFor(compact);
+                    return SizedBox(
+                      width: phonePortrait
+                          ? math.min(artworkMaxWidth, math.max(0.0, available))
+                          : space.maxWidth,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(child: artwork),
+                          SizedBox(height: gap),
+                          _PosterLyricPreview(
+                            player: widget.player,
+                            isPageVisible: widget.isPageVisible,
+                            compact: compact,
+                          ),
+                        ],
                       ),
-                    ],
-                  ],
+                    );
+                  },
                 ),
               ),
               _CommentEntry(player: widget.player, song: widget.song),
@@ -2204,6 +2231,8 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
 }
 
 class _PosterLyricPreview extends StatefulWidget {
+  static double heightFor(bool compact) => compact ? 58 : 96;
+
   const _PosterLyricPreview({
     required this.player,
     this.isPageVisible = true,
@@ -2318,13 +2347,17 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview>
   Widget build(BuildContext context) {
     final lyrics = widget.player.lyrics;
     final compact = widget.compact;
+    // 封面与歌词整体居中，切歌时占位和正文必须等高。
+    final previewHeight = _PosterLyricPreview.heightFor(compact);
     if (lyrics.isEmpty) {
+      final phonePortrait = _isPhonePortrait(context);
       return SizedBox(
-        height: compact ? 56 : 104,
-        child: Center(
+        height: previewHeight,
+        child: Align(
+          alignment: phonePortrait ? Alignment.centerLeft : Alignment.center,
           child: Text(
             widget.player.isPreparing ? '歌词加载中...' : '暂无歌词',
-            textAlign: TextAlign.center,
+            textAlign: phonePortrait ? TextAlign.left : TextAlign.center,
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
               color: Colors.white.withValues(alpha: .78),
               fontWeight: FontWeight.w800,
@@ -2353,11 +2386,35 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview>
       fontWeight: FontWeight.w500,
     );
 
-    final marqueeActive = widget.isPageVisible && widget.player.isPlaying;
+    // 逐行歌词可能没有时长，也可能标到了下一句之后。
+    final songEnd =
+        widget.player.duration -
+        Duration(milliseconds: widget.player.lyricOffsetMs);
+    final available = (next?.time ?? songEnd) - current.time;
+    var duration = lyricDurationAt(lyrics, index, songEnd) ?? Duration.zero;
+    if (available > Duration.zero &&
+        (duration <= Duration.zero || duration > available)) {
+      duration = available;
+    }
+    if (duration <= Duration.zero) duration = const Duration(seconds: 5);
+    Widget scrollingText(String text, TextStyle style) => Flow(
+      delegate: _PreviewScroll(_positionNotifier, current.time, duration),
+      children: [
+        Text(
+          text,
+          textAlign: TextAlign.left,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.visible,
+          style: style,
+        ),
+      ],
+    );
+
     // 歌词预览每帧更新位置，用 ExcludeSemantics 防止 Windows AXTree 竞态崩溃
     return ExcludeSemantics(
       child: SizedBox(
-        height: compact ? 58 : 96,
+        height: previewHeight,
         child: AnimatedSwitcher(
           duration: const Duration(milliseconds: 260),
           switchInCurve: Curves.easeOutCubic,
@@ -2368,40 +2425,32 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview>
             children: [
               SizedBox(
                 height: compact ? 22 : 36,
-                child: _MarqueeSingleLine(
-                  textKey: current.time.inMilliseconds,
-                  active: marqueeActive,
-                  child: _LyricText(
-                    line: current,
-                    active: true,
-                    positionListenable: _positionNotifier,
-                    styleOverride: currentStyle,
-                    textAlign: TextAlign.center,
-                    singleLine: true,
-                  ),
-                ),
+                child: current.words.isEmpty
+                    ? scrollingText(current.text, currentStyle)
+                    : RepaintBoundary(
+                        child: ClipRect(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: _LyricText(
+                              line: current,
+                              active: true,
+                              positionListenable: _positionNotifier,
+                              styleOverride: currentStyle,
+                              textAlign: TextAlign.left,
+                              singleLine: true,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
               SizedBox(height: compact ? 3 : 8),
               SizedBox(
                 height: compact ? 16 : 25,
-                child: _MarqueeSingleLine(
-                  textKey:
-                      current.translation != null &&
-                          current.translation!.isNotEmpty
-                      ? current.time.inMilliseconds
-                      : (next?.time.inMilliseconds ?? -1),
-                  active: marqueeActive,
-                  child: Text(
-                    current.translation != null &&
-                            current.translation!.isNotEmpty
-                        ? current.translation!
-                        : (next?.text ?? ''),
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.visible,
-                    style: nextStyle,
-                  ),
+                child: scrollingText(
+                  current.translation?.isNotEmpty == true
+                      ? current.translation!
+                      : (next?.text ?? ''),
+                  nextStyle,
                 ),
               ),
             ],
@@ -2412,125 +2461,50 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview>
   }
 }
 
-class _MarqueeSingleLine extends StatefulWidget {
-  const _MarqueeSingleLine({
-    required this.child,
-    required this.textKey,
-    this.active = true,
-  });
+/// 用歌词时钟定位，不另起计时器。约束变化时直接使用本帧排版后的宽度。
+class _PreviewScroll extends FlowDelegate {
+  _PreviewScroll(this.position, this.start, this.duration)
+    : super(repaint: position);
 
-  final Widget child;
-  final Object textKey;
-  final bool active;
+  final ValueListenable<Duration> position;
+  final Duration start;
+  final Duration duration;
 
   @override
-  State<_MarqueeSingleLine> createState() => _MarqueeSingleLineState();
-}
-
-class _MarqueeSingleLineState extends State<_MarqueeSingleLine>
-    with SingleTickerProviderStateMixin {
-  final _viewportKey = GlobalKey();
-  final _contentKey = GlobalKey();
-  late final AnimationController _controller;
-  double _overflow = 0;
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      BoxConstraints(maxHeight: constraints.maxHeight);
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(vsync: this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
-  }
-
-  @override
-  void didUpdateWidget(covariant _MarqueeSingleLine oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.textKey != widget.textKey) {
-      _controller
-        ..stop()
-        ..reset();
-      _overflow = 0;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
-    } else if (oldWidget.active != widget.active) {
-      _syncPlaybackAnimation();
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _syncPlaybackAnimation() {
-    if (_overflow > 0 && widget.active) {
-      if (!_controller.isAnimating) {
-        _controller
-          ..duration = Duration(milliseconds: (_overflow * 42).round() + 2600)
-          ..repeat(reverse: true);
-      }
-    } else if (_controller.isAnimating) {
-      _controller.stop();
-    }
-  }
-
-  void _measure() {
-    if (!mounted) {
-      return;
-    }
-    final viewport = _viewportKey.currentContext?.size?.width ?? 0;
-    final content = _contentKey.currentContext?.size?.width ?? 0;
-    final overflow = math.max(0.0, content - viewport);
-    if ((overflow - _overflow).abs() < 1) {
-      _syncPlaybackAnimation();
-      return;
-    }
-    setState(() => _overflow = overflow);
+  void paintChildren(FlowPaintingContext context) {
+    final size = context.getChildSize(0)!;
+    final overflow = size.width - context.size.width;
+    var offset = 0.0;
     if (overflow > 0) {
-      _syncPlaybackAnimation();
-    } else {
-      _controller
-        ..stop()
-        ..reset();
+      final elapsed = (position.value - start).inMicroseconds;
+      final total = duration.inMicroseconds;
+      // 留出读句首和句尾的时间，短句按比例缩短停留。
+      final hold = math.min(300000, total ~/ 10);
+      final progress = ((elapsed - hold) / (total - hold * 2)).clamp(0.0, 1.0);
+      offset = overflow * progress;
     }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return ClipRect(
-          key: _viewportKey,
-          child: SizedBox(
-            width: constraints.maxWidth,
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, child) {
-                final offset = _overflow <= 0
-                    ? 0.0
-                    : -_overflow * _controller.value;
-                return Align(
-                  alignment: _overflow <= 0
-                      ? Alignment.center
-                      : Alignment.centerLeft,
-                  child: Transform.translate(
-                    offset: Offset(offset, 0),
-                    child: child,
-                  ),
-                );
-              },
-              child: OverflowBox(
-                minWidth: 0,
-                maxWidth: double.infinity,
-                alignment: Alignment.centerLeft,
-                child: RepaintBoundary(key: _contentKey, child: widget.child),
-              ),
-            ),
-          ),
-        );
-      },
+    context.paintChild(
+      0,
+      transform: Matrix4.translationValues(
+        -offset,
+        (context.size.height - size.height) / 2,
+        0,
+      ),
     );
   }
+
+  @override
+  bool shouldRepaint(_PreviewScroll oldDelegate) =>
+      position != oldDelegate.position ||
+      start != oldDelegate.start ||
+      duration != oldDelegate.duration;
 }
+
+const _lyricPageInset = 20.0;
 
 class _LyricPlayerPage extends StatefulWidget {
   const _LyricPlayerPage({
@@ -2673,7 +2647,7 @@ class _LyricPlayerPageState extends State<_LyricPlayerPage>
     return Padding(
       padding: widget.isWatch
           ? const EdgeInsets.fromLTRB(6, 2, 6, 6)
-          : const EdgeInsets.fromLTRB(20, 8, 20, 18),
+          : const EdgeInsets.fromLTRB(_lyricPageInset, 8, _lyricPageInset, 18),
       child: Stack(
         children: [
           Positioned.fill(
@@ -2911,6 +2885,20 @@ class _LyricViewportState extends State<_LyricViewport>
       );
     }
 
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 手机两侧各留 7.5%，扣除页面外层边距。其他布局保留原内边距。
+        var inset = widget.compact ? 8.0 : 20.0;
+        if (_isPhonePortrait(context)) {
+          final pageWidth = constraints.maxWidth + 2 * _lyricPageInset;
+          inset = math.max(0.0, pageWidth * .075 - _lyricPageInset);
+        }
+        return _buildLyrics(context, lyrics, inset);
+      },
+    );
+  }
+
+  Widget _buildLyrics(BuildContext context, List<LyricLine> lyrics, double inset) {
     final scale = widget.lyricScale;
     // 手表等极小屏上再乘一个基础缩小系数，避免一行歌词占满整屏。
     final baseScale = widget.compact ? .58 : 1.0;
@@ -2943,7 +2931,7 @@ class _LyricViewportState extends State<_LyricViewport>
       lineGap: 16 * scale * baseScale,
       translationLineGap: 6 * scale * baseScale,
       contentPadding: EdgeInsets.symmetric(
-        horizontal: widget.compact ? 8 : 20,
+        horizontal: inset,
         vertical: 40 * scale * baseScale,
       ),
       activeLineResumeDuration: const Duration(milliseconds: 3500),
@@ -3373,12 +3361,8 @@ class _KaraokeLinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    textPainter.paint(canvas, Offset.zero);
-
     final currentPos = _currentPosition;
     final words = line.words;
-    if (words.isEmpty) return;
-
     if (singleLine) {
       // 单行卡拉OK只需计算最右高亮边界，单次 clipRect + 单次 paint 完成整行高亮。
       var minLeft = double.infinity;
@@ -3392,6 +3376,12 @@ class _KaraokeLinePainter extends CustomPainter {
           if (right > maxRight) maxRight = right;
         }
       }
+      // 直接跟随逐字高亮的实际像素边界，变速和长停顿时仍能看到当前词。
+      final overflow = math.max(0.0, textPainter.width - size.width);
+      final offset = (maxRight - size.width / 2).clamp(0.0, overflow);
+      canvas.save();
+      canvas.translate(-offset, 0);
+      textPainter.paint(canvas, Offset.zero);
       if (minLeft < maxRight) {
         canvas.save();
         canvas.clipRect(
@@ -3400,9 +3390,11 @@ class _KaraokeLinePainter extends CustomPainter {
         highlightPainter.paint(canvas, Offset.zero);
         canvas.restore();
       }
+      canvas.restore();
       return;
     }
 
+    textPainter.paint(canvas, Offset.zero);
     for (var i = 0; i < words.length && i < wordRects.length; i++) {
       final progress = _wordProgress(words[i], currentPos);
       if (progress <= 0) continue;

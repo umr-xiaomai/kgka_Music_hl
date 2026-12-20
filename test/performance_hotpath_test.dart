@@ -1392,13 +1392,16 @@ void main() {
         var staticPaints = 0;
         var activePaints = 0;
         var blurCacheHits = 0;
+        var blurCreates = 0;
         BlurredLyricView.debugOnStaticPaint = () => staticPaints++;
         BlurredLyricView.debugOnActivePaint = () => activePaints++;
         BlurredLyricView.debugOnBlurCacheHit = () => blurCacheHits++;
+        BlurredLyricView.debugOnBlurCacheCreate = () => blurCreates++;
         addTearDown(() {
           BlurredLyricView.debugOnStaticPaint = null;
           BlurredLyricView.debugOnActivePaint = null;
           BlurredLyricView.debugOnBlurCacheHit = null;
+          BlurredLyricView.debugOnBlurCacheCreate = null;
         });
 
         final style = fl.LyricStyles.default1.copyWith(
@@ -1475,16 +1478,21 @@ void main() {
 
         // 切至第 5 句触发 480ms 滚动动画：后续滚动帧命中模糊行位图缓存。
         blurCacheHits = 0;
+        blurCreates = 0;
         controller.setProgress(const Duration(seconds: 20, milliseconds: 200));
         for (var frame = 0; frame < 15; frame++) {
+          final before = blurCreates;
           await tester.pump(const Duration(milliseconds: 32));
+          expect(blurCreates - before, lessThanOrEqualTo(1));
         }
+        expect(blurCreates, greaterThan(1));
         expect(blurCacheHits, greaterThan(0));
 
         // 卸载组件安全释放所有缓存的 ui.Image 与 TextPainter，无异常。
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
   });
 }
