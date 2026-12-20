@@ -126,6 +126,77 @@ void main() {
   }
 
   final view = find.byType(BlurredLyricView);
+  testWidgets('竖屏双语长句换行后高亮连续，切句与暂停缩放保持定位', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    const text = 'one two three four five six seven eight nine';
+    player.lyrics = List.generate(12, (i) {
+      final time = Duration(seconds: i * 3);
+      return LyricLine(
+        time: time,
+        text: text,
+        translation: '第 $i 句',
+        words: [
+          LyricWord(
+            text: text,
+            time: time,
+            duration: const Duration(seconds: 3),
+          ),
+        ],
+      );
+    });
+    await player.seek(const Duration(seconds: 9));
+    await swipe(tester, -310);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    final state = tester.state(view) as dynamic;
+    expect(state.layout.metrics[3].activeMetrics.length, greaterThan(1));
+    final double width = state.layout.metrics[3].words.first.highlightWidth;
+    expect(width, greaterThan(0));
+
+    player.isPlaying = true;
+    player.notifyListeners();
+    await tester.pump();
+    for (var step = 1; step <= 12; step++) {
+      player.position = Duration(milliseconds: 9000 + step * 250);
+      await tester.pump(const Duration(milliseconds: 250));
+      if (step < 12) {
+        expect(controller.activeIndexNotifiter.value, 3);
+        expect(
+          state.activeHighlightWidthNotifier.value,
+          closeTo(width * step / 12, .1),
+        );
+      }
+    }
+    expect(controller.activeIndexNotifiter.value, 4);
+    final double before = state.scrollY;
+    for (var frame = 1; frame <= 32; frame++) {
+      player.position = Duration(milliseconds: 12000 + frame * 16);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.activeIndexNotifiter.value, 4);
+      expect(
+        state.activeHighlightWidthNotifier.value,
+        closeTo(width * frame * 16 / 3000, .1),
+      );
+    }
+    expect(state.scrollY, greaterThan(before));
+    player.isPlaying = false;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    final position = player.position;
+    await tester.drag(view, const Offset(0, -310));
+    await tester.pumpAndSettle();
+    final selected = controller.selectedIndexNotifier.value;
+    expect(selected, greaterThan(4));
+    await tester.tap(find.byTooltip('放大歌词'));
+    await tester.pumpAndSettle();
+    expect(controller.selectedIndexNotifier.value, selected);
+    await tester.tap(find.byTooltip('回到当前歌词'));
+    await tester.pumpAndSettle();
+    expect(controller.isSelectingNotifier.value, isFalse);
+    expect(controller.activeIndexNotifiter.value, 4);
+    expect(player.position, position);
+    expect(player.isPlaying, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('暂停时调整补偿，封面和歌词页同步换行且不改变播放进度', (tester) async {
     final player = await openPlayer(tester);
     const position = Duration(milliseconds: 30100);
