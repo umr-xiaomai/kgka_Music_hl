@@ -159,6 +159,73 @@ void main() {
     }
   });
 
+  Future<void> checkWidgetReAdd(
+    WidgetTester tester, {
+    required bool sawRemoval,
+  }) async {
+    const channel = MethodChannel(WidgetSyncService.channelName);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final first = Completer<bool>();
+    final updates = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'hasWidgets') return true;
+      if (call.method == 'update') {
+        updates.add((call.arguments as Map)['title'] as String);
+        if (updates.length == 1) return first.future;
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final player = _Player()
+      ..setSong(const Song(id: '1', hash: 'a', title: 'A', artist: '歌手'));
+    final auth = _Auth();
+    final service = WidgetSyncService(player: player, auth: auth);
+    addTearDown(player.dispose);
+    addTearDown(auth.dispose);
+
+    Future<void> presence(bool enabled) async {
+      await messenger.handlePlatformMessage(
+        WidgetSyncService.channelName,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onWidgetsChanged', enabled),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    try {
+      service.start();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(updates, ['A']);
+      // 若 onDisabled 执行时新小部件已存在，原生只会通知 true。
+      if (sawRemoval) await presence(false);
+      await presence(true);
+      first.complete(false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(updates, ['A', 'A']);
+      player.setSong(const Song(id: '2', hash: 'b', title: 'B', artist: '歌手'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(updates.last, 'B');
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(updates, ['A', 'A', 'B', 'B']);
+    } finally {
+      service.dispose();
+    }
+  }
+
+  for (final sawRemoval in [true, false]) {
+    testWidgets(
+      '快速重新添加小部件后旧更新不能停止同步（收到移除通知 $sawRemoval）',
+      (tester) => checkWidgetReAdd(tester, sawRemoval: sawRemoval),
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets('Android 无桌面小部件时零同步、零封面拉取与零临时文件；添加后立即恢复，移除后再次休眠', (
     tester,
   ) async {

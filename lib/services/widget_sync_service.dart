@@ -42,6 +42,7 @@ class WidgetSyncService {
   bool _forcePendingPush = false;
   bool _started = false;
   bool? _hasWidgets;
+  int _presenceRevision = 0;
   String? _lastPushedSignature;
   int? _lastPushedPositionMs;
 
@@ -71,6 +72,7 @@ class WidgetSyncService {
   void dispose() {
     if (!_started) return;
     _started = false;
+    _presenceRevision++;
     _hasWidgets = null;
     _channel.setMethodCallHandler(null);
     player.removeListener(_onSourceChanged);
@@ -81,6 +83,7 @@ class WidgetSyncService {
   }
 
   Future<void> _probeWidgetPresence() async {
+    final revision = _presenceRevision;
     bool present = true;
     try {
       final result = await _channel.invokeMethod<bool>('hasWidgets');
@@ -90,9 +93,8 @@ class WidgetSyncService {
     } catch (_) {
       present = true;
     }
-    if (!_started) return;
     // 若在探测期间已收到原生推送的 onWidgetsChanged，以最新状态为准。
-    if (_hasWidgets == null) {
+    if (_started && revision == _presenceRevision) {
       _applyWidgetPresence(present);
     }
   }
@@ -107,6 +109,8 @@ class WidgetSyncService {
 
   void _applyWidgetPresence(bool present) {
     final previous = _hasWidgets;
+    // 快速移除再添加时，原生可能只发来新的 true，旧请求同样失效。
+    _presenceRevision++;
     _hasWidgets = present;
     if (!present) {
       _debounce?.cancel();
@@ -125,7 +129,7 @@ class WidgetSyncService {
         _schedulePush(force: true);
       }
     });
-    if (previous != true) {
+    if (previous != true || _pushing) {
       _schedulePush(force: true);
     }
   }
@@ -196,6 +200,7 @@ class WidgetSyncService {
       _pushQueued = true;
       return;
     }
+    final revision = _presenceRevision;
     final forced = _forcePendingPush;
     _forcePendingPush = false;
     _pushing = true;
@@ -217,6 +222,10 @@ class WidgetSyncService {
       }
       final coverPath = song == null ? null : await _ensureCover(song);
       if (!_started) return;
+      if (revision != _presenceRevision) {
+        if (_hasWidgets == false) _clearOwnedCover();
+        return;
+      }
       if (!identical(player.systemMediaSong, song)) {
         // 封面准备期间已切歌，放弃推送过期曲目并立即重排最新曲目。
         _pushQueued = true;
@@ -242,7 +251,8 @@ class WidgetSyncService {
         'liked': finalLiked,
         'loggedIn': auth.isLoggedIn,
       });
-      if (!_started) return;
+      // 移除后重新添加时，旧 update 的结果不能停掉新定时器或覆盖新状态。
+      if (!_started || revision != _presenceRevision) return;
       if (applied == false) {
         _applyWidgetPresence(false);
         return;
