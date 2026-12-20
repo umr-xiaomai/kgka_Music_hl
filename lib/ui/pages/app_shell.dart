@@ -700,14 +700,16 @@ class _AppShellState extends State<AppShell>
     }
 
     return _wrapPlayerOverlay(
-      PopScope(
-        canPop: !_playerVisible,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          if (_playerVisible) {
-            _closePlayer();
-          }
-        },
+      // 底层 Scaffold 会被缓存，返回拦截仍须随浮层开关同步更新。
+      ValueListenableBuilder<({bool visible, bool occluded})>(
+        valueListenable: _playerOverlayState,
+        builder: (context, overlay, child) => PopScope(
+          canPop: !overlay.visible,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _playerVisible) _closePlayer();
+          },
+          child: child!,
+        ),
         child: Scaffold(
           extendBody: true,
           backgroundColor: Colors.transparent,

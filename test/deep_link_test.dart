@@ -185,7 +185,10 @@ void main() {
     });
   }
 
-  testWidgets('Android kgka://player 等待队列恢复并在二级页之上打开播放页', (tester) async {
+  Future<void> checkPlayerLink(
+    WidgetTester tester, {
+    required bool fromSearch,
+  }) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     try {
       SharedPreferences.setMockInitialValues({});
@@ -242,11 +245,12 @@ void main() {
       expect(AppEvents.hasPendingOpenPlayer, isTrue);
       expect(find.byType(PlayerPage), findsNothing);
 
-      // 模拟先进入二级搜索页，再完成队列恢复。
-      AppEvents.requestSearch('');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byType(SearchPage), findsOneWidget);
+      if (fromSearch) {
+        AppEvents.requestSearch('');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.byType(SearchPage), findsOneWidget);
+      }
 
       player.restoreFromServerQueue(const [song]);
       restore.complete();
@@ -255,10 +259,31 @@ void main() {
 
       expect(AppEvents.hasPendingOpenPlayer, isFalse);
       expect(find.byType(PlayerPage), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(find.byType(PlayerPage), findsNothing);
+      if (fromSearch) {
+        expect(find.byType(SearchPage), findsOneWidget);
+      } else {
+        expect(find.byType(AppShell), findsOneWidget);
+        final route = ModalRoute.of(tester.element(find.byType(AppShell)))!;
+        expect(route.popDisposition, RoutePopDisposition.bubble);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 3));
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+  }
+
+  testWidgets('Android kgka://player 等待队列恢复并在二级页之上打开播放页', (tester) async {
+    await checkPlayerLink(tester, fromSearch: true);
+  });
+
+  testWidgets('Android 首页播放浮层拦截一次系统返回，收起后恢复首页返回规则', (tester) async {
+    await checkPlayerLink(tester, fromSearch: false);
   });
 }
