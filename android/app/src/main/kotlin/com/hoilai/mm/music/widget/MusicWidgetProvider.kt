@@ -307,7 +307,7 @@ abstract class BaseMusicWidgetProvider : AppWidgetProvider() {
             return PendingIntent.getActivity(context, requestCode, intent, FLAGS)
         }
 
-        private fun mediaIntent(
+        internal fun mediaIntent(
             context: Context,
             keyCode: Int,
             requestCode: Int,

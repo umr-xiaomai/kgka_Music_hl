@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="48dp"
+    android:gravity="center_vertical" android:orientation="horizontal">
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/shade_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
+            android:textAppearance="@android:style/TextAppearance.Material.Notification.Title"/>
+        <TextView android:id="@+id/shade_artist" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
+            android:textAppearance="@android:style/TextAppearance.Material.Notification"/>
+    </LinearLayout>
+    <ImageView android:id="@+id/shade_previous" android:layout_width="44dp" android:layout_height="48dp"
+        android:padding="10dp" android:contentDescription="上一首" android:tint="?android:attr/textColorPrimary"
+        android:src="@drawable/audio_service_skip_previous"/>
+    <ImageView android:id="@+id/shade_toggle" android:layout_width="48dp" android:layout_height="48dp"
+        android:padding="8dp" android:tint="?android:attr/textColorPrimary"/>
+    <ImageView android:id="@+id/shade_next" android:layout_width="44dp" android:layout_height="48dp"
+        android:padding="10dp" android:contentDescription="下一首" android:tint="?android:attr/textColorPrimary"
+        android:src="@drawable/audio_service_skip_next"/>
+</LinearLayout>

@@ -73,6 +73,7 @@
 | `kgka_music_hl/bluetooth_lyrics` | Dart → Native | `broadcastMetaChanged(...)`（5 类广播）、`broadcastPlayStateChanged(...)`（3 类广播） | [bluetooth_lyrics_service.dart](../../lib/services/bluetooth_lyrics_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt) | 仅 Android |
 | `kgka_music_hl/short_path` | Dart → Native | `getShortPath({path})` → `{path}`（Win32 `GetShortPathNameW`） | [local_playback_path.dart](../../lib/services/local_playback_path.dart) | [short_path.cpp](../../windows/runner/short_path.cpp) | 仅 Windows |
 
+- Android 系统播放通知由 `audio_service` 维护。在部分系统上，SystemUI 将 MediaStyle 分配到控制中心并从通知列表过滤。Android 11 及以上的 OPPO、realme、一加、vivo、iQOO，以及明确返回 `use_control_panel=1` 的小米系设备，另由 [PlaybackShadeNotification](../../android/app/src/main/kotlin/com/hoilai/mm/music/PlaybackShadeNotification.kt) 观察同一媒体会话，向「通知中心播放控制」渠道发布一条静默通知。机型判断是兼容策略，不能直接检测通知列表是否过滤。独立通知需要普通通知权限，不绕过已关闭的播放渠道。暂停保留，停止或服务销毁时撤销。按键复用桌面小部件的媒体键通路。
 - Android 的桌面歌词使用独立前台通知。开启悬浮歌词时才请求通知授权。通知不可见时仍可在歌词设置页解除位置锁定并恢复触摸。更新入口使用外部浏览器，旧版 APK 安装通道已移除。
 - **补充回调机制**：Android 小部件收藏按钮通过 `WidgetFavoriteReceiver.kt` 连接 `AudioService` 发送 `MediaSession` 自定义动作 `"toggleFavorite"`，由 [MusicAudioHandler.customAction](../../lib/services/music_audio_handler.dart) 转发回 [main.dart](../../lib/main.dart) 对媒体会话已发布的酷狗歌曲切换喜欢。
 

@@ -108,6 +108,7 @@ internal object AudioServiceListenerGuard {
     }
 
     fun onEngineDetached() {
+        PlaybackShadeNotification.detach()
         onServiceRecovered = null
         pendingResync = false
         resyncAttempts = 0
@@ -133,6 +134,9 @@ internal object AudioServiceListenerGuard {
             return false
         }
         val handler = readAudioHandlerInterface() ?: return false
+        readServiceInstance()?.let {
+            PlaybackShadeNotification.bind(it, refresh = reason == "activity_resumed")
+        }
         val current = readServiceListener()
 
         if (current is SelfHealingServiceListener && current.delegate === handler) {
@@ -194,6 +198,7 @@ internal object AudioServiceListenerGuard {
         val delegate: AudioService.ServiceListener,
     ) : AudioService.ServiceListener by delegate {
         override fun onDestroy() {
+            PlaybackShadeNotification.detach()
             delegate.onDestroy()
             // AudioService.onDestroy() 紧接着会在返回后执行 `listener = null;`。
             // 推迟到主线程下一条消息检查：若共享 FlutterEngine 仍存活，立即恢复 listener
