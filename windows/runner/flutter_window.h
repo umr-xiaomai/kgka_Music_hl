@@ -9,6 +9,7 @@
 #include "win32_window.h"
 
 // 前向声明：避免把 method_channel 头文件带进所有包含者。
+class CaptionHost;
 class ShortPath;
 
 // A window that does nothing but host a Flutter view.
@@ -31,6 +32,9 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // 透明顶栏：去 caption、顶栏消息处理、窗口按钮动作。
+  std::unique_ptr<CaptionHost> caption_host_;
 
   // 8.3 短路径查询通道。
   std::unique_ptr<ShortPath> short_path_;

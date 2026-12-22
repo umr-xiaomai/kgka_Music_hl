@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -19,6 +20,7 @@ import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
 import 'core/api_client.dart';
 import 'services/cache_service.dart';
+import 'services/caption_service.dart';
 import 'services/app_events.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
@@ -37,6 +39,7 @@ import 'ui/pages/login_page.dart';
 import 'ui/widgets/macos_window_drag_area.dart';
 import 'ui/widgets/state_selector.dart';
 import 'ui/widgets/toast.dart';
+import 'ui/widgets/window_caption_bar.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,6 +72,13 @@ Future<void> main() async {
 
   await Future.wait<void>([logInit, themeInit, searchUiInit]);
   final audioHandler = await audioHandlerFuture;
+  // 「透明窗口顶栏」开关同样要在首帧前定下来：原生窗口在首帧之后才显示
+  // （runner 的 SetNextFrameCallback），此时读到的值决定这一趟运行到底用
+  // 原生标题栏还是透明顶栏，不存在「先显示再下沉」的闪烁窗口。
+  final captionBarEnabled = await CaptionService.isEnabled();
+  // 在首帧前把开关同步给原生侧：窗口显示的那一刻起，标题栏形态就已经定了。
+  // 关闭时原生侧什么都不做，窗口就是系统原生标题栏。
+  await CaptionService.applyNativeEnabled(captionBarEnabled);
 
   runApp(
     KaMusicApp(
@@ -76,6 +86,7 @@ Future<void> main() async {
       api: api,
       audioHandler: audioHandler,
       themeController: themeController,
+      captionBarEnabled: captionBarEnabled,
     ),
   );
 }
@@ -87,12 +98,19 @@ class KaMusicApp extends StatefulWidget {
     required this.api,
     required this.audioHandler,
     required this.themeController,
+    this.captionBarEnabled = false,
   });
 
   final ApiClient client;
   final MusicApi api;
   final MusicAudioHandler audioHandler;
   final ThemeController themeController;
+
+  /// 本次运行是否启用「透明窗口顶栏」。
+  ///
+  /// 在 `main()` 里读完设置才传给 widget：原生侧在窗口创建时不会自动下沉，
+  /// 必须由 Dart 明确下发；而这个决定必须在首帧之前做完。
+  final bool captionBarEnabled;
 
   @override
   State<KaMusicApp> createState() => _KaMusicAppState();
@@ -114,6 +132,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   late final WidgetSyncService _widgetSync;
   late final LocalMusicController _localMusic;
   late final Future<void> _playbackRestored;
+
+  /// 透明顶栏：几何与按钮动作。
+  ///
+  /// 只在 Windows 上生效。`_captionMetrics == null` 表示原生模块不可用
+  /// （非 Windows，或原生侧没装好），此时整个机制退化为「什么都不做」，
+  /// 应用与改动前完全一致。
+  final CaptionService _caption = CaptionService();
+  CaptionMetrics? _captionMetrics;
 
   @override
   void initState() {
@@ -161,6 +187,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // macOS 主菜单与状态栏播控挂在根应用生命周期，登出后仍可控制后台播放，
     // 导航指令统一走带登录与恢复守卫的 AppEvents。
     MacosSystemService.setMenuCommandHandler(_handleMacosMenuCommand);
+    _loadCaptionMetrics();
   }
 
   void _handleMacosMenuCommand(String command) {
@@ -193,6 +220,29 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           _player.setDesktopLyricsEnabled(!_player.desktopLyricsEnabled),
         );
     }
+  }
+
+  /// 读取透明顶栏的几何。
+  ///
+  /// 「透明窗口顶栏」是设置项，默认关闭：关闭时不下沉、不读几何、不画按钮，
+  /// 窗口保持系统原生标题栏，与改动前完全一致。
+  ///
+  /// 开关在 `main()` 里已经读好并同步给原生侧，这里只复用它，不再重复读盘
+  /// （避免首帧被一次异步读首选项拖慢）。
+  ///
+  /// 读取失败时同样保持 `null`：不预留空间、不画按钮，界面与改动前一致。
+  /// 宁可少一条顶栏，也不要在一个算错的高度上留缝或压住内容。
+  Future<void> _loadCaptionMetrics() async {
+    if (!CaptionService.isSupported) return;
+    if (!widget.captionBarEnabled) return;
+
+    // 先注册事件推送，再读几何：反过来的话，第一次最大化状态变化
+    // 可能在 handler 就绪前就发生了。
+    await _caption.initialize();
+    final metrics = await _caption.getMetrics();
+    if (!mounted || metrics == null) return;
+    setState(() => _captionMetrics = metrics);
+  }
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -424,12 +474,55 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
             // 全局字体大小（保留系统无障碍缩放）。
             final baseScale = MediaQuery.textScalerOf(context).scale(1.0);
             final textScaler = TextScaler.linear(baseScale * _theme.fontScale);
+            // 透明顶栏：把顶栏高度注入 MediaQuery 的顶部安全区，
+            // 让整套界面「整体下移」，而不是给每个页面单独加 padding。
+            //
+            // 为什么用 padding.top 而不是外面包一层 Column/Padding：
+            //   * Scaffold、SafeArea、AppBar、bottom sheet 全都已经按
+            //     padding.top 布局。注入之后，各页面不需要任何改动就自动
+            //     避开顶栏，也就不会出现「某个页面忘了留白」的漏网情况。
+            //   * Column/Padding 只能包住直接子树，弹出的路由（push 到
+            //     Navigator 的页面）和对话框都在 overlay 里，包不到。
+            // 参考：Android 状态栏、iOS 刘海都是这么处理的。
+            final captionMetrics = _captionMetrics;
+            final mediaQuery = MediaQuery.of(context);
+            final injected = captionMetrics == null
+                ? mediaQuery
+                : mediaQuery.copyWith(
+                    // 取较大值：万一将来在真有状态栏的平台上运行，
+                    // 不能因为注入而把系统安全区「压小」。
+                    padding: mediaQuery.padding.copyWith(
+                      top: math.max(
+                        mediaQuery.padding.top,
+                        captionMetrics.height,
+                      ),
+                    ),
+                  );
+
+            final content = captionMetrics == null
+                ? child ?? const SizedBox.shrink()
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: child ?? const SizedBox.shrink(),
+                      ),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: WindowCaptionBar(
+                          metrics: captionMetrics,
+                          service: _caption,
+                        ),
+                      ),
+                    ],
+                  );
             final background = _AppBackground(
               themeController: _theme,
-              child: _SystemUiOverlay(child: child ?? const SizedBox.shrink()),
+              child: _SystemUiOverlay(child: content),
             );
             return MediaQuery(
-              data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+              data: injected.copyWith(textScaler: textScaler),
               child: desktop
                   ? AppShortcutScope(
                       player: _player,
@@ -448,6 +541,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
                       child: MacosWindowFrame(child: background),
                     )
                   : background,
+            );
             );
           },
           home: ListenableSelector<bool>(

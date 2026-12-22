@@ -16,6 +16,7 @@ import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../services/app_update_service.dart';
 import '../../services/cache_service.dart';
+import '../../services/caption_service.dart';
 import '../../services/music_api.dart';
 import '../adaptive_layout.dart';
 import '../widgets/settings_tiles.dart';
@@ -341,6 +342,15 @@ class SettingsPage extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 24),
+                    // 窗口（仅 Windows：透明顶栏依赖原生 caption 模块）
+                    if (CaptionService.isSupported) ...[
+                      const SettingsSectionHeader(title: '窗口'),
+                      const SizedBox(height: 8),
+                      const SettingsCard(
+                        children: [_CaptionBarTile()],
+                      ),
+                      const SizedBox(height: 24),
+                    ],
                     // 存储与高级
                     const SettingsSectionHeader(title: '存储与高级'),
                     const SizedBox(height: 8),
@@ -1232,6 +1242,67 @@ class _CacheItem extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// 「透明窗口顶栏」开关。
+///
+/// SettingsPage 本身是 StatelessWidget，读设置是异步的，所以这里自带一个
+/// 有状态小组件：进入设置页时异步读取一次，开关变化时立即写回。
+///
+/// 这个开关**在运行中改动不会立即生效**：原生窗口的标题栏形态在窗口创建时
+/// （首帧显示之前）就定下来了，只能重启软件才会切换。因此每次切换都提示重启。
+class _CaptionBarTile extends StatefulWidget {
+  const _CaptionBarTile();
+
+  @override
+  State<_CaptionBarTile> createState() => _CaptionBarTileState();
+}
+
+class _CaptionBarTileState extends State<_CaptionBarTile> {
+  /// null 表示还在读取。
+  bool? _enabled;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final enabled = await CaptionService.isEnabled();
+    if (!mounted) return;
+    setState(() => _enabled = enabled);
+  }
+
+  Future<void> _toggle(bool value) async {
+    // 先更新界面：写盘是串行 awaited 的，用户不该为一次写盘等待。
+    setState(() => _enabled = value);
+    await CaptionService.setEnabled(value);
+    // 原生标题栏形态在窗口创建时就定了，运行中改要重启才生效。
+    Toast.info('设置已保存，重启软件后生效');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = _enabled;
+    if (enabled == null) {
+      // 读取期间的占位：与真实条目同高，避免开关「跳」一下。
+      return SettingsSwitchTile(
+        icon: Icons.blur_on_rounded,
+        title: '透明窗口顶栏',
+        subtitle: '用应用自己绘制的透明顶栏替换系统标题栏',
+        value: false,
+        onChanged: (_) {},
+      );
+    }
+    return SettingsSwitchTile(
+      icon: Icons.blur_on_rounded,
+      title: '透明窗口顶栏',
+      subtitle: enabled ? '顶栏透明并露出应用背景，需重启后生效' : '使用系统原生标题栏（默认）',
+      value: enabled,
+      onChanged: _toggle,
     );
   }
 }

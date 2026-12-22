@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "caption.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "short_path.h"
 
@@ -28,6 +29,17 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // 原生标题栏下沉。
+  //
+  // 只创建、不安装：是否真的去掉原生标题栏由「透明窗口顶栏」设置决定
+  // （默认关闭）。Dart 在 main() 里读到设置后通过 caption 通道的 setEnabled
+  // 下发，启用时才会 Install()。
+  //
+  // 必须放在 SetChildContent 之后：此时客户区和子窗口尺寸已经确定，
+  // CaptionHost 才能按实际客户区计算几何，通道也已可接收 Dart 的调用。
+  caption_host_ = std::make_unique<CaptionHost>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+
   // 8.3 短路径查询：供 Dart 侧绕开 WinRT Uri 的 ANSI 代码页问题。
   short_path_ = std::make_unique<ShortPath>(
       flutter_controller_->engine()->messenger());
@@ -49,6 +61,10 @@ void FlutterWindow::OnDestroy() {
   // 先释放通道：它持有 messenger 指针，必须在引擎销毁之前析构。
   short_path_ = nullptr;
 
+  // caption 持有 messenger 上的方法通道，必须在引擎销毁前释放，
+  // 否则通道析构会访问已经销毁的引擎对象。
+  caption_host_.reset();
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -66,6 +82,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
+      return *result;
+    }
+  }
+
+  // 原生标题栏下沉：处理 WM_NCCALCSIZE（去 caption）、WM_NCHITTEST
+  // （左右下缩放边框）与 WM_SIZE（最大化状态通知）。
+  //
+  // 必须放在引擎之后：让插件仍有机会先看这些消息。
+  if (caption_host_) {
+    if (const std::optional<LRESULT> result =
+            caption_host_->HandleMessage(message, wparam, lparam)) {
       return *result;
     }
   }
