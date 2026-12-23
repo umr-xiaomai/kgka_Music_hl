@@ -18,6 +18,8 @@ import '../../services/app_update_service.dart';
 import '../../services/cache_service.dart';
 import '../../services/caption_service.dart';
 import '../../services/music_api.dart';
+import '../../services/tray_service.dart';
+import '../../services/window_service.dart';
 import '../adaptive_layout.dart';
 import '../widgets/settings_tiles.dart';
 import '../widgets/audio_effects_sheet.dart';
@@ -342,13 +344,11 @@ class SettingsPage extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 24),
-                    // 窗口（仅 Windows：透明顶栏依赖原生 caption 模块）
-                    if (CaptionService.isSupported) ...[
+                    // 窗口（仅 Windows：托盘与透明顶栏都依赖原生模块）
+                    if (_DesktopWindowSection.isSupported) ...[
                       const SettingsSectionHeader(title: '窗口'),
                       const SizedBox(height: 8),
-                      const SettingsCard(
-                        children: [_CaptionBarTile()],
-                      ),
+                      const _DesktopWindowSection(),
                       const SizedBox(height: 24),
                     ],
                     // 存储与高级
@@ -1246,23 +1246,32 @@ class _CacheItem extends StatelessWidget {
   }
 }
 
-/// 「透明窗口顶栏」开关。
+/// 「窗口」分类：托盘与透明顶栏。
 ///
-/// SettingsPage 本身是 StatelessWidget，读设置是异步的，所以这里自带一个
-/// 有状态小组件：进入设置页时异步读取一次，开关变化时立即写回。
+/// 这三项的共同点：**都依赖 Windows 原生模块**，且改动都不在 Dart 层立即
+/// 生效（托盘要重建图标，标题栏要重建窗口）。所以单独成组，而不是散落在
+/// 「外观」「存储与高级」里让用户找。
 ///
-/// 这个开关**在运行中改动不会立即生效**：原生窗口的标题栏形态在窗口创建时
-/// （首帧显示之前）就定下来了，只能重启软件才会切换。因此每次切换都提示重启。
-class _CaptionBarTile extends StatefulWidget {
-  const _CaptionBarTile();
+/// 依赖关系是单向的：托盘总开关关闭时，「关闭窗口时最小化到托盘」置灰。
+/// 原因不是形式主义——总开关关掉时窗口一旦隐藏，任务栏按钮也随 SW_HIDE
+/// 消失，用户将没有任何入口把应用找回来。main.dart 的 `_resolveHideOnClose`
+/// 在运行期同样兜这道底，界面与行为两处一致。
+class _DesktopWindowSection extends StatefulWidget {
+  const _DesktopWindowSection();
+
+  /// 整个分类只在两个原生模块都可用时出现。
+  static bool get isSupported =>
+      TrayService.isSupported || CaptionService.isSupported;
 
   @override
-  State<_CaptionBarTile> createState() => _CaptionBarTileState();
+  State<_DesktopWindowSection> createState() => _DesktopWindowSectionState();
 }
 
-class _CaptionBarTileState extends State<_CaptionBarTile> {
+class _DesktopWindowSectionState extends State<_DesktopWindowSection> {
   /// null 表示还在读取。
-  bool? _enabled;
+  bool? _trayEnabled;
+  bool? _closeToTray;
+  bool? _captionBar;
 
   @override
   void initState() {
@@ -1271,38 +1280,106 @@ class _CaptionBarTileState extends State<_CaptionBarTile> {
   }
 
   Future<void> _load() async {
-    final enabled = await CaptionService.isEnabled();
+    final trayEnabled = await TrayService.isTrayEnabled();
+    final closeToTray = await WindowService.isCloseToTrayEnabled();
+    final captionBar = await CaptionService.isEnabled();
     if (!mounted) return;
-    setState(() => _enabled = enabled);
+    setState(() {
+      _trayEnabled = trayEnabled;
+      _closeToTray = closeToTray;
+      _captionBar = captionBar;
+    });
   }
 
-  Future<void> _toggle(bool value) async {
+  Future<void> _setTrayEnabled(bool value) async {
     // 先更新界面：写盘是串行 awaited 的，用户不该为一次写盘等待。
-    setState(() => _enabled = value);
+    setState(() => _trayEnabled = value);
+    await TrayService.setTrayEnabled(value);
+    if (!mounted) return;
+    // 托盘图标的挂载发生在启动流程里，运行中改需要重启才能生效。
+    Toast.info(value ? '设置已保存，重启软件后生效' : '设置已保存，重启后不再显示托盘图标');
+  }
+
+  Future<void> _setCloseToTray(bool value) async {
+    setState(() => _closeToTray = value);
+    await WindowService.setCloseToTrayEnabled(value);
+    if (!mounted) return;
+    Toast.info('设置已保存，重启软件后生效');
+  }
+
+  Future<void> _setCaptionBar(bool value) async {
+    setState(() => _captionBar = value);
     await CaptionService.setEnabled(value);
+    if (!mounted) return;
     // 原生标题栏形态在窗口创建时就定了，运行中改要重启才生效。
     Toast.info('设置已保存，重启软件后生效');
   }
 
   @override
   Widget build(BuildContext context) {
-    final enabled = _enabled;
-    if (enabled == null) {
-      // 读取期间的占位：与真实条目同高，避免开关「跳」一下。
-      return SettingsSwitchTile(
-        icon: Icons.blur_on_rounded,
-        title: '透明窗口顶栏',
-        subtitle: '用应用自己绘制的透明顶栏替换系统标题栏',
-        value: false,
-        onChanged: (_) {},
+    final trayEnabled = _trayEnabled;
+    final closeToTray = _closeToTray;
+    final captionBar = _captionBar;
+    // 任一项还没读出来就先不画：这三项的开关状态彼此有依赖，
+    // 先画一半再跳变比晚一帧出现更难看。
+    if (trayEnabled == null || closeToTray == null || captionBar == null) {
+      return const SettingsCard(
+        children: [
+          SizedBox(
+            height: 118,
+            child: Center(
+              child: SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              ),
+            ),
+          ),
+        ],
       );
     }
-    return SettingsSwitchTile(
-      icon: Icons.blur_on_rounded,
-      title: '透明窗口顶栏',
-      subtitle: enabled ? '顶栏透明并露出应用背景，需重启后生效' : '使用系统原生标题栏（默认）',
-      value: enabled,
-      onChanged: _toggle,
+
+    final traySupported = TrayService.isSupported;
+    final captionSupported = CaptionService.isSupported;
+
+    return SettingsCard(
+      children: [
+        if (traySupported) ...[
+          SettingsSwitchTile(
+            icon: Icons.notifications_active_rounded,
+            title: '启用系统托盘',
+            subtitle: trayEnabled
+                ? '在通知区域显示图标，可快速播放控制与显示主界面'
+                : '不显示托盘图标；关闭窗口将直接退出程序',
+            value: trayEnabled,
+            onChanged: _setTrayEnabled,
+          ),
+          const SettingsDivider(),
+          SettingsSwitchTile(
+            icon: Icons.minimize_rounded,
+            title: '关闭窗口时最小化到托盘',
+            subtitle: trayEnabled
+                ? (closeToTray
+                      ? '关闭窗口后继续在后台播放，可从托盘图标恢复界面'
+                      : '关闭窗口即退出程序，停止播放')
+                : '需先开启「启用系统托盘」',
+            value: closeToTray,
+            // 总开关关闭时置灰：见类注释里「窗口进黑洞」的说明。
+            enabled: trayEnabled,
+            onChanged: _setCloseToTray,
+          ),
+        ],
+        if (traySupported && captionSupported) const SettingsDivider(),
+        if (captionSupported)
+          SettingsSwitchTile(
+            icon: Icons.blur_on_rounded,
+            title: '透明窗口顶栏',
+            subtitle: captionBar
+                ? '顶栏透明并露出应用背景，需重启后生效'
+                : '使用系统原生标题栏（默认）',
+            value: captionBar,
+            onChanged: _setCaptionBar,
+          ),
+      ],
     );
   }
 }

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show AppExitResponse, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -18,6 +18,7 @@ import 'controllers/download_controller.dart';
 import 'controllers/player_controller.dart';
 import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
+import 'controllers/tray_controller.dart';
 import 'core/api_client.dart';
 import 'services/cache_service.dart';
 import 'services/caption_service.dart';
@@ -32,6 +33,8 @@ import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
 import 'services/widget_sync_service.dart';
+import 'services/tray_service.dart';
+import 'services/window_service.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/app_theme.dart';
 import 'ui/pages/app_shell.dart';
@@ -141,6 +144,15 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   final CaptionService _caption = CaptionService();
   CaptionMetrics? _captionMetrics;
 
+  /// 系统托盘控制器。只在 Windows 上创建；其它平台保持 null，
+  /// 调用处统一用 `_tray?.` 处理，不需要到处写平台判断。
+  TrayController? _tray;
+
+  final WindowService _window = WindowService();
+
+  /// 退出流程的防重入标记（见 [_performQuit]）。
+  bool _quitting = false;
+
   @override
   void initState() {
     super.initState();
@@ -187,6 +199,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // macOS 主菜单与状态栏播控挂在根应用生命周期，登出后仍可控制后台播放，
     // 导航指令统一走带登录与恢复守卫的 AppEvents。
     MacosSystemService.setMenuCommandHandler(_handleMacosMenuCommand);
+    _initializeDesktopIntegration();
     _loadCaptionMetrics();
   }
 
@@ -243,6 +256,65 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     if (!mounted || metrics == null) return;
     setState(() => _captionMetrics = metrics);
   }
+
+  /// 初始化 Windows 窗口控制与托盘。
+  ///
+  /// 失败不影响应用启动：托盘只是额外入口，主界面必须照常可用。
+  Future<void> _initializeDesktopIntegration() async {
+    if (!WindowService.isSupported) return;
+
+    // 关闭按钮的处理必须由原生侧转发过来，原因见 windows/runner/tray.h：
+    // 引擎的「最后一个窗口」判定被 just_audio_windows 的 MediaPlayer
+    // 额外创建的顶层 SMTC 窗口破坏，didRequestAppExit 永远不会被调用。
+    await _window.initialize();
+    _window.onCloseRequested = _handleCloseRequested;
+    await _window.setClosePolicy(hideOnClose: await _resolveHideOnClose());
+
+    // 托盘总开关关闭时完全不挂图标：既不建菜单，也不占通知区域。
+    // 关掉总开关的人要的就是「没有托盘」，这时候还留一个图标是最糟的体验。
+    if (!await TrayService.isTrayEnabled()) return;
+
+    final tray = TrayController(
+      player: _player,
+      auth: _auth,
+      tray: TrayService(),
+      window: _window,
+      onQuit: _quitApplication,
+    );
+    _tray = tray;
+    await tray.initialize();
+  }
+
+  /// 「点关闭按钮时是否隐藏到托盘」的最终判定。
+  ///
+  /// 两个设置共同决定，缺一不可：
+  /// - 托盘总开关关闭时，窗口一旦隐藏就**没有任何入口能恢复**（任务栏按钮
+  ///   也会随 SW_HIDE 消失），等于把应用关进了黑洞。所以此时强制不隐藏。
+  /// - 总开关打开时，才看「关闭窗口时最小化到托盘」这一项。
+  ///
+  /// 这个判断在启动、原生回调、didRequestAppExit 三处都要用，抽出来避免
+  /// 三份逻辑漂移。
+  Future<bool> _resolveHideOnClose() async {
+    if (!await TrayService.isTrayEnabled()) return false;
+    return WindowService.isCloseToTrayEnabled();
+  }
+
+  /// 原生侧的关闭按钮回调。
+  Future<void> _handleCloseRequested() async {
+    final hideOnClose = await _resolveHideOnClose();
+    debugPrint('[KA Music][window] close requested, hideOnClose=$hideOnClose');
+    if (hideOnClose) {
+      // 原生侧在发起这次回调时已经按当前策略判断过，这里再查一次以防
+      // 设置在这期间被改动。隐藏是无副作用的，重复调用也安全。
+      await _window.hide();
+      return;
+    }
+
+    // 退出前落盘：dispose 里的保存是 fire-and-forget，进程随后结束时会丢失。
+    // 这是「重开软件能接着播」的保证。原生侧有 3 秒兜底，正常情况下足够。
+    await _player.persistCurrentStateAndWait();
+    await _tray?.dispose();
+    await _window.close();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -451,6 +523,57 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     );
   }
 
+  /// 用户点了窗口的关闭按钮。
+  ///
+  /// 注意：Windows 上这个回调**不会**被调用 —— 引擎只在「进程内最后一个
+  /// 顶层窗口」关闭时才发退出询问，而 just_audio_windows 的 MediaPlayer
+  /// 会额外创建一个顶层 SMTC 窗口，使该判定永远为假。实际关闭处理见
+  /// [_handleCloseRequested]（由原生侧的 onCloseRequested 转发）。
+  ///
+  /// 保留这个覆写是为了兜住引擎确实发起询问的场景（例如将来修好了窗口
+  /// 计数，或加载音源之前就关窗），行为与 [_handleCloseRequested] 一致。
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (!WindowService.isSupported) {
+      return AppExitResponse.exit;
+    }
+
+    final hideOnClose = await _resolveHideOnClose();
+    if (hideOnClose) {
+      await _window.hide();
+      return AppExitResponse.cancel;
+    }
+
+    await _player.persistCurrentStateAndWait();
+    await _tray?.dispose();
+    return AppExitResponse.exit;
+  }
+
+  /// 真正退出应用（托盘的「退出」）。
+  ///
+  /// 与关闭按钮的区别：这里必须无条件退出，且不能被 didRequestAppExit 的
+  /// 设置再拦一次。因此先落盘、摘托盘，再销毁窗口让消息循环结束。
+  ///
+  /// 为什么不用 `exitApplication(AppExitType.required)`：实测从托盘回调里
+  /// 调用它会让进程以 0xC000041D（flutter_windows.dll 内的回调致命异常）
+  /// 崩掉。走「销毁窗口 → WM_DESTROY → PostQuitMessage」这条标准路径，
+  /// 退出码是干净的 0。
+  void _quitApplication() {
+    unawaited(_performQuit());
+  }
+
+  Future<void> _performQuit() async {
+    // 防重入：连点两次「退出」不应走两遍销毁流程。
+    if (_quitting) return;
+    _quitting = true;
+
+    await _player.persistCurrentStateAndWait();
+    await _tray?.dispose();
+
+    // 销毁窗口。runner 的 OnDestroy 会摘托盘并结束消息循环。
+    await _window.close();
+  }
+
   @override
   Widget build(BuildContext context) {
     _theme.applyOrientations(AdaptiveLayout.isTablet(context));
@@ -541,7 +664,6 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
                       child: MacosWindowFrame(child: background),
                     )
                   : background,
-            );
             );
           },
           home: ListenableSelector<bool>(

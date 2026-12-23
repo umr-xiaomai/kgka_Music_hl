@@ -2,8 +2,8 @@
 
 #include <optional>
 
-#include "caption.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "caption.h"
 #include "short_path.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -29,6 +29,23 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    this->Show();
+  });
+
+  // Flutter can complete the first frame before the "show window" callback is
+  // registered. The following call ensures a frame is pending to ensure the
+  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  flutter_controller_->ForceRedraw();
+
+  // 托盘在窗口创建完成后挂载：此时才拿得到确定的顶层 HWND，也才拿得到
+  // 引擎的 messenger。挂在 RegisterPlugins 之后，保证 Dart 侧第一次
+  // invokeMethod 时 channel 已就绪。
+  tray_ = std::make_unique<TrayHost>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+  window_host_ = std::make_unique<WindowHost>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+
   // 原生标题栏下沉。
   //
   // 只创建、不安装：是否真的去掉原生标题栏由「透明窗口顶栏」设置决定
@@ -45,15 +62,6 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger());
   short_path_->Install();
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
-  flutter_controller_->ForceRedraw();
-
   return true;
 }
 
@@ -61,15 +69,42 @@ void FlutterWindow::OnDestroy() {
   // 先释放通道：它持有 messenger 指针，必须在引擎销毁之前析构。
   short_path_ = nullptr;
 
+  // 先摘托盘：窗口销毁后再 Shell_NotifyIcon 会留下无法回收的僵尸图标。
+  if (tray_) {
+    tray_->Shutdown();
+    tray_.reset();
+  }
   // caption 持有 messenger 上的方法通道，必须在引擎销毁前释放，
   // 否则通道析构会访问已经销毁的引擎对象。
   caption_host_.reset();
+  window_host_.reset();
 
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::RestoreAndFocus() {
+  HWND handle = GetHandle();
+  if (handle == nullptr) {
+    return;
+  }
+
+  // 从最小化恢复用 SW_RESTORE；从隐藏（托盘）恢复用 SW_SHOW。
+  // SW_RESTORE 对已隐藏的窗口同样有效，两者可以统一用它。
+  if (::IsIconic(handle)) {
+    ::ShowWindow(handle, SW_RESTORE);
+  } else {
+    ::ShowWindow(handle, SW_SHOW);
+  }
+
+  // SetForegroundWindow 有前台锁限制：调用方进程不是前台进程时可能被拒绝。
+  // 先把它顶到 Z 序最前，能显著提高成功率的常见做法。
+  ::SetWindowPos(handle, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  ::SetForegroundWindow(handle);
 }
 
 LRESULT
@@ -86,10 +121,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  // 托盘先看：图标回调消息和它自己的菜单 WM_COMMAND 都在这里消化掉，
+  // 不能落到 DefWindowProc 之后。放在 HandleTopLevelWindowProc 之后是因为
+  // 引擎要先看到 WM_CLOSE，托盘菜单的命令 ID 与引擎无关、互不干扰。
+  if (tray_ && tray_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
+
   // 原生标题栏下沉：处理 WM_NCCALCSIZE（去 caption）、WM_NCHITTEST
   // （左右下缩放边框）与 WM_SIZE（最大化状态通知）。
   //
-  // 必须放在引擎之后：让插件仍有机会先看这些消息。
+  // 必须放在引擎之后、WM_CLOSE 之前：
+  //   * 放引擎之后 —— 让插件仍有机会先看这些消息；
+  //   * 放 WM_CLOSE 之前 —— 关闭消息不能在这里被吞掉。
   if (caption_host_) {
     if (const std::optional<LRESULT> result =
             caption_host_->HandleMessage(message, wparam, lparam)) {
@@ -97,9 +141,80 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  // 第二次启动时，新进程广播这条消息请我们把已存在的窗口唤到前台。
+  // 消息编号由字符串在运行时注册，两个进程拿到的是同一个值。
+  static const UINT activate_message =
+      ::RegisterWindowMessageW(L"kgka_music_hl_activate");
+  if (activate_message != 0 && message == activate_message) {
+    RestoreAndFocus();
+    return 0;
+  }
+
+  // 「退出」的兜底定时器到点：Dart 没能在期限内完成落盘并回调 close。
+  if (message == WM_TIMER && wparam == WindowHost::kQuitFallbackTimerId) {
+    if (window_host_) {
+      window_host_->OnQuitFallbackTimer();
+    }
+    return 0;
+  }
+
+  // 关闭按钮。
+  //
+  // 必须在引擎之前接管：引擎只在「进程最后一个顶层窗口」时才向 Dart 询问
+  // 是否退出，而 just_audio_windows 的 MediaPlayer 会额外产生一个顶层
+  // SMTC 窗口，使这个判定永远为假（详见 tray.h 的说明）。因此要不要退出、
+  // 退出前要不要落盘，全部由这里的 WindowHost 决定。
+  if (message == WM_CLOSE) {
+    if (window_host_ && window_host_->HandleClose()) {
+      return 0;
+    }
+  }
+
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
+      break;
+
+    // 把顶层窗口的显隐转发给 Flutter 的 view 子窗口。
+    //
+    // 为什么必须这么做
+    // ================
+    //
+    // 引擎里的 WindowsLifecycleManager 把「每个见过的顶层窗口」和「view 子窗口」
+    // 都记进 visible_windows_，只有该集合为空才对外报 AppLifecycleState.hidden
+    // （windows_lifecycle_manager.cc: UpdateState）。而 view 子窗口只在 view
+    // 析构时才被移出集合（flutter_windows_view.cc:124）—— 隐藏顶层窗口并不会
+    // 让它被移除。
+    //
+    // 后果：单靠 ShowWindow(SW_HIDE) 隐藏窗口，框架永远收不到 hidden，
+    // SchedulerBinding._framesEnabled 保持 true，scheduleFrame 照常调度，
+    // 于是「隐藏到托盘」后 GPU 仍在以 60fps 渲染。
+    //
+    // 本机实测（持续动画的探针应用，读 \GPU Engine(*)\Running Time）：
+    //   仅 SW_HIDE          GPU 忙 9.9 ms/8s，帧计数持续增长，lifecycle=null
+    //   转发后 SW_HIDE      GPU 忙 0 ms/8s，帧计数冻结，lifecycle=hidden
+    //
+    // 这正是 Flutter 为「外部窗口」提供的接口：让非 Flutter 窗口的消息并入
+    // 生命周期判定。官方文档 platform-integration/windows/extern_win 即此法。
+    case WM_SHOWWINDOW:
+      if (flutter_controller_ && flutter_controller_->view()) {
+        flutter_controller_->engine()->ProcessExternalWindowMessage(
+            flutter_controller_->view()->GetNativeWindow(), WM_SHOWWINDOW,
+            wparam, lparam);
+      }
+      break;
+
+    case WM_SIZE:
+      // 最小化同样要并入：否则「最小化到托盘」时框架仍以为窗口可见，
+      // 帧继续跑（实测最小化时 GPU 为 0 —— DWM 不合成 —— 但 CPU 与帧
+      // 调度都没有停下）。
+      if (flutter_controller_ && flutter_controller_->view()) {
+        flutter_controller_->engine()->ProcessExternalWindowMessage(
+            flutter_controller_->view()->GetNativeWindow(), WM_SIZE, wparam,
+            lparam);
+      }
       break;
   }
 

@@ -4935,6 +4935,22 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// 退出前把队列状态**等待写完**。
+  ///
+  /// 与 [persistCurrentStateSync] 的区别：那个是 fire-and-forget，进程随后
+  /// 结束时写入可能丢失；退出路径上必须等它落盘，否则「重开软件能接着播」
+  /// 不成立。保存失败不阻止退出 —— 宁可丢状态，也不能卡住进程。
+  Future<void> persistCurrentStateAndWait() async {
+    // 取消待触发的防抖保存，避免它在退出过程中再写一次。
+    _queueSaveTimer?.cancel();
+    _queueSaveTimer = null;
+    try {
+      await _persistQueueState();
+    } catch (error) {
+      debugPrint('[KA Music][playback] final state save failed: $error');
+    }
+  }
+
   /// 用服务端「继续播放」列表填充队列并定位到第一首（不自动播放）。
   void restoreFromServerQueue(List<Song> songs) {
     if (songs.isEmpty || currentSong != null || !canStartAutomatically) {

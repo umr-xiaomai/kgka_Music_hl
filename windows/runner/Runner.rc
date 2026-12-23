@@ -54,6 +54,10 @@ END
 // remains consistent on all systems.
 IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
 
+// 通知区域专用图标：圆角外区域透明，只含托盘会取用的小尺寸。
+// 由 tool/generate_tray_icon.py 生成，改 logo 后需要重新运行它。
+IDI_TRAY_ICON           ICON                    "resources\\tray_icon.ico"
+
 
 /////////////////////////////////////////////////////////////////////////////
 //

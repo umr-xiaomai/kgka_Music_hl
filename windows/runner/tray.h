@@ -1,0 +1,209 @@
+#ifndef RUNNER_TRAY_H_
+#define RUNNER_TRAY_H_
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "flutter/binary_messenger.h"
+#include "flutter/encodable_value.h"
+#include "flutter/method_channel.h"
+#include "flutter/standard_method_codec.h"
+
+// 通知区域（系统托盘）图标。
+//
+// 为什么自己写而不用 tray_manager 之类的插件
+// ==========================================
+//
+// 这个 runner 为了两件事本来就必须改原生代码：
+//
+//   1. 把顶层窗口的 WM_SHOWWINDOW / WM_SIZE 转发给 Flutter 的 view 子窗口。
+//      不转发的话，引擎永远认为 view 仍「可见」，框架收不到
+//      AppLifecycleState.hidden，帧调度不会停 —— 也就是「隐藏到托盘」后
+//      仍在满速渲染（详见 flutter_window.cpp 里的实测数据）。
+//   2. 命名互斥体单实例 + 广播激活消息（详见 main.cpp）。
+//
+// 既然必须动原生代码，再引入插件只为省几百行 C++ 并不划算：插件会把托盘、
+// 窗口、退出三件事拆散到两个包和一栈间接依赖里，新增依赖也不利于最小化
+// 改动。
+//
+// 职责边界
+// ========
+//
+// * 原生只做「系统集成」：挂图标、建菜单、弹菜单、把点击的 key 回传给 Dart。
+// * 菜单文案、可用性、勾选状态全部由 Dart 计算后下发；播放、收藏这类需要
+//   业务判断的动作也在 Dart 侧执行。原生不复制任何业务逻辑，也就不会有
+//   两份状态需要同步。
+//
+// 健壮性
+// ======
+//
+// * 图标从 exe 自身资源加载（IDI_TRAY_ICON），不依赖运行时文件路径，
+//   不受安装目录、工作目录、中文路径影响。
+// * 监听系统广播的 "TaskbarCreated"：资源管理器重启后通知区域会被清空，
+//   不自行补挂的话图标就永久消失。
+class TrayIcon {
+ public:
+  // 用户点了某个菜单项；参数是 Dart 下发菜单时给该项的 key。
+  using MenuClickCallback = std::function<void(const std::string&)>;
+
+  // 左键单击托盘图标（约定为「显示主界面」）。
+  using ActivateCallback = std::function<void()>;
+
+  TrayIcon();
+  ~TrayIcon();
+
+  TrayIcon(const TrayIcon&) = delete;
+  TrayIcon& operator=(const TrayIcon&) = delete;
+
+  // 挂上托盘图标。window 接收托盘回调消息（顶层窗口铺）。
+  // 重复调用安全：已存在时仅更新。
+  bool Install(HWND window);
+
+  // 移除托盘图标。退出前必须调用，否则任务栏会残留一个死图标，
+  // 直到用户把鼠标划过它才消失。
+  void Remove();
+
+  void SetToolTip(const std::wstring& tooltip);
+
+  struct MenuEntry {
+    std::string key;
+    std::wstring label;
+    // "normal" | "separator" | "checkbox"
+    std::string type;
+    bool checked = false;
+    bool enabled = true;
+  };
+
+  // 用 Dart 下发的条目重建右键菜单。
+  void SetMenuItems(std::vector<MenuEntry> items);
+
+  // 在鼠标位置弹出右键菜单。
+  void ShowContextMenu();
+
+  void set_menu_click_callback(MenuClickCallback callback) {
+    menu_click_callback_ = std::move(callback);
+  }
+  void set_activate_callback(ActivateCallback callback) {
+    activate_callback_ = std::move(callback);
+  }
+
+  // 处理发给托盘图标的消息；归属本对象的调用返回 true 表示「已消费」。
+  bool HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+
+ private:
+  void AddOrUpdateIcon();
+  void DestroyMenu();
+
+  HWND window_ = nullptr;
+  HICON icon_ = nullptr;
+  HMENU menu_ = nullptr;
+  bool installed_ = false;
+
+  // 图标上的鼠标事件以这个自定义消息送到 window_。
+  static constexpr UINT kTrayCallbackMessage = WM_APP + 1;
+
+  // 任务栏重建时系统广播的消息编号，每个会话不同，运行时查询。
+  UINT taskbar_created_message_ = 0;
+
+  std::vector<MenuEntry> items_;
+  MenuClickCallback menu_click_callback_;
+  ActivateCallback activate_callback_;
+};
+
+// 把 TrayIcon 接到 Flutter 引擎上：
+//   * 向 Dart 暴露 MethodChannel "kgka_music_hl/tray"
+//   * 把原生侧的用户操作以 onMenuCommand / onActivate 回推给 Dart
+//
+// 只依赖 BinaryMessenger，不依赖 PluginRegistrarWindows —— 这个对象由
+// runner 自己持有（见 FlutterWindow），生命周期跟着窗口走。
+class TrayHost {
+ public:
+  TrayHost(HWND window, flutter::BinaryMessenger* messenger);
+  ~TrayHost();
+
+  TrayHost(const TrayHost&) = delete;
+  TrayHost& operator=(const TrayHost&) = delete;
+
+  // 顶层窗口的消息从这里进来；返回 true 表示已经消费。
+  bool HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+
+  // 退出前摘掉托盘图标，避免任务栏残留死图标。
+  void Shutdown();
+
+ private:
+  void HandleMethodCall(
+      const flutter::MethodCall<flutter::EncodableValue>& method_call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  void InvokeDart(const char* method);
+  void InvokeDart(const char* method, const std::string& argument);
+
+  HWND window_ = nullptr;
+  std::unique_ptr<TrayIcon> tray_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+};
+
+// 向 Dart 暴露主窗口的显示/隐藏控制（MethodChannel "kgka_music_hl/window"）。
+//
+// 为什么需要：Flutter 在 Windows 上没有 SystemNavigator.pop 的实现，
+// 所以要「关闭窗口但保持进程与播放」只能自己实现。
+//
+// 「点关闭按钮时怎么办」由 Dart 通过 setClosePolicy 下发（见 HandleClose）。
+class WindowHost {
+ public:
+  WindowHost(HWND window, flutter::BinaryMessenger* messenger);
+  ~WindowHost();
+
+  WindowHost(const WindowHost&) = delete;
+  WindowHost& operator=(const WindowHost&) = delete;
+
+  // 处理 WM_CLOSE。
+  //
+  // 返回 true 表示已经接管（消息不要再往下传）。
+  //
+  // 为什么不交给引擎的 AppLifecycleManager 去问框架
+  // ==============================================
+  //
+  // 引擎只在「这是进程内最后一个顶层窗口」时才通过 System.requestAppExit
+  // 询问 Dart（windows_lifecycle_manager.cc: IsLastWindowOfProcess）。
+  // 而 just_audio_windows 的 WinRT MediaPlayer 会额外创建一个顶层窗口
+  // 「MediaPlayer SMTC window - {...}」——一旦加载过音源它就在，于是引擎
+  // 永远认为还有别的窗口，**从不**发出退出询问：实测 didRequestAppExit
+  // 一次都没被调用，窗口直接关掉、进程直接退出。
+  //
+  // 所以关闭语义必须由 runner 自己决定，不能依赖引擎的窗口计数。
+  bool HandleClose();
+
+  // 给「退出」路径的兜底定时器用：到点仍未收到 Dart 的 close，就强制销毁窗口，
+  // 避免用户面对一个关不掉的窗口。
+  void OnQuitFallbackTimer();
+
+  // 兜底定时器 ID。runner 的窗口过程按它识别自家的 WM_TIMER。
+  // 用固定 ID 而不是 SetTimer 返回值：这个窗口只用一个定时器。
+  static constexpr UINT_PTR kQuitFallbackTimerId = 0xC1;
+
+ private:
+  void HandleMethodCall(
+      const flutter::MethodCall<flutter::EncodableValue>& method_call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  HWND window_ = nullptr;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+
+  // 关闭窗口时是否隐藏到托盘而不是退出。由 Dart 的持久化设置同步过来。
+  bool hide_on_close_ = false;
+
+  // 「退出」已交由 Dart 处理，正在等待它调用 close。
+  bool awaiting_dart_quit_ = false;
+
+  static constexpr UINT kQuitFallbackDelayMs = 3000;
+};
+
+#endif  // RUNNER_TRAY_H_
