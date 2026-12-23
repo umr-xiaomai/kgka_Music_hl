@@ -1,15 +1,11 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 
-import '../../services/cover_service.dart';
-import '../../services/netease_image_provider.dart';
+import 'artwork.dart';
 
 /// 把颜色滤镜与高斯模糊一次性烘焙进缓存图片的全屏背景图。
 ///
@@ -18,9 +14,7 @@ import '../../services/netease_image_provider.dart';
 ///   过渡期间每帧都会被重新离屏合成，真机（Impeller）实测单帧 30~50ms；
 /// - `Paint.colorFilter` / `Paint.imageFilter` 在动画中虽然很快，但真机
 ///   上图片图层销毁时仍会出现约 50ms 的 raster 尖峰；
-/// - 背景封面在播放期间是静态的，把去饱和 + 模糊预烘焙成一张小图后，
-///   动画期间每帧只绘制一张普通贴图（约 2~4ms），且与原
-///   `ImageFiltered` + `ColorFiltered` 的视觉效果一致。
+/// - 背景静止时只绘制一张预烘焙图。换曲的短暂过渡直接混合两张贴图。
 class BakedCoverImage extends StatefulWidget {
   const BakedCoverImage({
     super.key,
@@ -47,8 +41,22 @@ class BakedCoverImage extends StatefulWidget {
   State<BakedCoverImage> createState() => _BakedCoverImageState();
 }
 
-class _BakedCoverImageState extends State<BakedCoverImage> {
+class _BakedCoverImageState extends State<BakedCoverImage>
+    with SingleTickerProviderStateMixin {
   ui.Image? _image;
+  ui.Image? _previous;
+  String? _displayedUrl;
+  late final _fade =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 240),
+        value: 1,
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.completed) {
+          _disposeAfterFrame(_previous);
+          _previous = null;
+        }
+      });
   int _generation = 0;
 
   @override
@@ -72,6 +80,8 @@ class _BakedCoverImageState extends State<BakedCoverImage> {
   @override
   void dispose() {
     _generation++;
+    _fade.dispose();
+    _disposeAfterFrame(_previous);
     final old = _image;
     _image = null;
     _disposeAfterFrame(old);
@@ -82,13 +92,30 @@ class _BakedCoverImageState extends State<BakedCoverImage> {
       '${widget.url}|${widget.decodeWidth}x${widget.decodeHeight}'
       '|${widget.blurSigma.toStringAsFixed(2)}|${widget.colorFilter}';
 
+  void _show(ui.Image? image) {
+    final old = _image;
+    final animate =
+        old != null &&
+        image != null &&
+        _displayedUrl != widget.url &&
+        !MediaQuery.disableAnimationsOf(context);
+    _disposeAfterFrame(_previous);
+    _previous = animate ? old : null;
+    _image = image;
+    _displayedUrl = widget.url;
+    if (animate) {
+      _fade.forward(from: 0);
+    } else {
+      _fade.value = 1;
+      _disposeAfterFrame(old);
+    }
+  }
+
   void _load() {
     final generation = ++_generation;
     final cached = _BakedCoverCache.peek(_cacheKey);
     if (cached != null) {
-      final old = _image;
-      _image = cached;
-      _disposeAfterFrame(old);
+      _show(cached);
       return;
     }
     final url = widget.url;
@@ -112,13 +139,12 @@ class _BakedCoverImageState extends State<BakedCoverImage> {
           image.dispose();
           return;
         }
-        setState(() {
-          final old = _image;
-          _image = image;
-          _disposeAfterFrame(old);
-        });
+        setState(() => _show(image));
       } catch (_) {
-        // 加载或烘焙失败时保持空白，由外层渐变兜底背景显示。
+        // 新曲缺图时不能一直显示上一首。
+        if (mounted && generation == _generation && _image != null) {
+          setState(() => _show(null));
+        }
       }
     }());
   }
@@ -139,6 +165,8 @@ class _BakedCoverImageState extends State<BakedCoverImage> {
       child: CustomPaint(
         painter: _BakedCoverPainter(
           image: image,
+          previous: _previous,
+          fade: _fade,
           fit: widget.fit,
           filterQuality: widget.filterQuality,
         ),
@@ -148,23 +176,38 @@ class _BakedCoverImageState extends State<BakedCoverImage> {
 }
 
 class _BakedCoverPainter extends CustomPainter {
-  const _BakedCoverPainter({
+  _BakedCoverPainter({
     required this.image,
+    required this.previous,
+    required this.fade,
     required this.fit,
     required this.filterQuality,
-  });
+  }) : super(repaint: fade);
 
   final ui.Image image;
+  final ui.Image? previous;
+  final Animation<double> fade;
   final BoxFit fit;
   final FilterQuality filterQuality;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
+    final progress = Curves.easeOut.transform(fade.value);
+    if (progress < 1 && previous != null) {
+      paintImage(
+        canvas: canvas,
+        rect: Offset.zero & size,
+        image: previous!,
+        fit: fit,
+        filterQuality: filterQuality,
+      );
+    }
     paintImage(
       canvas: canvas,
       rect: Offset.zero & size,
       image: image,
+      opacity: progress,
       fit: fit,
       filterQuality: filterQuality,
     );
@@ -231,7 +274,7 @@ Future<ui.Image> _bakeCover({
   required double blurSigma,
   required ColorFilter? colorFilter,
 }) async {
-  final provider = _resolveProvider(url, decodeWidth, decodeHeight);
+  final provider = Artwork.provider(url, decodeWidth, decodeHeight);
   final imageInfo = await _firstImageInfo(provider);
   final source = imageInfo.image.clone();
   try {
@@ -244,39 +287,6 @@ Future<ui.Image> _bakeCover({
     source.dispose();
     imageInfo.dispose();
   }
-}
-
-ImageProvider _resolveProvider(String url, int decodeWidth, int decodeHeight) {
-  if (!kIsWeb && url.startsWith('content://')) {
-    final targetPx = (decodeWidth > decodeHeight ? decodeWidth : decodeHeight)
-        .clamp(128, 720);
-    return ResizeImage(
-      _AndroidContentAlbumArtProvider(uri: url, sizePx: targetPx),
-      width: decodeWidth,
-      height: decodeHeight,
-    );
-  }
-  if (!kIsWeb && url.startsWith('file://')) {
-    return ResizeImage(
-      FileImage(File.fromUri(Uri.parse(url))),
-      width: decodeWidth,
-      height: decodeHeight,
-    );
-  }
-  final targetSize = decodeWidth / 2;
-  final resolvedUrl = CoverService.sized(url, targetSize) ?? url;
-  if (CoverService.isNeteaseImage(resolvedUrl)) {
-    return ResizeImage.resizeIfNeeded(
-      decodeWidth,
-      decodeHeight,
-      NeteaseImageProvider(resolvedUrl),
-    );
-  }
-  return ResizeImage(
-    NetworkImage(resolvedUrl),
-    width: decodeWidth,
-    height: decodeHeight,
-  );
 }
 
 Future<ImageInfo> _firstImageInfo(ImageProvider provider) {
@@ -318,6 +328,7 @@ Future<ui.Image> _bakeImage(
     paint.imageFilter = ui.ImageFilter.blur(
       sigmaX: blurSigma,
       sigmaY: blurSigma,
+      tileMode: ui.TileMode.clamp,
     );
   }
   canvas.drawImage(source, Offset.zero, paint);
@@ -327,64 +338,4 @@ Future<ui.Image> _bakeImage(
   } finally {
     picture.dispose();
   }
-}
-
-/// Android 本地音乐 `content://` 专辑封面的 ImageProvider，供全屏模糊背景复用。
-class _AndroidContentAlbumArtProvider
-    extends ImageProvider<_AndroidContentAlbumArtProvider> {
-  const _AndroidContentAlbumArtProvider({
-    required this.uri,
-    required this.sizePx,
-  });
-
-  static const _channel = MethodChannel('kgka_music_hl/local_music');
-
-  final String uri;
-  final int sizePx;
-
-  @override
-  Future<_AndroidContentAlbumArtProvider> obtainKey(
-    ImageConfiguration configuration,
-  ) {
-    return SynchronousFuture<_AndroidContentAlbumArtProvider>(this);
-  }
-
-  @override
-  ImageStreamCompleter loadImage(
-    _AndroidContentAlbumArtProvider key,
-    ImageDecoderCallback decode,
-  ) {
-    return MultiFrameImageStreamCompleter(
-      codec: _loadAsync(key, decode),
-      scale: 1.0,
-      debugLabel: key.uri,
-    );
-  }
-
-  Future<ui.Codec> _loadAsync(
-    _AndroidContentAlbumArtProvider key,
-    ImageDecoderCallback decode,
-  ) async {
-    final albumId = int.tryParse(key.uri.split('/').last);
-    if (albumId == null || albumId <= 0) {
-      throw StateError('Invalid album art URI: ${key.uri}');
-    }
-    final bytes = await _channel.invokeMethod<Uint8List>(
-      'getAlbumArt',
-      {'albumId': albumId, 'sizePx': key.sizePx},
-    );
-    if (bytes == null || bytes.isEmpty) {
-      throw StateError('Empty album art for ${key.uri}');
-    }
-    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is _AndroidContentAlbumArtProvider &&
-      other.uri == uri &&
-      other.sizePx == sizePx;
-
-  @override
-  int get hashCode => Object.hash(uri, sizePx);
 }

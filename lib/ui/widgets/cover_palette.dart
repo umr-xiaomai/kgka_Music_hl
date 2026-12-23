@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/cover_service.dart';
 import '../../services/netease_image_provider.dart';
+import 'artwork.dart';
 
 /// 从封面图提取代表色（偏向中间调的平均色），用于让卡片背景随封面变色。
 class CoverPalette {
@@ -17,8 +18,10 @@ class CoverPalette {
   static const _maxCacheEntries = 200;
 
   /// 提取封面主色；加载失败或不支持的地址返回 null。
-  static Future<Color?> colorFor(String? url) {
-    if (url == null || url.isEmpty || url.startsWith('content://')) {
+  static Future<Color?> colorFor(String? url, {int? thumbnailPixels}) {
+    if (url == null ||
+        url.isEmpty ||
+        (url.startsWith('content://') && thumbnailPixels == null)) {
       return Future.value(null);
     }
     final hit = _cache.remove(url);
@@ -27,7 +30,7 @@ class CoverPalette {
       return hit;
     }
     late final Future<Color?> future;
-    future = _extract(url).then((color) {
+    future = _extract(url, thumbnailPixels).then((color) {
       if (color == null && identical(_cache[url], future)) {
         // 瞬时网络/解码失败不永久缓存 null，允许后续重试。
         _cache.remove(url);
@@ -52,18 +55,20 @@ class CoverPalette {
     return NetworkImage(resolved);
   }
 
-  static Future<Color?> _extract(String url) {
+  static Future<Color?> _extract(String url, int? thumbnailPixels) {
     final completer = Completer<Color?>();
     // 只取 64px 缩略图做取色：避免为了一张卡片的主色解码整张原图，
     // 否则封面较大时会占满图片缓存并造成掉帧。
     final ImageStream stream;
     try {
-      final provider = ResizeImage(
-        _baseProvider(url),
-        width: 64,
-        height: 64,
-        policy: ResizeImagePolicy.fit,
-      );
+      final provider = thumbnailPixels != null
+          ? Artwork.provider(url, thumbnailPixels, thumbnailPixels)
+          : ResizeImage(
+              _baseProvider(url),
+              width: 64,
+              height: 64,
+              policy: ResizeImagePolicy.fit,
+            );
       stream = provider.resolve(const ImageConfiguration());
     } catch (_) {
       return Future<Color?>.value(null);

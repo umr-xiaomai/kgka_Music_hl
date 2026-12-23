@@ -44,6 +44,8 @@ class _SongArtworkState extends State<SongArtwork> {
   void didUpdateWidget(covariant SongArtwork oldWidget) {
     super.didUpdateWidget(oldWidget);
     final songChanged =
+        oldWidget.song.source != widget.song.source ||
+        oldWidget.song.albumAudioId != widget.song.albumAudioId ||
         oldWidget.song.hash != widget.song.hash ||
         oldWidget.song.id != widget.song.id ||
         oldWidget.song.coverUrl != widget.song.coverUrl;
@@ -59,7 +61,13 @@ class _SongArtworkState extends State<SongArtwork> {
     final url = await CoverService.instance.resolve(song);
     if (!mounted || url == null || url.isEmpty) return;
     // 期间切歌了就丢弃这次结果，避免封面错位。
-    if (widget.song.hash != song.hash || widget.song.id != song.id) return;
+    if (widget.song.source != song.source ||
+        widget.song.albumAudioId != song.albumAudioId ||
+        widget.song.hash != song.hash ||
+        widget.song.id != song.id ||
+        widget.song.coverUrl != song.coverUrl) {
+      return;
+    }
     setState(() => _url = url);
   }
 

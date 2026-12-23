@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/cover_service.dart';
+import '../../services/netease_image_provider.dart';
 import 'retryable_network_image.dart';
 
 class Artwork extends StatelessWidget {
@@ -21,6 +23,25 @@ class Artwork extends StatelessWidget {
   final double size;
   final double borderRadius;
   final IconData icon;
+
+  /// 与封面组件共用解码尺寸和 ImageCache 键，取色不另发一次缩略图请求。
+  static ImageProvider provider(String url, int width, int height) {
+    final ImageProvider source;
+    if (!kIsWeb && url.startsWith('content://')) {
+      final albumId = int.tryParse(url.split('/').last);
+      if (albumId == null || albumId <= 0) {
+        throw const FormatException('无效的专辑封面');
+      }
+      source = _ContentAlbumArtProvider(albumId: albumId, sizePx: width);
+    } else if (!kIsWeb && url.startsWith('file://')) {
+      source = FileImage(File.fromUri(Uri.parse(url)));
+    } else if (CoverService.isNeteaseImage(url)) {
+      source = NeteaseImageProvider(CoverService.sized(url, width / 2) ?? url);
+    } else {
+      source = NetworkImage(url);
+    }
+    return ResizeImage.resizeIfNeeded(width, height, source);
+  }
 
   @override
   Widget build(BuildContext context) {
