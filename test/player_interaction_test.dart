@@ -13,7 +13,6 @@ import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
-import 'package:kgka_music_hl/ui/widgets/song_artwork.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioHandler extends MusicAudioHandler {
@@ -349,7 +348,10 @@ void main() {
     );
     expect(find.byType(PageView), findsNothing);
     expect(find.byType(LyricView), findsOneWidget);
-    final artwork = tester.getRect(find.byType(SongArtwork).first);
+    // 横屏左栏封面用 Key 定位，而不是绑死具体的封面组件类型：
+    // 封面组件在 SongArtwork / CrossfadeArtwork 之间换过，布局断言不该
+    // 因为换了个实现就失败。
+    final artwork = tester.getRect(find.byKey(PlayerPage.landscapeCoverKey));
     final lyric = tester.getRect(find.byType(LyricView));
     expect(artwork.center.dx, lessThan(422));
     expect(lyric.center.dx, greaterThan(422));

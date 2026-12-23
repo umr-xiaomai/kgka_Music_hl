@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
-import '../widgets/song_artwork.dart';
+import '../widgets/crossfade_artwork.dart';
 import '../widgets/status_bar_overlay.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -45,6 +45,13 @@ class PlayerPage extends StatefulWidget {
     this.onClose,
     this.transition,
   });
+
+  /// 横屏左栏大封面的稳定标识。
+  ///
+  /// 横屏这一处封面没有 Hero 包着（它不在 Hero 飞行的两端之间），
+  /// 测试要定位它就只能靠类型或 Key。类型会随实现变更（SongArtwork ↔
+  /// CrossfadeArtwork），所以给一个明确的 Key，让布局测试不绑死实现。
+  static const Key landscapeCoverKey = ValueKey('player_landscape_cover');
 
   final PlayerController player;
   final AuthController auth;
@@ -498,7 +505,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
         backgroundColor: Colors.black,
         body: Stack(
           children: [
-            _ArtworkBackground(song: widget.song),
+            ArtworkBackground(song: widget.song),
             SafeArea(
               // 横屏时同样需要处理顶部状态栏和底部系统导航栏（如车机空调控制栏）的遮挡。
               // 竖屏已由外层 Scaffold 处理，这里对所有方向统一保留 SafeArea。
@@ -697,49 +704,191 @@ String _lyricDisplayModeLabel(_LyricDisplayMode mode) {
   };
 }
 
-class _ArtworkBackground extends StatefulWidget {
-  const _ArtworkBackground({required this.song});
+/// 播放页背景：封面 + 可调模糊 + 切歌交叉淡化。
+///
+/// 三层职责分离：
+/// 1. **模糊**来自设置项 [ThemeController.playerBackgroundBlur]（0~80px，
+///    刻度 5）。0 表示完全不处理——此时烘焙阶段直接跳过模糊滤镜。
+/// 2. **过渡**在切歌时让新旧两张背景交叉淡化（与封面过渡同时起步，300ms）。
+/// 3. **烘焙**沿用 [BakedCoverImage]：去饱和与模糊一次性烘进缓存图，
+///    过渡期间每帧只绘制普通贴图，不再逐帧建全屏离屏层。
+///
+/// 公开而不是私有，是为了能单独做 widget 测试（过渡时序是纯时间逻辑，
+/// 测它比测整个播放页轻得多）。
+class ArtworkBackground extends StatefulWidget {
+  const ArtworkBackground({super.key, required this.song});
 
   final Song song;
 
   @override
-  State<_ArtworkBackground> createState() => _ArtworkBackgroundState();
+  State<ArtworkBackground> createState() => _ArtworkBackgroundState();
 }
 
-class _ArtworkBackgroundState extends State<_ArtworkBackground> {
-  /// 背景封面：自带封面按 360px 取图；缺封面时由 CoverService 补取后刷新。
+class _ArtworkBackgroundState extends State<ArtworkBackground>
+    with SingleTickerProviderStateMixin {
+  /// 过渡总时长（按「有效帧时间」累加，不受卡顿影响）。
+  static const Duration _duration = Duration(milliseconds: 300);
+
+  /// 单帧最多推进多少动画时间。
+  ///
+  /// 切歌那一帧通常很重（解码新封面、写队列快照、切音源），实测单帧可卡
+  /// 200~300ms。若按墙上时钟推进，300ms 的动画会在两帧内跳到终点，看上去
+  /// 就是硬切。把步长封顶后，卡顿时动画总时长被拉长，但一定看得见。
+  static const Duration _maxFrameStep = Duration(milliseconds: 33);
+
+  /// 背景封面：自带封面直接取；缺封面时由 CoverService 补取后刷新。
   String? _coverUrl;
+
+  /// 上一首歌的封面，叠加在下层淡出。
+  String? _previousUrl;
+
+  late final Ticker _ticker;
+
+  /// 已推进的动画时间（0 表示刚开始，[_duration] 表示过渡走完）。
+  Duration _elapsed = _duration;
+
+  /// Ticker 上一帧的时间戳；null 表示刚开始或已停止。
+  Duration? _tickerStartElapsed;
+
+  /// 发起补取时的歌曲标识，用来丢弃过期结果。
+  String? _resolvingSongKey;
 
   @override
   void initState() {
     super.initState();
-    _coverUrl = widget.song.coverUrl;
+    _coverUrl = CoverService.instance.resolveSync(widget.song);
+    _ticker = createTicker(_onTick);
+    ThemeController.instance.addListener(_onThemeChanged);
     unawaited(_resolveCover());
   }
 
+  @override
+  void dispose() {
+    _ticker.dispose();
+    ThemeController.instance.removeListener(_onThemeChanged);
+    super.dispose();
+  }
+
+  /// 0.0 ~ 1.0 的进度（已套缓动）。
+  double get _t {
+    if (_elapsed >= _duration) return 1.0;
+    if (_elapsed <= Duration.zero) return 0.0;
+    return Curves.easeOutCubic.transform(
+      _elapsed.inMicroseconds / _duration.inMicroseconds,
+    );
+  }
+
+  void _onTick(Duration elapsed) {
+    // 按 delta 推进，但把单帧步长封顶：卡顿帧不会吃掉动画。
+    final delta = _tickerStartElapsed == null
+        ? Duration.zero
+        : elapsed - _tickerStartElapsed!;
+    _tickerStartElapsed = elapsed;
+
+    final step = delta > _maxFrameStep ? _maxFrameStep : delta;
+    final next = _elapsed + step;
+    if (next >= _duration) {
+      setState(() {
+        _elapsed = _duration;
+        // 动画走完：旧图已完全透明，释放掉。
+        _previousUrl = null;
+      });
+      _ticker.stop();
+      _tickerStartElapsed = null;
+      return;
+    }
+    setState(() => _elapsed = next);
+  }
+
+  /// 开始一次 300ms 过渡（新旧背景同时交叉淡化）。
+  void _startFade() {
+    _elapsed = Duration.zero;
+    _tickerStartElapsed = null;
+    if (!_ticker.isActive) _ticker.start();
+  }
+
+  /// 背景模糊半径与过渡开关来自 [ThemeController]，设置页改动后需要重建。
+  void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  static String _songKey(Song song) => '${song.hash}|${song.id}';
+
   Future<void> _resolveCover() async {
-    if (_coverUrl != null && _coverUrl!.isNotEmpty) return;
     final song = widget.song;
-    final url = await CoverService.instance.resolve(song);
-    if (!mounted || url == null || url.isEmpty) return;
-    if (widget.song.hash != song.hash || widget.song.id != song.id) return;
-    setState(() => _coverUrl = url);
+    final key = _songKey(song);
+    _resolvingSongKey = key;
+
+    if (song.coverUrl != null && song.coverUrl!.isNotEmpty) return;
+    final cached = CoverService.instance.resolveSync(song);
+    if (cached != null) {
+      if (mounted && _resolvingSongKey == key) {
+        setState(() => _coverUrl = cached);
+      }
+      return;
+    }
+    // 已确认没有封面：不再重试。
+    if (CoverService.instance.isKnownMissingCover(song)) return;
+
+    while (mounted && _resolvingSongKey == key) {
+      final url = await CoverService.instance.resolve(song);
+      if (!mounted || _resolvingSongKey != key) return;
+
+      if (url != null && url.isNotEmpty) {
+        _applyResolved(url);
+        return;
+      }
+      if (CoverService.instance.isKnownMissingCover(song)) return;
+      // 仍是网络问题：resolve 内部已退避过，这里只做短暂间隔。
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  /// 补取成功：从占位淡入新封面。
+  void _applyResolved(String url) {
+    if (!ThemeController.instance.coverCrossfadeEnabled) {
+      setState(() => _coverUrl = url);
+      return;
+    }
+    setState(() {
+      _previousUrl = _coverUrl;
+      _coverUrl = url;
+    });
+    _startFade();
   }
 
   @override
-  void didUpdateWidget(covariant _ArtworkBackground oldWidget) {
+  void didUpdateWidget(covariant ArtworkBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.song.hash != widget.song.hash ||
-        oldWidget.song.id != widget.song.id ||
-        oldWidget.song.coverUrl != widget.song.coverUrl) {
-      _coverUrl = widget.song.coverUrl;
-      unawaited(_resolveCover());
+    if (oldWidget.song.hash == widget.song.hash &&
+        oldWidget.song.id == widget.song.id &&
+        oldWidget.song.coverUrl == widget.song.coverUrl) {
+      return;
     }
+
+    final next =
+        widget.song.coverUrl ?? CoverService.instance.resolveSync(widget.song);
+    if (!ThemeController.instance.coverCrossfadeEnabled) {
+      // 功能关闭：即时切换，不留动画。
+      _coverUrl = next;
+      _previousUrl = null;
+      _elapsed = _duration;
+      _ticker.stop();
+      _tickerStartElapsed = null;
+    } else {
+      // 旧图留在下层淡出，新图（或占位）叠在上面淡入。
+      _previousUrl = _coverUrl;
+      _coverUrl = next;
+      // 切歌过渡：新旧背景与封面同时开始交叉淡化。
+      _startFade();
+    }
+    unawaited(_resolveCover());
   }
 
   @override
   Widget build(BuildContext context) {
-    final coverUrl = _coverUrl;
+    final t = _t;
+    final previous = _previousUrl;
 
     return RepaintBoundary(
       child: ExcludeSemantics(
@@ -748,36 +897,27 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
           children: [
             // 始终显示渐变兜底背景，避免封面加载期间出现纯黑背景
             const _FallbackBackground(),
-            if (coverUrl != null)
-              ClipRect(
-                child: Builder(
-                  builder: (context) {
-                    final liquidGlass =
-                        ThemeController.instance.liquidGlassEnabled;
-                    // 模糊半径换算到烘焙图尺寸：原 ImageFiltered 的 sigma 26
-                    // 是逻辑像素，封面按长边铺满屏幕，对应到烘焙图上的半径
-                    // 约为 26 * 烘焙尺寸 / 屏幕长边（手机竖屏约 11.7）。
-                    final maxDimension = MediaQuery.sizeOf(context).longestSide;
-                    final decodeSize = liquidGlass ? 360 : 720;
-                    final bakeSigma = liquidGlass && maxDimension > 0
-                        ? 26 * decodeSize / maxDimension
-                        : 0.0;
-                    return BakedCoverImage(
-                      url: coverUrl,
-                      decodeWidth: decodeSize,
-                      decodeHeight: decodeSize,
-                      blurSigma: bakeSigma,
-                      colorFilter: const ColorFilter.mode(
-                        Color(0xFF73777D),
-                        BlendMode.saturation,
-                      ),
-                      filterQuality: liquidGlass
-                          ? FilterQuality.low
-                          : FilterQuality.medium,
-                    );
-                  },
+            Stack(
+              fit: StackFit.expand,
+              children: [
+                // 下层：旧封面淡出。
+                if (previous != null && t < 1.0)
+                  Opacity(
+                    opacity: 1.0 - t,
+                    child: _BakedBackgroundLayer(url: previous),
+                  ),
+                // 上层：新封面（或占位）淡入。
+                //
+                // 刚起步时 t 为 0，但**不能**因此不构建这一层：
+                // `RenderOpacity.paintsChild` 在 alpha 为 0 时本就不绘制，
+                // 合成成本为零；而不构建会让新封面图连加载都不开始，等淡入
+                // 起步时图还没解码好。
+                Opacity(
+                  opacity: t,
+                  child: _BakedBackgroundLayer(url: _coverUrl),
                 ),
-              ),
+              ],
+            ),
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -794,6 +934,44 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
             ColoredBox(color: Colors.black.withValues(alpha: .06)),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 单层背景图：按设置项的模糊半径烘焙，[url] 为空时不画（由兜底渐变显示）。
+class _BakedBackgroundLayer extends StatelessWidget {
+  const _BakedBackgroundLayer({required this.url});
+
+  final String? url;
+
+  @override
+  Widget build(BuildContext context) {
+    final coverUrl = url;
+    if (coverUrl == null || coverUrl.isEmpty) return const SizedBox.shrink();
+
+    final blur = ThemeController.instance.playerBackgroundBlur;
+    // 模糊半径是**屏幕逻辑像素**，而烘焙发生在固定尺寸的小图上。
+    // 封面按长边铺满屏幕，所以换算系数是 烘焙尺寸 / 屏幕长边。
+    final maxDimension = MediaQuery.sizeOf(context).longestSide;
+    // 有模糊时细节本来就看不清，用 360 的小图烘焙，省内存也省解码；
+    // 不模糊时保留 720，否则放大会糊。
+    final decodeSize = blur > 0 ? 360 : 720;
+    final bakeSigma = blur > 0 && maxDimension > 0
+        ? blur * decodeSize / maxDimension
+        : 0.0;
+
+    return ClipRect(
+      child: BakedCoverImage(
+        url: coverUrl,
+        decodeWidth: decodeSize,
+        decodeHeight: decodeSize,
+        blurSigma: bakeSigma,
+        colorFilter: const ColorFilter.mode(
+          Color(0xFF73777D),
+          BlendMode.saturation,
+        ),
+        filterQuality: blur > 0 ? FilterQuality.low : FilterQuality.medium,
       ),
     );
   }
@@ -1183,7 +1361,8 @@ class _LandscapeArtworkShowcaseState extends State<_LandscapeArtworkShowcase> {
                     borderRadius: BorderRadius.circular(
                       widget.compact ? 15 : 21,
                     ),
-                    child: SongArtwork(
+                    child: CrossfadeArtwork(
+                      key: PlayerPage.landscapeCoverKey,
                       song: widget.song,
                       size: double.infinity,
                       borderRadius: widget.compact ? 15 : 21,
@@ -1871,7 +2050,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
                   borderRadius: BorderRadius.circular(artworkRadius),
                   child: Hero(
                     tag: 'player_cover',
-                    child: SongArtwork(
+                    child: CrossfadeArtwork(
                       song: widget.song,
                       size: double.infinity,
                       borderRadius: artworkRadius,
@@ -1940,7 +2119,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
               borderRadius: BorderRadius.circular(12),
               child: Hero(
                 tag: 'player_cover',
-                child: SongArtwork(
+                child: CrossfadeArtwork(
                   song: widget.song,
                   size: double.infinity,
                   borderRadius: 12,

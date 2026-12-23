@@ -292,6 +292,31 @@ class AppearanceSettingsPage extends StatelessWidget {
                           value: theme.liquidGlassEnabled,
                           onChanged: _setVisualEffects,
                         ),
+                        const SettingsDivider(),
+                        // 下面两项与上面的总开关**无关**：总开关管的是全局
+                        // 极光背景与歌词景深，这两项只管播放页自己的封面。
+                        // 用户可能想要「关掉全局特效省电，但保留切歌过渡」。
+                        SettingsSwitchTile(
+                          icon: Icons.gradient_rounded,
+                          title: '切歌封面过渡动画',
+                          subtitle: '切歌时背景与封面叠加淡入淡出；封面未就绪时先过渡到占位',
+                          value: theme.coverCrossfadeEnabled,
+                          onChanged: (value) =>
+                              theme.setCoverCrossfadeEnabled(value),
+                        ),
+                        const SettingsDivider(),
+                        SettingsSliderTile(
+                          icon: Icons.blur_on_rounded,
+                          title: '播放器背景模糊',
+                          subtitle: '仅播放页封面背景，独立于上方「视觉特效」总开关；0 为不模糊',
+                          value: theme.playerBackgroundBlur,
+                          min: 0,
+                          max: ThemeController.maxPlayerBackgroundBlur,
+                          step: ThemeController.playerBackgroundBlurStep,
+                          unit: 'px',
+                          onChanged: (value) =>
+                              theme.setPlayerBackgroundBlur(value),
+                        ),
                       ],
                     ),
                   ],

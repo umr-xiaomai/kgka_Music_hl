@@ -8,8 +8,8 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../design_tokens.dart';
 import '../pages/player_page.dart';
+import 'crossfade_artwork.dart';
 import 'favorite_button.dart';
-import 'song_artwork.dart';
 
 /// 全局紧凑迷你播放器。
 ///
@@ -85,7 +85,7 @@ class MiniPlayer extends StatelessWidget {
                               padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
                               child: Row(
                                 children: [
-                                  SongArtwork(
+                                  CrossfadeArtwork(
                                     song: song,
                                     size: 50,
                                     borderRadius: 12,
