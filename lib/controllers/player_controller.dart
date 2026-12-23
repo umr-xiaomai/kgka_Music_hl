@@ -2235,7 +2235,9 @@ class PlayerController extends ChangeNotifier {
     required List<Song> expectedQueue,
     required List<Song> newQueue,
   }) async {
-    if (!identical(_order.source, expectedQueue) || newQueue.isEmpty) {
+    if (_disposed ||
+        !identical(_order.source, expectedQueue) ||
+        newQueue.isEmpty) {
       return false;
     }
     final anchor = _order.anchor;

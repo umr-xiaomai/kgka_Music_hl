@@ -60,8 +60,6 @@ class PlaylistDetailPage extends StatefulWidget {
 }
 
 class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
-  static const _pageSize = 50;
-
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
   final _songs = <Song>[];
@@ -76,10 +74,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   PlaylistSummary? _info;
   AlbumDetail? _albumDetail;
-  var _nextPage = 1;
-  var _hasMore = true;
   var _isInitialLoading = true;
-  var _isLoadingMore = false;
   String? _errorMessage;
   String? _loadMoreError;
   List<PlaylistSummary> _similarPlaylists = const [];
@@ -225,7 +220,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     if (collapsed != _showCollapsedTitle && mounted) {
       setState(() => _showCollapsedTitle = collapsed);
     }
-    _maybeLoadMore();
   }
 
   /// 封面地址变化时重新提取主色，驱动顶部渐变背景。
@@ -304,7 +298,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }
     });
     if (_isSearching && !_allSongsLoaded) {
-      _loadAllSongs();
+      unawaited(_loadAllSongs());
     }
   }
 
@@ -320,13 +314,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       ? 'cache_album_${widget.playlist.albumId ?? widget.playlist.id}$_fullSongsCacheSuffix'
       : 'cache_playlist_${widget.playlist.id}$_fullSongsCacheSuffix';
 
-  Future<List<Song>> _requestAllSongs() {
+  Future<List<Song>> _requestAllSongs({
+    void Function(List<Song>)? onFirstBatch,
+  }) {
     final id = _isAlbum
         ? (widget.playlist.albumId ?? widget.playlist.id)
         : widget.playlist.id;
     return _isAlbum
         ? widget.api.albumSongs(id, page: 1, pageSize: 5000)
-        : widget.api.playlistSongs(id, fetchAll: true);
+        : widget.api.playlistSongs(
+            id,
+            fetchAll: true,
+            onFirstBatch: onFirstBatch,
+          );
   }
 
   List<Song> _uniqueSongs(Iterable<Song> songs) {
@@ -344,17 +344,41 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<List<Song>> _fetchEntrySongs() async {
     try {
-      return _uniqueSongs(await _requestAllSongs());
-    } catch (_) {
+      final songs = await _requestAllSongs(
+        onFirstBatch: (batch) {
+          if (!mounted || _songs.isNotEmpty) return;
+          setState(() {
+            _songs.addAll(_retainedSongs(_uniqueSongs(batch)));
+            _songsRevision++;
+            _isInitialLoading = false;
+          });
+        },
+      );
+      return _uniqueSongs(songs);
+    } finally {
       _entrySongsRefreshFuture = null;
-      rethrow;
     }
+  }
+
+  void _setCompleteSongs(List<Song> songs) {
+    _songs
+      ..clear()
+      ..addAll(_retainedSongs(songs));
+    _songsRevision++;
+    _allSongsLoaded = true;
+    _loadMoreError = null;
+    _isInitialLoading = false;
   }
 
   /// 加载完整歌单（已加载/正在加载时复用同一个 Future）。
   Future<void> _loadAllSongs() {
     if (_isStaticCollection || _allSongsLoaded) return Future.value();
-    return _allSongsFuture ??= _fetchAllSongs();
+    if (_allSongsFuture case final loading?) return loading;
+    if (_entrySongsRefreshFuture case final loading?) {
+      // 首批已显示时让搜索、全选和整单下载等待同一轮曲目，不等待详情。
+      return loading.then<void>((_) {}, onError: (_) {});
+    }
+    return _initialLoadFuture ?? (_allSongsFuture = _fetchAllSongs());
   }
 
   Future<void> _fetchAllSongs() async {
@@ -370,16 +394,30 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         );
       } catch (_) {}
 
+      if (!mounted) return;
       List<Song> allSongs;
-      if (fullCached != null && !fullCached.isStale) {
+      final expected =
+          widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
+          widget.playlist.songCount ??
+          _info?.songCount;
+      final cachedRows = fullCached?.data['songs'];
+      if (fullCached != null &&
+          !fullCached.isStale &&
+          cachedRows is List &&
+          (expected == null || cachedRows.length == expected) &&
+          cachedRows.every(
+            (row) =>
+                row is Map<String, dynamic> && asString(row['hash']) != null,
+          )) {
         allSongs = _uniqueSongs(
-          (fullCached.data['songs'] as List? ?? const [])
+          cachedRows
               .whereType<Map<String, dynamic>>()
               .map(Song.fromCache)
               .where((song) => song.hash.isNotEmpty),
         );
       } else {
         allSongs = _retainedSongs(await _refreshSongsOnEntry());
+        if (!mounted) return;
         // 写入完整歌单缓存，后续播放可直接复用
         await _cache.write(_fullSongsCacheKey, {
           'songs': allSongs.map((s) => s.toCache()).toList(),
@@ -389,21 +427,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       if (!mounted) return;
       setState(() {
         _isLoadingAllSongs = false;
-        if (_allSongsLoaded) return;
-        // 增量追加：保留已有歌曲，仅追加尚未加载的歌曲，
-        // 避免先清空再重建列表导致滚动位置被强制重置。
-        final existingHashes = _songs.map((s) => s.hash).toSet();
-        var appended = false;
-        for (final song in _retainedSongs(allSongs)) {
-          if (song.hash.isNotEmpty && !existingHashes.contains(song.hash)) {
-            _songs.add(song);
-            existingHashes.add(song.hash);
-            appended = true;
-          }
-        }
-        if (appended) _songsRevision++;
-        _allSongsLoaded = true;
-        _hasMore = false;
+        if (!_allSongsLoaded) _setCompleteSongs(allSongs);
       });
     } catch (_) {
       if (mounted) setState(() => _isLoadingAllSongs = false);
@@ -414,7 +438,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 多选模式下，确保完整歌单已加载（全选/反选需针对整个歌单）。
   Future<void> _ensureAllSongsForSelection() async {
-    if (_allSongsLoaded || !_hasMore) return;
+    if (_allSongsLoaded) return;
     await _loadAllSongs();
     if (!mounted) return;
     if (!_allSongsLoaded) {
@@ -495,7 +519,17 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<void> _downloadAll() async {
     if (_batchDownloading) return;
-    final songs = List<Song>.of(_filteredSongs);
+    final query = _searchQuery;
+    final sort = _sortMode;
+    if (!_allSongsLoaded) {
+      await _loadAllSongs();
+      if (!mounted || _batchDownloading) return;
+      if (!_allSongsLoaded) {
+        Toast.error('完整歌单加载失败，请重试或选择已加载的歌曲');
+        return;
+      }
+    }
+    final songs = List<Song>.of(_filterAndSortSongs(_songs, query, sort));
     if (songs.isEmpty) {
       Toast.info('歌单暂无可下载歌曲');
       return;
@@ -564,7 +598,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     final request = widget.player.playRequestSerial;
     // 只补全点击时尚在刷新的列表，后续浏览、筛选和切歌不改变点歌顺序。
     final entryRefresh = _entrySongsRefreshFuture;
-    if (_initialLoadFuture != null && entryRefresh != null) {
+    if (entryRefresh != null) {
       unawaited(
         _syncPlayingQueueAfterEntryRefresh(
           startedQueue,
@@ -585,10 +619,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     String query,
     _SongSortMode sortMode,
   ) async {
+    // 退出详情页后仍由播放器核对来源身份，切源、删歌或清空后拒绝旧结果。
+    final player = widget.player;
     try {
       final refreshedSongs = await entryRefresh;
-      if (!mounted || refreshedSongs.isEmpty) return;
-      await widget.player.replaceQueueIfMatches(
+      if (refreshedSongs.isEmpty) return;
+      await player.replaceQueueIfMatches(
         expectedQueue: startedQueue,
         newQueue: _filterAndSortSongs(
           _retainedSongs(refreshedSongs),
@@ -644,7 +680,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<void> _loadInitial({bool force = false}) {
     if (_initialLoadFuture != null) return _initialLoadFuture!;
-    _entrySongsRefreshFuture = null;
+    if (_allSongsFuture != null) return _allSongsFuture!;
     return _initialLoadFuture = _fetchInitial(force: force).whenComplete(() {
       _initialLoadFuture = null;
     });
@@ -654,11 +690,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     if (!force) {
       setState(() {
         _isInitialLoading = true;
-        _isLoadingMore = false;
         _errorMessage = null;
         _loadMoreError = null;
-        _nextPage = 1;
-        _hasMore = true;
         _allSongsLoaded = false;
         _autoLocateDone = false;
         _info = null;
@@ -679,7 +712,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _songsRevision++;
         _isInitialLoading = false;
         _allSongsLoaded = true;
-        _hasMore = false;
       });
       if (widget.player.currentSong != null) {
         unawaited(_autoLocateCurrentSong());
@@ -727,10 +759,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       if (!cached.isStale &&
           cacheData['complete'] == true &&
           (cacheData['songs'] as List).length == _songs.length &&
+          _songs.every((song) => song.hash.isNotEmpty) &&
           (_isAlbum || _info?.id == widget.playlist.id) &&
           (expectedCount == null || expectedCount == _songs.length)) {
         _allSongsLoaded = true;
-        _hasMore = false;
         if (_isAlbum) {
           unawaited(_loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id));
         }
@@ -745,89 +777,50 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }
     }
 
+    if (_loadMoreError != null) setState(() => _loadMoreError = null);
+    // 详情只补全标题、封面和介绍，慢响应不阻塞点歌、搜索或整单操作。
+    final info = _isAlbum ? null : _loadPlaylistInfo();
+    if (_isAlbum) {
+      unawaited(
+        _loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id),
+      );
+    }
     try {
-      if (_isAlbum) {
-        final albumId = widget.playlist.albumId ?? widget.playlist.id;
-        // 专辑介绍（/album/detail）可能明显慢于歌曲列表，独立加载：
-        // _loadAlbumDetail 内部自行 setState 更新封面与介绍，不阻塞曲目展示。
-        unawaited(_loadAlbumDetail(albumId));
-        final songs = await _refreshSongsOnEntry();
-        if (!mounted) return;
-
-        setState(() {
-          // 增量替换：仅当网络数据与当前列表不同时才更新，
-          // 避免缓存已显示后网络刷新触发 clear+addAll 导致滚动位置重置。
-          final changed =
-              _songs.length != songs.length || !_listEquals(_songs, songs);
-          if (changed) {
-            _songs
-              ..clear()
-              ..addAll(songs);
-            _songsRevision++;
-          }
-          _nextPage = 1;
-          _hasMore = false;
-          _allSongsLoaded = true;
-          _isInitialLoading = false;
-        });
-        await _cache.write(cacheKey, {
-          'complete': true,
-          'songs': songs.map((s) => s.toCache()).toList(),
-        });
-      } else {
-        final results = await Future.wait([
-          widget.api.playlistInfo(widget.playlist.id),
-          _refreshSongsOnEntry(),
-        ]);
-        if (!mounted) return;
-
-        final info = results[0] as PlaylistSummary;
-        final songs = _retainedSongs(results[1] as List<Song>);
-        setState(() {
-          _info = info;
-          // 增量替换：仅当网络数据与当前列表不同时才更新，
-          // 避免缓存已显示后网络刷新触发 clear+addAll 导致滚动位置重置。
-          final changed =
-              _songs.length != songs.length || !_listEquals(_songs, songs);
-          if (changed) {
-            _songs
-              ..clear()
-              ..addAll(songs);
-            _songsRevision++;
-          }
-          _nextPage = 1;
-          _hasMore = false;
-          _allSongsLoaded = true;
-          _isInitialLoading = false;
-        });
-        await _cache.write(cacheKey, {
-          'complete': true,
-          'info': info.toCache(),
-          'songs': songs.map((s) => s.toCache()).toList(),
-        });
-      }
+      final songs = await _refreshSongsOnEntry();
+      if (!mounted) return;
+      setState(() => _setCompleteSongs(songs));
     } catch (error) {
       if (!mounted) return;
-      if (force) {
-        Toast.error('刷新失败，已保留当前列表');
-        return;
-      }
-      if (cached == null) {
-        setState(() {
-          _errorMessage = error.toString();
-          _isInitialLoading = false;
-        });
-        return;
-      }
-      // 有缓存数据，保持不报错（降级）；离线快照关闭滚动分页，避免从第 1 页重复错乱拉取。
       setState(() {
-        _hasMore = false;
         _isInitialLoading = false;
+        if (_songs.isEmpty && cached == null && !force) {
+          _errorMessage = error.toString();
+        } else if (!_allSongsLoaded) {
+          _loadMoreError = error.toString();
+        }
       });
+      if (force) Toast.error('刷新失败，已保留当前列表');
+      return;
     }
     unawaited(_loadSimilarPlaylists());
     if (widget.player.currentSong != null) {
       unawaited(_autoLocateCurrentSong());
+    }
+    final detail = await info;
+    if (!mounted || (info != null && detail == null)) return;
+    if (detail != null) setState(() => _info = detail);
+    await _cache.write(cacheKey, {
+      'complete': true,
+      if (detail != null) 'info': detail.toCache(),
+      'songs': _songs.map((s) => s.toCache()).toList(),
+    });
+  }
+
+  Future<PlaylistSummary?> _loadPlaylistInfo() async {
+    try {
+      return await widget.api.playlistInfo(widget.playlist.id);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -839,86 +832,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       if (!mounted || similar.isEmpty) return;
       setState(() => _similarPlaylists = similar);
     } catch (_) {}
-  }
-
-  void _maybeLoadMore() {
-    if (_initialLoadFuture != null ||
-        !_scrollController.hasClients ||
-        !_hasMore ||
-        _isLoadingMore ||
-        _loadMoreError != null) {
-      return;
-    }
-
-    final position = _scrollController.position;
-    if (position.extentAfter < 520) {
-      _loadMore();
-    }
-  }
-
-  /// 比较两份歌曲列表是否内容一致（按 hash 逐项比较）。
-  bool _listEquals(List<Song> a, List<Song> b) {
-    if (identical(a, b)) return true;
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].hash != b[i].hash) return false;
-    }
-    return true;
-  }
-
-  Future<void>? _loadMoreFuture;
-
-  /// 加载下一页（进行中的请求复用同一个 Future）。
-  Future<void> _loadMore() {
-    if (!_hasMore) return Future.value();
-    return _loadMoreFuture ??= _fetchMore();
-  }
-
-  Future<void> _fetchMore() async {
-    setState(() {
-      _isLoadingMore = true;
-      _loadMoreError = null;
-    });
-
-    try {
-      final songPage = _isAlbum
-          ? await widget.api.albumSongPage(
-              widget.playlist.albumId ?? widget.playlist.id,
-              page: _nextPage,
-              pageSize: _pageSize,
-            )
-          : await widget.api.playlistSongPage(
-              widget.playlist.id,
-              page: _nextPage,
-              pageSize: _pageSize,
-            );
-      if (!mounted) return;
-
-      setState(() {
-        _isLoadingMore = false;
-        if (_allSongsLoaded) return;
-        final existingHashes = _songs
-            .map((song) => song.hash.toLowerCase())
-            .toSet();
-        final songs = _retainedSongs(songPage.songs).where(
-          (song) => existingHashes.add(song.hash.toLowerCase()),
-        );
-        _songs.addAll(songs);
-        _songsRevision++;
-        _nextPage++;
-        _hasMore =
-            songPage.rawItemCount == _pageSize &&
-            _songs.length < (_currentPlaylist.songCount ?? 1 << 31);
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loadMoreError = error.toString();
-        _isLoadingMore = false;
-      });
-    } finally {
-      _loadMoreFuture = null;
-    }
   }
 
   /// 打开页面时保留自动定位，也允许随时重新定位到当前歌曲。
@@ -1031,10 +944,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       showSuccessToast: false,
     );
     if (!removed) return;
-
+    _removedSongIds.add(song.id);
     if (mounted) {
       setState(() {
-        _removedSongIds.add(song.id);
         _songs.removeWhere((item) => item.id == song.id);
         _songsRevision++;
       });
@@ -1199,6 +1111,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _copyPlaylist() async {
+    if (!_allSongsLoaded) {
+      await _loadAllSongs();
+      if (!mounted) return;
+      if (!_allSongsLoaded) {
+        Toast.error('完整歌单加载失败，请重试');
+        return;
+      }
+    }
     final info = _currentPlaylist;
     final songs = _songs;
     final buffer = StringBuffer();
@@ -1616,7 +1536,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                 child: _Actions(
                                   count: _allSongsLoaded
                                       ? _songs.length
-                                      : _info?.songCount ?? _songs.length,
+                                      : _currentPlaylist.songCount ?? _songs.length,
                                   loadedCount: _songs.length,
                                   sortLabel: _sortModeLabel,
                                   sortActive:
@@ -1693,10 +1613,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                 if (_searchQuery.isEmpty)
                                   SliverToBoxAdapter(
                                     child: _LoadMoreFooter(
-                                      hasMore: _hasMore,
-                                      isLoading: _isLoadingMore,
+                                      isLoading: !_allSongsLoaded,
                                       errorMessage: _loadMoreError,
-                                      onRetry: _loadMore,
+                                      onRetry: () => _loadInitial(force: true),
                                     ),
                                   ),
                                 if (_searchQuery.isEmpty &&
@@ -1944,8 +1863,8 @@ class _PlaylistBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0.0, 0.55, 1.0],
-                colors: [top, mid, bottom],
+                stops: const [0.0, 0.50, 0.84, 1.0],
+                colors: [top, mid, bottom, colorScheme.surface],
               ),
             ),
           ),
@@ -2449,13 +2368,11 @@ class _SearchEmpty extends StatelessWidget {
 
 class _LoadMoreFooter extends StatelessWidget {
   const _LoadMoreFooter({
-    required this.hasMore,
     required this.isLoading,
     required this.errorMessage,
     required this.onRetry,
   });
 
-  final bool hasMore;
   final bool isLoading;
   final String? errorMessage;
   final VoidCallback onRetry;
@@ -2477,23 +2394,11 @@ class _LoadMoreFooter extends StatelessWidget {
       );
     }
 
-    if (isLoading) {
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(18, 14, 18, 118),
-        child: Center(
-          child: SizedBox.square(
-            dimension: 22,
-            child: CircularProgressIndicator(strokeWidth: 2.4),
-          ),
-        ),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 8, 18, 118),
       child: Center(
         child: Text(
-          hasMore ? '继续下滑加载更多' : '已加载全部',
+          isLoading ? '正在加载其余歌曲…' : '已加载全部',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: colorScheme.onSurfaceVariant,
             fontWeight: FontWeight.w700,

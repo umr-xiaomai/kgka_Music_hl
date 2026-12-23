@@ -100,6 +100,7 @@ class _FakePlaylistDetailApi extends Fake implements MusicApi {
     int page = 1,
     int pageSize = 80,
     bool fetchAll = false,
+    void Function(List<Song>)? onFirstBatch,
   }) async {
     throw Exception('offline');
   }

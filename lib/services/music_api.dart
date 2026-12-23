@@ -974,13 +974,18 @@ class MusicApi {
     int page = 1,
     int pageSize = 80,
     bool fetchAll = false,
+    void Function(List<Song>)? onFirstBatch,
   }) async {
     if (!fetchAll) {
       final songPage = await playlistSongPage(id, page: page, pageSize: pageSize);
       return songPage.songs;
     }
 
-    final rows = await _readPlaylistRows(id, forExport: false);
+    final rows = await _readPlaylistRows(
+      id,
+      forExport: false,
+      onFirstBatch: onFirstBatch,
+    );
     return rows.where((song) => song.hash.isNotEmpty).toList();
   }
 
@@ -989,7 +994,11 @@ class MusicApi {
       _readPlaylistRows(id, forExport: true);
 
   /// 全量请求先按原始行数校验，再交给收藏、缓存和导入去重。
-  Future<List<Song>> _readPlaylistRows(String id, {required bool forExport}) async {
+  Future<List<Song>> _readPlaylistRows(
+    String id, {
+    required bool forExport,
+    void Function(List<Song>)? onFirstBatch,
+  }) async {
     final seenPages = <String>{};
     const maxPlaybackPages = 100;
     const pageSize = 200;
@@ -1037,6 +1046,17 @@ class MusicApi {
       }
       if (!forExport && page >= maxPlaybackPages) {
         throw ApiException('歌单数据不完整，请重试');
+      }
+      // 只预览第一批可播放的行，不能把仍会增长的列表交给页面或缓存。
+      if (onFirstBatch != null) {
+        final batch = songs
+            .skip(start)
+            .where((s) => s.hash.isNotEmpty)
+            .toList();
+        if (batch.isNotEmpty) {
+          onFirstBatch(batch);
+          onFirstBatch = null;
+        }
       }
       page++;
     }
