@@ -13,6 +13,7 @@ import '../services/download_index.dart';
 import '../services/download_scheduler.dart';
 import '../services/download_service.dart';
 import '../services/music_api.dart';
+import '../services/playback_capture.dart';
 
 export '../models/download_models.dart';
 
@@ -137,7 +138,8 @@ class DownloadController extends ChangeNotifier {
     _playCacheLimit = limitInBytes;
     if (limitInBytes != -1 &&
         limitInBytes <= 0 &&
-        _activePlayCacheQuality != AudioQuality.lossless) {
+        (_activePlayCacheQuality ?? _capture?.quality) !=
+            AudioQuality.lossless) {
       await cancelActivePlayCache();
     }
     final prefs = await SharedPreferences.getInstance();
@@ -149,10 +151,10 @@ class DownloadController extends ChangeNotifier {
   /// 设置无损缓存独立预算（P2）。
   Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
     _playLosslessCacheLimit = limitInBytes;
+    final active = _activePlayCacheQuality ?? _capture?.quality;
     if (limitInBytes != -1 &&
         limitInBytes <= 0 &&
-        (_activePlayCacheQuality == null ||
-            _activePlayCacheQuality == AudioQuality.lossless)) {
+        (active == null || active == AudioQuality.lossless)) {
       await cancelActivePlayCache();
     }
     final prefs = await SharedPreferences.getInstance();
@@ -421,6 +423,7 @@ class DownloadController extends ChangeNotifier {
     _disposed = true;
     _scanRevision++;
     _cacheRevision++;
+    unawaited(_capture?.discard());
     _discoveryDone?.complete();
     _discoveryDone = null;
     final notifiers = _progressNotifiers.values.toList(growable: false);
@@ -655,6 +658,7 @@ class DownloadController extends ChangeNotifier {
 
   // ===== 播放缓存 =====
 
+  PlaybackCapture? _capture;
   String? _activePlayCacheKey;
   AudioQuality? _activePlayCacheQuality;
   int _cacheRevision = 0;
@@ -744,6 +748,8 @@ class DownloadController extends ChangeNotifier {
 
   /// 取消当前正在进行的后台播放缓存传输（切歌时调用，避免快速切歌浪费流量）。
   Future<void> cancelActivePlayCache() async {
+    final capture = _capture;
+    _capture = null;
     final activeKey = _activePlayCacheKey;
     _activePlayCacheKey = null;
     _activePlayCacheQuality = null;
@@ -751,6 +757,7 @@ class DownloadController extends ChangeNotifier {
     if (activeKey != null) {
       _service.cancelCache(activeKey);
     }
+    await capture?.discard();
   }
 
   /// 播放缓存按音质分池：无损走独立预算，有损共用默认预算。
@@ -765,13 +772,66 @@ class DownloadController extends ChangeNotifier {
     return limit != -1 && limit <= 0;
   }
 
+  /// 复用已经为播放请求的字节。这里只允许临时写入，稳定起播后才能发布。
+  PlaybackCapture? beginPlaybackCapture(
+    Song song,
+    AudioQuality quality,
+    int length,
+  ) {
+    final limit = _playCacheLimitFor(quality);
+    if (_disposed ||
+        !_downloadIndexReady.isCompleted ||
+        _isPlayCacheDisabled(quality) ||
+        length <= 0 ||
+        (limit > 0 && length > limit) ||
+        song.source == SongSource.local ||
+        _capture != null ||
+        _activePlayCacheKey != null ||
+        _alreadyStored(song, quality)) {
+      return null;
+    }
+    return _capture = PlaybackCapture(
+      song,
+      quality,
+      length,
+      _service.playCacheDir,
+    );
+  }
+
+  bool _alreadyStored(Song song, AudioQuality quality) {
+    final key = _service.cacheKeyFor(song, quality);
+    final status = _index.downloads[DownloadIndex.keyFor(song)]?.status;
+    return _index.playCache[key] != null ||
+        status == DownloadStatus.downloading ||
+        status == DownloadStatus.downloaded;
+  }
+
+  Future<void> publishPlaybackCapture(PlaybackCapture capture) async {
+    try {
+      // 等播放流收齐时不占用下载并发名额。清理或换歌使本次接管失效。
+      if (await capture.completed == null || !identical(_capture, capture)) {
+        return;
+      }
+      await _cacheForPlayback(capture.song, capture.quality, '', capture);
+    } finally {
+      if (identical(_capture, capture)) _capture = null;
+      await capture.discard();
+    }
+  }
+
   /// 后台缓存当前播放歌曲（稳定播放后调用）。url 来自 songUrl 结果。
-  Future<void> cacheForPlayback(
+  Future<void> cacheForPlayback(Song song, AudioQuality quality, String url) =>
+      _cacheForPlayback(song, quality, url, null);
+
+  Future<void> _cacheForPlayback(
     Song song,
     AudioQuality quality,
     String url,
+    PlaybackCapture? capture,
   ) async {
-    if (_isPlayCacheDisabled(quality) || song.source == SongSource.local) {
+    if (_disposed ||
+        _isPlayCacheDisabled(quality) ||
+        song.source == SongSource.local) {
       return;
     }
     if (!_downloadIndexReady.isCompleted) {
@@ -783,14 +843,7 @@ class DownloadController extends ChangeNotifier {
       }
     }
     final key = _service.cacheKeyFor(song, quality);
-    // 已有缓存或已下载/正在下载则跳过
-    if (_index.playCache[key] != null) return;
-    final downloadStatus = _index.downloads[DownloadIndex.keyFor(song)]?.status;
-    if (downloadStatus == DownloadStatus.downloading ||
-        downloadStatus == DownloadStatus.downloaded) {
-      return;
-    }
-
+    if (_alreadyStored(song, quality)) return;
     if (_activePlayCacheKey == key) return;
     final previous = _activePlayCacheKey;
     if (previous != null) _service.cancelCache(previous);
@@ -799,11 +852,13 @@ class DownloadController extends ChangeNotifier {
     _activePlayCacheQuality = quality;
 
     try {
-      final path = await _service.cacheForPlayback(
-        song: song,
-        quality: quality,
-        url: url,
-      );
+      final path = capture == null
+          ? await _service.cacheForPlayback(
+              song: song,
+              quality: quality,
+              url: url,
+            )
+          : await _service.publishCapture(capture);
       _inflightCachePaths[revision] = path;
       if (revision != _cacheRevision || _isPlayCacheDisabled(quality)) {
         await _releaseStalePlayCacheFile(path, revision: revision);
@@ -884,6 +939,12 @@ class DownloadController extends ChangeNotifier {
 
   /// 删除单首播放缓存。
   Future<void> deletePlayCache(Song song, AudioQuality quality) async {
+    final capture = _capture;
+    if (capture != null &&
+        capture.quality == quality &&
+        capture.song.matchesPlaybackTrack(song)) {
+      await cancelActivePlayCache();
+    }
     if (!_downloadIndexReady.isCompleted) {
       unawaited(initialize());
       await _downloadIndexReady.future;

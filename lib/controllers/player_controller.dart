@@ -18,6 +18,7 @@ import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
 import '../services/playback_state_store.dart';
+import '../services/playback_capture.dart';
 import '../services/kugou_quality.dart';
 import '../services/music_api.dart';
 import '../services/macos_system_service.dart';
@@ -1098,6 +1099,7 @@ class PlayerController extends ChangeNotifier {
           if (requestSerial != _playRequestSerial) return;
         }
       }
+      PlaybackCapture? capture;
       var networkQuality = plannedQuality;
       final download = _matchingDownload(song, local);
       debugPrint(
@@ -1149,6 +1151,18 @@ class PlayerController extends ChangeNotifier {
             resolved = claimedPrebuffer.playUrl;
             networkQuality = claimedPrebuffer.quality;
             loadedQuality = claimedPrebuffer.quality;
+            final downloads = downloadController;
+            if (downloads != null &&
+                resolved.labelFor(networkQuality).isEmpty) {
+              capture = _prebuffer.capturePlayback(
+                claimedPrebuffer.sessionId,
+                (length) => downloads.beginPlaybackCapture(
+                  song,
+                  networkQuality,
+                  length,
+                ),
+              );
+            }
             debugPrint(
               '[KA Music][playback] request=$requestSerial prebuffer-hit '
               'bytes=${claimedPrebuffer.prebufferedBytes} '
@@ -1259,6 +1273,7 @@ class PlayerController extends ChangeNotifier {
           );
           _prebuffer.releaseActive(onlySessionId: activeClaim.sessionId);
           claimedPrebuffer = null;
+          capture = null;
           await _loadSongIntoHandler(
             song: song,
             url: networkUrl,
@@ -1329,6 +1344,7 @@ class PlayerController extends ChangeNotifier {
         );
 
         if (!audioPlayer.playing || intentSerial != _playbackIntentSerial) {
+          unawaited(capture?.discard());
           return;
         }
         // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
@@ -1338,7 +1354,12 @@ class PlayerController extends ChangeNotifier {
         _armNextPrefetch(song, plannedQuality);
         // 稳定播放 15 秒后再后台缓存（避免快速切歌重复消耗大量流量）
         if (networkUrl != null) {
-          _schedulePlayCache(song, networkQuality, networkUrl);
+          _schedulePlayCache(
+            song,
+            networkQuality,
+            networkUrl,
+            capture: capture,
+          );
         }
       });
     } catch (error) {
@@ -4579,15 +4600,27 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  void _schedulePlayCache(Song song, AudioQuality quality, String networkUrl) {
+  void _schedulePlayCache(
+    Song song,
+    AudioQuality quality,
+    String networkUrl, {
+    PlaybackCapture? capture,
+  }) {
     _playCacheTimer?.cancel();
-    if (currentActualQualityLabel.isNotEmpty) return;
+    if (currentActualQualityLabel.isNotEmpty) {
+      unawaited(capture?.discard());
+      return;
+    }
     _playCacheTimer = Timer(const Duration(seconds: 15), () {
-      if (currentSong?.hash != song.hash || !isPlaying) {
+      final downloads = downloadController;
+      if (downloads == null || currentSong?.hash != song.hash || !isPlaying) {
+        unawaited(capture?.discard());
         return;
       }
       unawaited(
-        downloadController?.cacheForPlayback(song, quality, networkUrl),
+        capture == null
+            ? downloads.cacheForPlayback(song, quality, networkUrl)
+            : downloads.publishPlaybackCapture(capture),
       );
     });
   }
