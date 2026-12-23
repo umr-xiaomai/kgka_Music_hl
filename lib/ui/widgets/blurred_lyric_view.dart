@@ -56,6 +56,9 @@ class BlurredLyricView extends StatefulWidget {
   static VoidCallback? debugOnActivePaint;
 
   @visibleForTesting
+  static ValueChanged<int>? debugOnFirstLayoutLine;
+
+  @visibleForTesting
   static VoidCallback? debugOnBlurCacheHit;
 
   @visibleForTesting
@@ -212,10 +215,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   double _scrollOffsetForLine(LyricLayout l, int index) {
     final active = controller.activeIndexNotifiter.value;
     final clamped = index.clamp(0, l.metrics.length - 1);
-    var y = 0.0;
-    for (var i = 0; i < clamped; i++) {
-      y += l.getLineHeight(i == active, i) + style.lineGap;
-    }
+    var y = _prefixNormalY[clamped];
+    if (active >= 0 && active < clamped) y += _activeDelta(l, active);
     final lineHeight = l.getLineHeight(clamped == active, clamped);
     y += l.anchorOffsetY(
       clamped,
@@ -317,14 +318,78 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   @override
+  void updateTotalHeight() {
+    final l = layout;
+    if (l == null || l.metrics.isEmpty) return super.updateTotalHeight();
+    contentHeight =
+        _prefixNormalY.last -
+        l.style.lineGap +
+        l.style.contentPadding.vertical +
+        _activeDelta(l, controller.activeIndexNotifiter.value);
+  }
+
+  @override
+  double calcActiveLineOffsetY() {
+    final l = layout;
+    final index = controller.activeIndexNotifiter.value;
+    if (l == null || index < 0 || index >= l.metrics.length) {
+      return super.calcActiveLineOffsetY();
+    }
+    final height = l.getLineHeight(true, index);
+    final offset = math.max(
+      -l.style.contentPadding.top,
+      _prefixNormalY[index] +
+          l.anchorOffsetY(index, true, height, style.activeAlignment) -
+          l.activeAnchorPosition,
+    );
+    if (l.activeAnchorPosition >= l.selectionAnchorPosition) return offset;
+    final anchor = l.anchorOffsetY(
+      index,
+      true,
+      height,
+      style.selectionAlignment,
+    );
+    return math.min(
+      offset,
+      contentHeight -
+          style.contentPadding.vertical -
+          l.selectionAnchorPosition -
+          (height - anchor),
+    );
+  }
+
+  @override
+  void systemFontsDidChange() {
+    if (layout != null) computeLyricLayout();
+  }
+
+  @override
+  void computeLyricLayout() {
+    final model = controller.lyricNotifier.value;
+    if (model == null) return;
+    final active = controller.activeIndexNotifiter.value;
+    final result = LyricLayout.compute(LyricModel(lines: []), style, lyricSize);
+    for (var i = 0; i < model.lines.length; i++) {
+      final line = model.lines[i];
+      result.metrics.add(
+        i == active
+            ? _measureFullLine(line, result)
+            : _NormalLine.measure(line, result),
+      );
+    }
+    controller.anchorPositionNotifier.value = result.selectionAnchorPosition;
+    onLayoutChange(result);
+  }
+
+  @override
   void updateHighlightWidth() {
     // 播放页逐帧给出歌词时间。对每一帧启动 200ms 补间既让高亮滞后，
     // 又会在 Android/iOS/Windows 上每帧停掉并重建 AnimationController/CurvedAnimation。
     if (!mounted) return;
     final index = controller.activeIndexNotifiter.value;
-    final metrics = layout?.metrics;
-    final words = metrics != null && index >= 0 && index < metrics.length
-        ? metrics[index].words
+    final l = layout;
+    final words = l != null && index >= 0 && index < l.metrics.length
+        ? _ensureLineLayout(l, index).words
         : null;
     if (words == null || words.isEmpty) {
       activeHighlightWidthNotifier.value = 0;
@@ -397,7 +462,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       _textPainterCache.clear();
       _captureSelectedAnchor();
       if (styleChanged) {
-        onStyleChange();
+        computeLyricLayout();
       }
     }
     super.didUpdateWidget(oldWidget);
@@ -518,6 +583,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                   child: CustomPaint(
                     painter: _StaticBlurredLinesPainter(
                       layout: currentLayout,
+                      prefixNormalY: _prefixNormalY,
                       activeIndexListenable: controller.activeIndexNotifiter,
                       scrollYListenable: scrollYNotifier,
                       isSelectingListenable: controller.isSelectingNotifier,
@@ -572,6 +638,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 }
 
+double _activeDelta(LyricLayout layout, int active) =>
+    layout.getLineHeight(true, active) - layout.getLineHeight(false, active);
+
 Float64List _computePrefixNormalY(LyricLayout layout) {
   final metrics = layout.metrics;
   final lineGap = layout.style.lineGap;
@@ -585,26 +654,109 @@ Float64List _computePrefixNormalY(LyricLayout layout) {
   return table;
 }
 
+// 只有当前句和淡出中的上一句需要遮罩及逐字信息，跳播也在滚动前完成排版。
+LineMetrics _ensureLineLayout(LyricLayout layout, int index) {
+  final previous = layout.metrics[index];
+  if (previous is! _NormalLine) return previous;
+  final measured = _measureFullLine(previous.line, layout);
+  layout.metrics[index] = measured;
+  _disposeMetric(previous);
+  return measured;
+}
+
+LineMetrics _measureFullLine(LyricLine line, LyricLayout layout) =>
+    LyricLayout.compute(
+      LyricModel(lines: [line]),
+      layout.style,
+      layout.viewSize,
+    ).metrics.single;
+
+class _NormalLine extends LineMetrics {
+  _NormalLine(
+    LyricLine line,
+    TextPainter main,
+    TextPainter translation,
+    this._style,
+    this._maxWidth,
+  ) : super(
+        line: line,
+        width: main.width,
+        height: main.height,
+        translationWidth: line.translation == null ? 0 : translation.width,
+        translationHeight: line.translation == null ? 0 : translation.height,
+        textPainter: main,
+        translationTextPainter: translation,
+        // 普通行只持有正文和译文，不创建两份额外的遮罩。
+        activeWidth: 0,
+        activeHeight: 0,
+        activeTextPainter: main,
+        textMaskPainter: main,
+        activeMaskPainter: main,
+        metrics: const [],
+        activeMetrics: const [],
+      );
+
+  final LyricStyle _style;
+  final double _maxWidth;
+
+  // 静态行进入视口时只需放大后的尺寸来确定模糊和渐隐边界。
+  late final Size _activeSize = _measureActiveSize();
+  Size _measureActiveSize() {
+    final painter = TextPainter(
+      text: TextSpan(text: line.text, style: _style.activeStyle),
+      textAlign: _style.lineTextAlign,
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: _maxWidth);
+    final size = painter.size;
+    painter.dispose();
+    return size;
+  }
+
+  @override
+  double get activeWidth => _activeSize.width;
+
+  @override
+  double get activeHeight => _activeSize.height;
+
+  factory _NormalLine.measure(LyricLine line, LyricLayout layout) {
+    final style = layout.style;
+    TextPainter measure(String? text, TextStyle textStyle) {
+      final painter = TextPainter(
+        textAlign: style.lineTextAlign,
+        textDirection: TextDirection.ltr,
+      );
+      if (text != null) {
+        painter.text = TextSpan(text: text, style: textStyle);
+        painter.layout(maxWidth: layout.viewSize.width);
+      }
+      return painter;
+    }
+
+    return _NormalLine(
+      line,
+      measure(line.text, style.textStyle),
+      measure(line.translation, style.translationStyle),
+      style,
+      layout.viewSize.width,
+    );
+  }
+}
+
 void _disposeLayoutPainters(LyricLayout? prev, LyricLayout? next) {
   if (prev == null || identical(prev, next)) return;
-  if (next != null) {
-    if (identical(prev.metrics, next.metrics)) return;
-    if (prev.metrics.isNotEmpty &&
-        next.metrics.isNotEmpty &&
-        identical(
-          prev.metrics.first.textPainter,
-          next.metrics.first.textPainter,
-        )) {
-      return;
-    }
-  }
   for (final metric in prev.metrics) {
-    metric.textPainter.dispose();
+    _disposeMetric(metric);
+  }
+}
+
+void _disposeMetric(LineMetrics metric) {
+  metric.textPainter.dispose();
+  if (metric is! _NormalLine) {
     metric.activeTextPainter.dispose();
     metric.textMaskPainter.dispose();
     metric.activeMaskPainter.dispose();
-    metric.translationTextPainter.dispose();
   }
+  metric.translationTextPainter.dispose();
 }
 
 bool _stylesEquivalent(LyricStyle? a, LyricStyle? b) {
@@ -1378,6 +1530,7 @@ class _VisibleStaticLine {
 class _StaticBlurredLinesPainter extends CustomPainter {
   _StaticBlurredLinesPainter({
     required this.layout,
+    required this.prefixNormalY,
     required this.activeIndexListenable,
     required this.scrollYListenable,
     required this.isSelectingListenable,
@@ -1395,6 +1548,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   final LyricLayout layout;
+  final Float64List prefixNormalY;
   final ValueListenable<int> activeIndexListenable;
   final ValueListenable<double> scrollYListenable;
   final ValueListenable<bool> isSelectingListenable;
@@ -1550,12 +1704,30 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     final contentHorizontal = layoutStyle.contentPadding.horizontal;
     final activeLineOnly = style.activeLineOnly;
 
-    var totalTranslateY = -scrollY;
+    // 前缀表按普通行高累加。只有当前行之后的坐标需要补上字号变化。
+    final delta = _activeDelta(layout, playIndex);
+    double top(int index) =>
+        prefixNormalY[index] + (index > playIndex ? delta : 0);
+    var low = 0;
+    var high = metrics.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (top(mid + 1) < scrollY) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    assert(() {
+      BlurredLyricView.debugOnFirstLayoutLine?.call(low);
+      return true;
+    }());
+    var totalTranslateY = top(low) - scrollY;
     var selectedIndex = -1;
     final showLineRects = <int, Rect>{};
     final visibleLines = <_VisibleStaticLine>[];
 
-    for (var i = 0; i < metrics.length; i++) {
+    for (var i = low; i < metrics.length; i++) {
       final isActive = i == playIndex;
       final lineHeight = layout.getLineHeight(isActive, i);
       final lineY = totalTranslateY;
@@ -1569,6 +1741,9 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         break;
       }
       if (totalTranslateY > 0) {
+        if (i == switchState.exitIndex && switchState.exitAnimationValue < 1) {
+          _ensureLineLayout(layout, i);
+        }
         showLineRects[i] = Rect.fromLTWH(
           0,
           lineY,
@@ -1584,10 +1759,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
           final pad = sigma > 0
               ? math.max(12.0, (sigma * 3.0).ceilToDouble())
               : 4.0;
-          final maxHeight = math.max(
-            lineHeight,
-            layout.getLineHeight(true, i),
-          );
+          final maxHeight = math.max(lineHeight, layout.getLineHeight(true, i));
           visibleLines.add(
             _VisibleStaticLine(
               index: i,
@@ -1622,11 +1794,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     final fadeTopPx = fade.top * size.height;
     final fadeBottomPx = fade.bottom * size.height;
     final midBottom = size.height - fadeBottomPx;
-    final maskPaint = fadeShaderCache.maskPaintFor(
-      size,
-      fade.top,
-      fade.bottom,
-    );
+    final maskPaint = fadeShaderCache.maskPaintFor(size, fade.top, fade.bottom);
 
     if (fadeTopPx >= midBottom) {
       canvas.save();
