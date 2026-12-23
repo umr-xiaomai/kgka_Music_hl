@@ -90,7 +90,10 @@ class CacheService {
     final raw = await _readRaw(key);
     if (raw == null) return null;
     try {
-      final decoded = jsonDecode(raw);
+      // 只把大块 JSON 交给后台，业务解码闭包可能捕获页面或平台对象。
+      final decoded = raw.length >= 128 * 1024
+          ? await compute(jsonDecode, raw)
+          : jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return null;
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
