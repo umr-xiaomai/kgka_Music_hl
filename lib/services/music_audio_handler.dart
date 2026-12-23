@@ -660,6 +660,8 @@ class MusicAudioHandler extends BaseAudioHandler
     final Map<String, dynamic> extras = {
       'hash': song.hash,
       'songId': song.id,
+      // 蓝牙标题可被逐行歌词替换。通知中心重新绑定时仍能读到曲名。
+      'kaTrackTitle': song.title,
       if (lyricText != null) 'lyric': lyricText,
       if (lyricText != null) 'currentLyric': lyricText,
       if (translationText != null) 'translationLyric': translationText,
@@ -921,7 +923,11 @@ class MusicAudioHandler extends BaseAudioHandler
       duration: song.duration,
       artUri: art.uri,
       artHeaders: art.headers,
-      extras: {'hash': song.hash, 'songId': song.id},
+      extras: {
+        'hash': song.hash,
+        'songId': song.id,
+        'kaTrackTitle': song.title,
+      },
     );
   }
 
