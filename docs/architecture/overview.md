@@ -57,6 +57,7 @@ PlayerController 选择目标后先更新界面。音源、播放请求和意图
 
 - [ApiClient](../../lib/core/api_client.dart) 的站内请求按登录状态附加会话信息，外部 `getRaw` 和 `getRawEnvelope` 不自动附加站内会话，也不更新它。普通请求会提取非空的 `data`，需要外层状态或分页字段时使用保留外层结构的方法。默认请求遇到 5xx 或 `ClientException` 最多重试两次。歌单创建、收藏、删除和增删曲目统一走 `MusicApi._writePlaylist`，通过 `postEnvelope(retry: false)` 保留外层与内层状态，禁止自动重发。确认删除后从当前账号的列表和缓存移除，避免最后一项被空列表保护逻辑恢复。
 - [CacheService](../../lib/services/cache_service.dart) 优先使用 [FileCacheStore](../../lib/services/file_cache_store.dart)，兼容旧首选项中的数据。清除用户缓存与清除全部数据缓存范围不同。队列快照和进度单独使用 `playback_state` 命名空间，仍可读取旧首选项。变更持久化格式时检查[历史格式及进度归属](../../test/playback_state_test.dart)。
+- [PlaybackStateStore](../../lib/services/playback_state_store.dart) 按调用顺序保存队列。只保留上一次来源列表的浅拷贝和对应 JSON。歌曲对象和顺序不变时，切歌只重新编码当前曲、模式、导航和来源信息，仍写入完整快照。替换歌曲或调整顺序会重新编码。原生端对至少 500 首的来源使用 `compute` 编码，读取长度达到 128 × 1024 个 UTF-16 码元的快照或旧队列时也在后台解析。普通数据缓存采用相同的长度阈值，只把 JSON 解析交给后台，业务回调仍在调用端执行。
 - [歌曲模型](../../lib/models/music_models.dart) 同时涉及接口数据、缓存和本地文件。线上音源的歌曲标识、歌单内的曲目标识和本地路径各有用途。修改其中一个字段时，检查导入、队列恢复、移除歌曲和离线查找的读取方。
 
 ## 平台接入与依赖例外
