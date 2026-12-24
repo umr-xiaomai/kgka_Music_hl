@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
+import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
@@ -14,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'support/json_response.dart';
+import 'support/no_disk_store.dart';
 import 'support/playback.dart';
 
 class _StatsStore extends InMemorySharedPreferencesStore {
@@ -137,6 +140,137 @@ void main() {
     });
   });
 
+  testWidgets('退出、换号和重新登录各自累计上报时长，设备本地统计仍连续', (tester) async {
+    final reports = <String>[];
+    final client = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/listen/timeadd') {
+          if (request.url.queryParameters['diff_sec'] == '300') {
+            reports.add(request.headers['x-kg-session-id']!);
+          }
+          return jsonResponse({
+            'status': 1,
+            'data': {'d_sec': 100},
+          });
+        }
+        if (request.url.path == '/song/url') {
+          return jsonResponse({
+            'url': ['https://audio.invalid/a.flac'],
+          });
+        }
+        return jsonResponse({'status': 1, 'data': {}});
+      }),
+    );
+    addTearDown(client.close);
+    const first = LoginSession(
+      userId: '7',
+      token: 'A',
+      sessionId: 'A',
+      t1: 'a',
+    );
+    const second = LoginSession(
+      userId: '8',
+      token: 'B',
+      sessionId: 'B',
+      t1: 'b',
+    );
+    final api = MusicApi(client)..setSession(first);
+    final auth = AuthController(api, CacheService(store: NoDiskStore()))
+      ..session = first;
+    addTearDown(auth.dispose);
+    await auth.vipClaim.setAutoEnabled(false);
+    final rig = PlaybackRig(api);
+    try {
+      final player = rig.player..listeningTimeNow = tester.binding.clock.now;
+      await player.settingsRestored;
+      const song = Song(id: 'a', hash: 'a', title: 'A', artist: '歌手');
+      final play = player.playSong(song);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 285));
+      await play;
+      await player.pause();
+      await auth.logout();
+      await auth.loginWithSession(second);
+      final resuming = player.play();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 15));
+      await resuming;
+      expect(reports, isEmpty);
+      await auth.logout();
+      await auth.loginWithSession(first);
+      await tester.pump(const Duration(seconds: 15));
+      expect(reports, ['A']);
+      expect((await player.getPlaybackStats()).totalListenTime.inSeconds, 315);
+    } finally {
+      await rig.dispose();
+    }
+  });
+
+  for (final duringWrite in [false, true]) {
+    testWidgets('听歌时长${duringWrite ? "上报" : "查询"}期间切号，迟到响应只影响原账号', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'settings.pending_listen_time_ms.7': 285000,
+        'settings.pending_listen_time_ms': 300000,
+      });
+      final reports = <String>[];
+      final release = Completer<void>();
+      final client = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/listen/timeadd') {
+            final write = request.url.queryParameters.containsKey('diff_sec');
+            if (write) reports.add(request.headers['x-kg-session-id']!);
+            if (write == duringWrite) await release.future;
+            return jsonResponse({
+              'status': 1,
+              'data': {'d_sec': 100},
+            });
+          }
+          if (request.url.path == '/song/url') {
+            return jsonResponse({
+              'url': ['https://audio.invalid/a.flac'],
+            });
+          }
+          return jsonResponse({});
+        }),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client)
+        ..setSession(const LoginSession(userId: '7', token: 'A'));
+      final rig = PlaybackRig(api);
+      try {
+        final player = rig.player..listeningTimeNow = tester.binding.clock.now;
+        await player.settingsRestored;
+        final play = player.playSong(
+          const Song(id: 'a', hash: 'A', title: 'A', artist: '歌手'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 15));
+        await play;
+        api.setSession(null);
+        // 仍在 10 秒接口时限内，让原账号的响应真的到达。
+        await tester.pump(const Duration(seconds: 3));
+        api.setSession(const LoginSession(userId: '8', token: 'B'));
+        release.complete();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 15));
+        await player.pause();
+        await tester.pump();
+        expect(reports, duringWrite ? ['A'] : isEmpty);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getInt('settings.pending_listen_time_ms.7'),
+          duringWrite ? null : 300000,
+        );
+        expect(prefs.getInt('settings.pending_listen_time_ms.8'), 15000);
+        expect((await player.getPlaybackStats()).totalListenTime.inSeconds, 33);
+      } finally {
+        await rig.dispose();
+      }
+    });
+  }
+
   void listeningTest(
     String name,
     Future<void> Function(
@@ -150,7 +284,7 @@ void main() {
     testWidgets(name, (tester) async {
       // 恢复上一次已计入本地、待同步的 285 秒。第一次计时就会触发上报。
       final store = _StatsStore({
-        'flutter.settings.pending_listen_time_ms': 285000,
+        'flutter.settings.pending_listen_time_ms.7': 285000,
       });
       SharedPreferencesStorePlatform.instance = store;
       final reported = <String>[];
@@ -177,7 +311,10 @@ void main() {
           return jsonResponse({'data': {}});
         }),
       );
-      final rig = PlaybackRig(MusicApi(client));
+      final rig = PlaybackRig(
+        MusicApi(client)
+          ..setSession(const LoginSession(userId: '7', token: 'A')),
+      );
       try {
         final player = rig.player..listeningTimeNow = tester.binding.clock.now;
         await player.settingsRestored;

@@ -21,6 +21,10 @@ class MusicApi {
   static const _registerHint = '若没有账号请先在酷狗音乐概念版App注册';
 
   final ApiClient _client;
+  final _userId = ValueNotifier<String?>(null);
+
+  /// 只在账号归属变化时通知。凭证续期不会切断同账号的听歌计时。
+  ValueListenable<String?> get userId => _userId;
 
   /// 暴露 ApiClient 当前持有的后端 session key（由响应 header 自动保存）。
   String? get clientSessionId => _client.sessionId;
@@ -28,6 +32,7 @@ class MusicApi {
   void setSession(LoginSession? session) {
     if (session == null) {
       _client.clearSession();
+      _userId.value = null;
       return;
     }
     _client.token = session.token;
@@ -41,6 +46,10 @@ class MusicApi {
     if (sid != null && sid.isNotEmpty) {
       _client.sessionId = sid;
     }
+    final id = session.userId?.trim();
+    _userId.value = session.isValid && id != null && id.isNotEmpty && id != '0'
+        ? id
+        : null;
   }
 
   Future<void> sendLoginCode(String mobile) async {
@@ -726,6 +735,20 @@ class MusicApi {
     return SongPage(songs: songs, rawItemCount: items.length);
   }
 
+  /// 歌单可能只提供原 Hash。只采用同一首歌明确列出的 320K 资源。
+  String? _relatedHighHash(Map<String, dynamic> item, String hash) {
+    if (asString(item['hash'])?.toLowerCase() != hash.toLowerCase()) {
+      return null;
+    }
+    for (final raw in asList(item['relate_goods'])) {
+      final resource = asMap(raw);
+      if (asString(resource['quality']) != AudioQuality.high.apiValue) continue;
+      final highHash = asString(resource['hash']);
+      if (highHash != null) return highHash;
+    }
+    return null;
+  }
+
   /// 拉取单曲的完整元信息（专辑名、发行日期、时长、封面）。
   ///
   /// 详情页只持有各入口解析出来的 [Song]，而部分入口（私人 FM、排行榜、
@@ -780,7 +803,7 @@ class MusicApi {
       title: song.title,
       artist: asString(item['singername']) ?? song.artist,
       hash: song.hash,
-      highHash: song.highHash,
+      highHash: song.highHash ?? _relatedHighHash(item, song.hash),
       losslessHash: song.losslessHash,
       albumId: albumId,
       albumAudioId:
@@ -1238,11 +1261,21 @@ class MusicApi {
     return ExternalPlaylistParseResult.fromJson(json);
   }
 
-  Future<void> createPlaylist(String name, {bool private = false}) async {
-    await _writePlaylist(
+  Future<String?> createPlaylist(String name, {bool private = false}) async {
+    final result = await _writePlaylist(
       '/playlist/create',
       query: {'name': name, 'type': private ? 1 : 0},
     );
+    // 兼容只确认成功的旧服务。两层明确给出不同标识时不能猜测写入目标。
+    final ids = <String>{};
+    for (final row in [result, asMap(result['data'])]) {
+      for (final key in ['listid', 'listId']) {
+        final id = asString(row[key]);
+        if (id != null) ids.add(id);
+      }
+    }
+    if (ids.length > 1) throw PlaylistWriteUnconfirmed();
+    return ids.firstOrNull;
   }
 
   Future<void> collectPlaylist({
@@ -1272,7 +1305,7 @@ class MusicApi {
   }
 
   // 写入可能已落库，网络中断或 5xx 时不能自动重放。
-  Future<void> _writePlaylist(
+  Future<Map<String, dynamic>> _writePlaylist(
     String path, {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
@@ -1318,6 +1351,7 @@ class MusicApi {
       }
     }
     if (!confirmed) throw PlaylistWriteUnconfirmed();
+    return asMap(result);
   }
 
   Future<void> removeFromPlaylist(String listId, Song song) async {

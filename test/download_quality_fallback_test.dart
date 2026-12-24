@@ -17,6 +17,9 @@ class _QualityApi extends MusicApi {
   final Map<AudioQuality, Object> responses = {};
   Completer<void>? gate;
   Completer<void>? entered;
+  Completer<Song?>? detail;
+  final detailStarted = Completer<void>();
+  int detailCalls = 0;
 
   @override
   Future<PlayUrl> songUrl(
@@ -37,7 +40,11 @@ class _QualityApi extends MusicApi {
   }
 
   @override
-  Future<Song?> songDetail(Song song) async => song;
+  Future<Song?> songDetail(Song song) async {
+    detailCalls++;
+    if (!detailStarted.isCompleted) detailStarted.complete();
+    return detail == null ? song : await detail!.future;
+  }
 
   @override
   Future<List<LyricLine>> lyrics(Song song) async => const [];
@@ -201,5 +208,54 @@ void main() {
     await running;
     expect(controller.entryFor(song), isNull);
     expect(service.transferCount, 0);
+  });
+
+  test('无损只返回 128K 码率且补查失败，仍请求 320K 并按高品入库', () async {
+    await setUpController();
+    api.responses[AudioQuality.lossless] = PlayUrl(
+      hash: song.hash,
+      url: 'https://example.invalid/audio',
+      actualBr: 128000,
+    );
+    api.responses[AudioQuality.high] = 'https://example.invalid/high.mp3';
+    api.detail = Completer<Song?>();
+    final batch = controller.enqueueBatch([song], AudioQuality.lossless);
+    await api.detailStarted.future;
+    api.detail!.completeError(const SocketException('详情不可用'));
+    expect((await batch).enqueued, 1);
+    await waitDownloaded();
+    expect(api.requested, [AudioQuality.lossless, AudioQuality.high]);
+    expect(api.detailCalls, 1);
+    expect(service.transferred, [AudioQuality.high]);
+    expect(controller.entryFor(song)?.filePath, endsWith('-320.mp3'));
+  });
+
+  test('无损返回无码率的 MP3 且高品无地址，继续取标准音质', () async {
+    await setUpController();
+    api.responses[AudioQuality.lossless] = PlayUrl.fromJson({
+      'url': ['https://example.invalid/unknown.mp3'],
+    });
+    api.responses[AudioQuality.standard] = 'https://example.invalid/128.mp3';
+    await controller.download(song, AudioQuality.lossless);
+    expect(api.requested, [
+      AudioQuality.lossless,
+      AudioQuality.high,
+      AudioQuality.standard,
+    ]);
+    expect(service.transferred, [AudioQuality.standard]);
+  });
+
+  test('补查高品资源时取消，不再取链或传输', () async {
+    await setUpController();
+    api.detail = Completer<Song?>();
+    api.responses[AudioQuality.high] = 'https://example.invalid/high.mp3';
+    final batch = controller.enqueueBatch([song], AudioQuality.lossless);
+    await api.detailStarted.future;
+    await controller.cancelDownload(song);
+    api.detail!.complete(song.copyWith(highHash: 'hq'));
+    expect((await batch).cancelled, 1);
+    expect(api.requested, [AudioQuality.lossless]);
+    expect(service.transferred, isEmpty);
+    expect(controller.entryFor(song), isNull);
   });
 }

@@ -73,6 +73,7 @@ class AuthController extends ChangeNotifier {
   int _likeSessionGeneration = 0;
   int get accountGeneration => _likeSessionGeneration;
   int _likedStateRevision = 0;
+  int _playlistRevision = 0;
 
   bool get isLoggedIn => session?.isValid == true;
 
@@ -156,7 +157,9 @@ class AuthController extends ChangeNotifier {
       } else {
         final removed = _likedHashes.remove(hash);
         _likedPlaylistTracks.remove(hash);
-        if (removed || (likedPlaylist?.songCount ?? 0) > 0) {
+        // 刷新可能已同步了本次取消。仅在详情页移除未缓存的曲目时补扣。
+        if (removed ||
+            (playlistTrack != null && likedCount > _likedHashes.length)) {
           countDelta = -1;
         }
       }
@@ -281,9 +284,13 @@ class AuthController extends ChangeNotifier {
     var updated = false;
     final next = playlists.map((item) {
       if (!item.isLikedPlaylist) return item;
-      final nextCount = exactCount ??
+      final nextCount =
+          exactCount ??
           (item.songCount != null
-              ? (item.songCount! + (delta ?? 0)).clamp(0, 1 << 30)
+              ? (item.songCount! + (delta ?? 0)).clamp(
+                  _likedHashes.length,
+                  1 << 30,
+                )
               : _likedHashes.length);
       if (item.songCount == nextCount) return item;
       updated = true;
@@ -294,18 +301,20 @@ class AuthController extends ChangeNotifier {
     }
   }
 
-  Future<void> createPlaylist(String name, {bool private = false}) async {
+  Future<String?> createPlaylist(String name, {bool private = false}) async {
     final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return null;
     final generation = _likeSessionGeneration;
+    String? createdId;
     await _runForAccount(() async {
-      await _api.createPlaylist(trimmed, private: private);
+      createdId = await _api.createPlaylist(trimmed, private: private);
       try {
         await _refreshPlaylistSummaries(generation);
       } catch (error) {
         debugPrint('歌单已创建，列表刷新失败：$error');
       }
     });
+    return createdId;
   }
 
   Future<void> collectPlaylist(PlaylistSummary playlist) async {
@@ -352,6 +361,7 @@ class AuthController extends ChangeNotifier {
     await _runForAccount(() async {
       await _api.deletePlaylist(listId);
       if (generation != _likeSessionGeneration) return;
+      _playlistRevision++;
       // 已确认删除，即使删掉最后一项也不能用空列表保护逻辑恢复旧缓存。
       playlists = playlists.where((p) => _playlistListId(p) != listId).toList();
       try {
@@ -574,6 +584,35 @@ class AuthController extends ChangeNotifier {
 
   Future<void> loginWithSession(LoginSession session) async {
     await _run(() async {
+      // 扫码结果缺少 t1。核对返回的账号后再发布和持久化，网络失败仍可沿用扫码凭据。
+      if (session.t1 == null || session.t1!.isEmpty) {
+        final generation = _likeSessionGeneration;
+        // 保留扫码令牌及响应头里的会话供刷新使用，确认前不绑定听歌账号。
+        _api.setSession(
+          LoginSession(token: session.token, sessionId: session.sessionId),
+        );
+        LoginSession? refreshed;
+        try {
+          refreshed = await _api.refreshToken(current: session);
+        } catch (_) {
+          // 服务端暂时不可用，保留扫码凭据。
+        }
+        if (generation != _likeSessionGeneration) return;
+        if (_hasMismatchedUserId(session.userId, refreshed?.userId)) {
+          await _clearSession();
+          throw ApiException('扫码账号与刷新结果不一致，请重新登录');
+        }
+        if (refreshed != null && refreshed.token?.isNotEmpty == true) {
+          session = LoginSession(
+            userId: refreshed.userId ?? session.userId,
+            token: refreshed.token,
+            t1: refreshed.t1,
+            sessionId: refreshed.sessionId ?? _api.clientSessionId,
+            nickname: session.nickname,
+            avatarUrl: session.avatarUrl,
+          );
+        }
+      }
       _setLoginSession(session);
       final generation = _likeSessionGeneration;
 
@@ -594,43 +633,6 @@ class AuthController extends ChangeNotifier {
       if (generation != _likeSessionGeneration) return;
       await prefs.setString(_userIdKey, session.userId ?? '');
       if (generation != _likeSessionGeneration) return;
-
-      // 扫码登录返回的 QrLoginStatusResponse 只有 token，缺少 t1。
-      // 后续 /user/detail 等接口需要 t1 header 鉴权，否则会失败导致
-      // profile/歌单拉取不到。这里先调 /login/token 刷新拿到 t1。
-      if (session.t1 == null || session.t1!.isEmpty) {
-        try {
-          final refreshed = await _api.refreshToken(current: session);
-          if (generation != _likeSessionGeneration) return;
-          if (refreshed.token != null && refreshed.token!.isNotEmpty) {
-            // 合并：保留扫码返回的 nickname/avatar，用刷新结果的 token/t1
-            session = LoginSession(
-              userId: refreshed.userId ?? session.userId,
-              token: refreshed.token,
-              t1: refreshed.t1,
-              sessionId: refreshed.sessionId ?? _api.clientSessionId,
-              nickname: session.nickname,
-              avatarUrl: session.avatarUrl,
-            );
-            this.session = session;
-            _api.setSession(session);
-            await prefs.setString(_tokenKey, session.token ?? '');
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(_t1Key, session.t1 ?? '');
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(
-              _sessionIdKey,
-              session.sessionId ?? _api.clientSessionId ?? '',
-            );
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(_userIdKey, session.userId ?? '');
-            if (generation != _likeSessionGeneration) return;
-          }
-        } catch (_) {
-          if (generation != _likeSessionGeneration) return;
-          // 刷新失败，继续用原 token
-        }
-      }
 
       // 用 session 数据构造临时 profile，UI 立即展示用户信息；
       // refreshProfile 成功后会覆盖为完整数据。
@@ -726,6 +728,7 @@ class AuthController extends ChangeNotifier {
           nickname: session?.nickname,
           avatarUrl: session?.avatarUrl,
         );
+        _api.setSession(session);
         final prefs = await SharedPreferences.getInstance();
         if (generation != _likeSessionGeneration) return;
         await prefs.setString(_userIdKey, latestVip.userId!);
@@ -770,8 +773,9 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _refreshPlaylistSummaries(int generation) async {
     if (generation != _likeSessionGeneration) return;
-    final fetched = await _loadUserPlaylistsWithCache();
-    if (generation == _likeSessionGeneration) playlists = fetched;
+    final revision = ++_playlistRevision;
+    final fetched = await _loadUserPlaylistsWithCache(revision);
+    if (revision == _playlistRevision) playlists = fetched;
   }
 
   Future<void> logout() async {
@@ -827,6 +831,7 @@ class AuthController extends ChangeNotifier {
     _markLocalCredentialsReady();
     _likeSessionGeneration++;
     _likedStateRevision++;
+    _playlistRevision++;
     _likedHashes.clear();
     _likedPlaylistTracks.clear();
     _pendingLikes.clear();
@@ -857,28 +862,27 @@ class AuthController extends ChangeNotifier {
     return false;
   }
 
-  Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache() async {
-    final generation = _likeSessionGeneration;
+  Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache(int revision) async {
     final prefs = await SharedPreferences.getInstance();
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
     // 歌单可能超过单页上限（默认页大小 100）：必须翻页拉全，否则自建/收藏
     // 较多的账号只会同步到第一页（issue #209）。
     final fetched = await _api.userPlaylistsAll();
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
 
     if (fetched.isNotEmpty) {
       await prefs.setInt(_playlistEmptyCountKey, 0);
-      if (generation != _likeSessionGeneration) return const [];
+      if (revision != _playlistRevision) return const [];
       await _saveCachedPlaylists(fetched);
       return fetched;
     }
 
     final emptyCount = (prefs.getInt(_playlistEmptyCountKey) ?? 0) + 1;
     await prefs.setInt(_playlistEmptyCountKey, emptyCount);
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
 
     final cached = (await _loadCachedPlaylists()).data;
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
     if (cached.isNotEmpty && emptyCount < 2) {
       return cached;
     }
@@ -886,6 +890,7 @@ class AuthController extends ChangeNotifier {
     // 清理旧 key 与 CacheService 索引
     final cacheKey = _playlistCacheKeyV2;
     await prefs.remove(_playlistCacheKey);
+    if (revision != _playlistRevision) return const [];
     await _cacheService.remove(cacheKey);
     return const [];
   }
@@ -930,11 +935,13 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _saveCachedPlaylists(List<PlaylistSummary> playlists) async {
     // 双写：CacheService（统一管理）+ 旧 key（兼容）
+    final revision = _playlistRevision;
     final legacyKey = _playlistCacheKey;
     await _cacheService.write(_playlistCacheKeyV2, {
       'playlists': playlists.map((p) => p.toCache()).toList(),
     });
     final prefs = await SharedPreferences.getInstance();
+    if (revision != _playlistRevision) return;
     await prefs.setString(
       legacyKey,
       jsonEncode(playlists.map((playlist) => playlist.toCache()).toList()),

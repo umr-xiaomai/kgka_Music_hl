@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
+import '../../controllers/local_music_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../core/playback_queue.dart';
 import '../../models/music_models.dart';
@@ -528,7 +528,7 @@ class _DownloadedSongRow extends StatelessWidget {
                 ),
                 IconButton(
                   icon: const Icon(Icons.more_vert_rounded),
-                  onPressed: () => _showActions(context, song),
+                  onPressed: () => _showActions(context),
                 ),
               ],
             ),
@@ -566,53 +566,105 @@ class _DownloadedSongRow extends StatelessWidget {
           },
         ),
       ],
-      if (!entry.discovered)
+      ..._removalActions(context),
+    ];
+  }
+
+  List<SongSheetAction> _removalActions(BuildContext context) {
+    if (entry.discovered) return const [];
+    return [
+      SongSheetAction(
+        icon: Icons.playlist_remove_rounded,
+        title: '移除下载记录',
+        subtitle: '保留音频和歌词',
+        onTap: () async {
+          try {
+            await downloads.removeDownloadRecord(entry);
+            Toast.info('已保留本地文件');
+          } catch (_) {
+            Toast.error('移除记录失败，请重试');
+          }
+        },
+      ),
+      if (entry.filePath?.isNotEmpty == true)
         SongSheetAction(
           icon: Icons.delete_outline_rounded,
-          title: entry.ownership == null ? '移除下载记录' : '删除下载',
+          title: '删除本地文件',
           danger: true,
-          onTap: () async {
-            try {
-              final deleted = await downloads.deleteDownload(
-                song,
-                expected: entry,
-              );
-              if (!deleted) Toast.info('已保留本地文件');
-            } catch (_) {
-              Toast.error('删除失败，请检查文件权限后重试');
-            }
-          },
+          onTap: () => _confirmDeleteFile(context),
         ),
     ];
   }
 
-  void _showActions(BuildContext context, Song song) {
+  Future<void> _confirmDeleteFile(BuildContext context) async {
+    try {
+      final deleted = await downloads.deleteSelectedFile(
+        entry,
+        confirm: (path) async {
+          if (!context.mounted) return false;
+          final lyrics = entry.ownership?.lyrics == null
+              ? '同名歌词会保留。'
+              : '同时删除本次下载保存且未改动的歌词。';
+          return await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  scrollable: true,
+                  title: const Text('删除本地文件？'),
+                  content: Text(
+                    '将删除《${entry.song.title}》的音频和下载记录。$lyrics'
+                    '删除后无法撤销。\n\n$path',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(ctx).colorScheme.error,
+                      ),
+                      child: const Text('删除文件'),
+                    ),
+                  ],
+                ),
+              ) ??
+              false;
+        },
+      );
+      if (deleted) Toast.success('已删除本地文件');
+    } on StateError {
+      Toast.error('文件或记录已变化，请重新扫描后再试');
+    } catch (_) {
+      Toast.error('删除失败，请检查文件权限后重试');
+    }
+  }
+
+  void _showActions(BuildContext context) {
     final filePath = entry.filePath;
 
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
-            if (!entry.discovered)
+            for (final action in _removalActions(context))
               ListTile(
-                leading: const Icon(Icons.delete_outline_rounded),
-                title: Text(entry.ownership == null ? '移除下载记录' : '删除下载'),
-                subtitle: entry.ownership == null
-                    ? const Text('保留音频和歌词，重扫后可在目录中播放')
+                leading: Icon(action.icon),
+                title: Text(action.title),
+                subtitle: action.subtitle == null
+                    ? null
+                    : Text(action.subtitle!),
+                textColor: action.danger
+                    ? Theme.of(ctx).colorScheme.error
                     : null,
-                onTap: () async {
+                iconColor: action.danger
+                    ? Theme.of(ctx).colorScheme.error
+                    : null,
+                onTap: () {
                   Navigator.pop(ctx);
-                  try {
-                    final deleted = await downloads.deleteDownload(
-                      song,
-                      expected: entry,
-                    );
-                    if (!deleted) Toast.info('已保留本地文件');
-                  } catch (_) {
-                    Toast.error('删除失败，请检查文件权限后重试');
-                  }
+                  action.onTap();
                 },
               ),
             if (filePath != null && filePath.isNotEmpty) ...[
@@ -664,27 +716,7 @@ class _DownloadedSongRow extends StatelessWidget {
     } else if (Platform.isLinux) {
       await Process.run('xdg-open', [dir]);
     } else if (Platform.isAndroid) {
-      // Android 7+ 禁止直接暴露 file:// URI（FileUriExposedException），
-      // 公共存储目录走带完整编码的 DocumentsContract URI，失败或私有目录时回退复制路径。
-      var opened = false;
-      if (dir.startsWith('/storage/emulated/0')) {
-        final relative = dir
-            .replaceFirst(RegExp(r'^/storage/emulated/0/?'), '')
-            .replaceAll(RegExp(r'/+$'), '');
-        final docId = relative.isEmpty ? 'primary:' : 'primary:$relative';
-        final contentUri = Uri.parse(
-          'content://com.android.externalstorage.documents/document/${Uri.encodeComponent(docId)}',
-        );
-        try {
-          opened = await launchUrl(
-            contentUri,
-            mode: LaunchMode.externalApplication,
-          );
-        } catch (_) {
-          opened = false;
-        }
-      }
-      if (!opened) {
+      if (!await LocalMusicController.openAndroidFolder(dir)) {
         await Clipboard.setData(ClipboardData(text: dir));
         Toast.info('无法直接打开文件管理器，已复制目录路径');
       }

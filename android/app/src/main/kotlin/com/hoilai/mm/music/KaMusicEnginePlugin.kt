@@ -18,8 +18,10 @@ import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -426,6 +428,7 @@ internal class KaMusicEnginePlugin :
         localMusicChannel = MethodChannel(messenger, "kgka_music_hl/local_music").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "openFolder" -> result.success(openFolder(call.argument<String>("path")))
                     "hasPermission" -> {
                         result.success(hasReadAudioPermission())
                     }
@@ -941,6 +944,26 @@ internal class KaMusicEnginePlugin :
                 }
             }
         }
+    }
+
+    private fun openFolder(path: String?): Boolean {
+        val activity = currentActivity ?: return false
+        if (path.isNullOrBlank()) return false
+        return runCatching {
+            val root = Environment.getExternalStorageDirectory().toPath()
+            val dir = File(path).toPath().normalize()
+            if (!dir.startsWith(root)) return false
+            val uri = DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:${root.relativize(dir)}",
+            )
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            }
+            if (view.resolveActivity(activity.packageManager) == null) return false
+            activity.startActivity(Intent.createChooser(view, "打开文件夹"))
+            true
+        }.getOrDefault(false)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {

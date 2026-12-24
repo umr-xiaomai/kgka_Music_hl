@@ -38,7 +38,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `sendLoginCode` | POST | `/captcha/sent` | query: `mobile` | 2 | `status == 1` | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `loginWithPhone` | POST | `/login/cellphone` | body: `mobile`, `code`, `userId?` | 2 | `error_code == 34175` 或 `requiresUserSelection` 返回多账号选单；否则校验 `status == 1` | [AuthController](../../lib/controllers/auth_controller.dart) |
-| `refreshToken` | POST | `/login/token` | query: `token?`, `userid?` | 2 | 要求返回非空 `token` | [AuthController](../../lib/controllers/auth_controller.dart) |
+| `refreshToken` | POST | `/login/token` | query: `token?`, `userid?` | 2 | 要求返回非空 `token`。扫码登录和恢复会话均核对有效账号 ID，若不一致则清空会话 | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `logout` | POST | `/login/logout` | — | 2 | 校验 HTTP 2xx；调用方清理用户缓存 | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `getQrCode` | GET | `/login/qr/key` | — | 2 | 解析 `QrCodeInfo` | [LoginPage](../../lib/ui/pages/login_page.dart) |
 | `checkQrStatus` | GET | `/login/qr/check` | query: `key` | 2 | 解析 `QrCheckResult`（状态 0/1/2/4） | [LoginPage](../../lib/ui/pages/login_page.dart) |
@@ -48,7 +48,7 @@
 | `dailyVip` | GET | `/youth/day/vip` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `upgradeVipReward` | GET | `/youth/day/vip/upgrade` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `latestListenSongs` | POST | `/lastest/songs/listen` | query: `pagesize` | 2 | 读取 `data` 作为无本地队列时的兜底，退出登录后丢弃在途响应 | [main.dart](../../lib/main.dart) |
-| `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 0 | 查询和上报各限时 10 秒。失败后播放器延后下次同步。拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
+| `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 0 | 查询和上报各限时 10 秒。只为当前已识别账号上报，查询期间切号则不发出写请求。失败后播放器延后下次同步。拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
 | `latestAppVersion` | GET | `/mobile/app/versions/latest` | query: `platform`（`android`/`ios`/`hm`） | 2 | 解析 `AppVersionInfo` | [AppUpdateService](../../lib/services/app_update_service.dart) |
 
 ### 2.2 发现、推荐、榜单与电台
@@ -75,7 +75,7 @@
 | `artistAlbumsPage` | GET (Envelope) | `/artist/albums` | `id`, `page`, `pagesize`, `sort: 'new'` | 保留外层读取 `total` 与 `extra.page_total`；[ArtistDetailPage](../../lib/ui/pages/artist_detail_page.dart)、[ArtistAlbumsPage](../../lib/ui/pages/artist_albums_page.dart) |
 | `albumDetail` | GET | `/album/detail` | `id` | [PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
 | `albumSongPage` / `albumSongs` | GET | `/album/songs` + `/privilege/lite` | `id`, `page`, `pagesize`（单次上限 50）；补全 `album_audio_id` 每批 50 个 `hash` | 缓存 `cache_album_<id>` / `_full`（TTL 24h）；[PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
-| `songDetail` | GET | `/privilege/lite`（缺字段时补 `/album/detail`） | `hash`, `album_id?` | 跳过非酷狗曲目；[SongDetailPage](../../lib/ui/pages/song_detail_page.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（6s 超时） |
+| `songDetail` | GET | `/privilege/lite`（缺字段时补 `/album/detail`） | `hash`, `album_id?` | 跳过非酷狗曲目。歌单缺少高品 Hash 时，下载任务取同曲 `relate_goods` 中 `quality=320` 的 Hash，与标签写入共用本次详情。[SongDetailPage](../../lib/ui/pages/song_detail_page.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（6s 超时） |
 | `songClimax` | GET | `/song/climax` | `hash` | 仅酷狗歌曲高潮预览；[PlayerController](../../lib/controllers/player_controller.dart) |
 
 ### 2.4 歌单读取、导出与写入
@@ -88,7 +88,7 @@
 | `playlistSongsForExport` | GET × N | `/playlist/track/all` | 每页 200；多页时末次复查 `page=1, pagesize=1` | 2 | 严格核对 `status`、`error_code`、`count`、`begin_idx` 与 `list_ver`，防止导出中途歌单变更 |
 | `similarPlaylists` | GET | `/playlist/similar` | `ids` | 2 | [PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
 | `parseExternalPlaylist`（非 QQ） | POST | `/playlist/external/parse` | body: `sourceText` | 2 | 网易云及其他链接走服务端解析；[ImportPlaylistSheet](../../lib/ui/widgets/import_playlist_sheet.dart)（总超时 2m） |
-| `createPlaylist` | POST (Envelope) | `/playlist/create` | query: `name`, `type`(`1`私密/`0`公开) | **0** | 统一走 `_writePlaylist` 双层状态核验；[AuthController](../../lib/controllers/auth_controller.dart) |
+| `createPlaylist` | POST (Envelope) | `/playlist/create` | query: `name`, `type`(`1`私密/`0`公开) | **0** | 走 `_writePlaylist` 双层状态核验。若外层或 `data` 含 `listid` / `listId`，由 [AuthController](../../lib/controllers/auth_controller.dart) 返回给导入页。ID 冲突按结果待确认处理 |
 | `collectPlaylist` | POST (Envelope) | `/playlist/add` | query: `name`, `list_create_gid` | **0** | 同上 |
 | `deletePlaylist` | POST (Envelope) | `/playlist/del` | query: `listid` | **0** | 同上；成功后清理对应歌单缓存 |
 | `addSongsToPlaylist` / `addToPlaylist` | POST (Envelope) | `/playlist/tracks/add` | body: `listId`, `songs[{name, hash, albumId, mixSongId}]` | **0** | 同上；[PlaylistImportService](../../lib/services/playlist_import_service.dart)、[AuthController](../../lib/controllers/auth_controller.dart) |

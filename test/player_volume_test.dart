@@ -135,6 +135,7 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
   Future<void> seek(Duration position) async {
     seeks.add(position);
     await seekGate?.future;
+    audioPlayer.position = position;
   }
 
   Completer<void>? seekGate;
@@ -616,25 +617,25 @@ void main() {
               ? p.prepareRestoredSong()
               : p.setAudioQuality(AudioQuality.lossless, reloadCurrent: true);
           await api.requested.future;
-          await p.seek(const Duration(seconds: 87));
+          const target = Duration(seconds: 87);
+          await p.seek(target);
           api.urlGate!.complete();
           await loading;
           expect(handler.loadedSong?.hash, a.hash);
-          expect(handler.seeks.last, const Duration(seconds: 87));
-          expect(p.position, const Duration(seconds: 87));
+          expect(handler.seeks.last, target);
+          expect(p.position, target);
           expect(p.isPlaying, isFalse);
-          if (restore) {
-            // 暂停时的定位会异步覆盖旧进度，等新进度可读再清理目录。
-            final store = PlaybackStateStore();
-            final deadline = Stopwatch()..start();
-            var saved = await store.readPosition(a.hash);
-            while (saved != p.position &&
-                deadline.elapsed < const Duration(seconds: 3)) {
-              await Future<void>.delayed(const Duration(milliseconds: 10));
-              saved = await store.readPosition(a.hash);
-            }
-            expect(saved, const Duration(seconds: 87));
+
+          // 暂停时定位异步保存进度，读回最后一次定位后才能清理隔离目录。
+          final store = PlaybackStateStore();
+          final deadline = Stopwatch()..start();
+          var saved = await store.readPosition(a.hash);
+          while (saved != target &&
+              deadline.elapsed < const Duration(seconds: 3)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            saved = await store.readPosition(a.hash);
           }
+          expect(saved, target);
         });
       }
 

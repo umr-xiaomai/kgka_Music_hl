@@ -117,6 +117,68 @@ void main() {
     expect(await file.exists(), isTrue);
   });
 
+  test('单独确认旧下载的完整路径后只删除这首音频，取消保留记录和文件', () async {
+    final file = await seed('legacy.mp3');
+    final lrc = await File('${dir.path}/legacy.lrc').writeAsString('个人歌词');
+    await prefs.setString(key, jsonEncode([row(track, file)]));
+    await controller.initialize();
+    final entry = controller.entryFor(track)!;
+    expect(entry.ownership, isNull);
+    for (final accept in [false, true]) {
+      final deleted = await controller.deleteSelectedFile(
+        entry,
+        confirm: (path) async {
+          expect(path, file.path);
+          return accept;
+        },
+      );
+      expect(deleted, accept);
+      expect(controller.isDownloaded(track), !accept);
+      expect(await file.exists(), !accept);
+      expect(jsonDecode(prefs.getString(key)!), hasLength(accept ? 0 : 1));
+      expect(await lrc.readAsString(), '个人歌词');
+    }
+  });
+
+  test('确认期间旧下载被同长度文件替换，拒绝删除并保留记录', () async {
+    final file = await seed('legacy.mp3');
+    await prefs.setString(key, jsonEncode([row(track, file)]));
+    await controller.initialize();
+    final replacement = await file.readAsBytes();
+    replacement.last ^= 1;
+    await expectLater(
+      controller.deleteSelectedFile(
+        controller.entryFor(track)!,
+        confirm: (path) async {
+          await file.writeAsBytes(replacement);
+          return true;
+        },
+      ),
+      throwsStateError,
+    );
+    expect(await file.readAsBytes(), replacement);
+    expect(controller.isDownloaded(track), isTrue);
+  });
+
+  test('确认期间已移除原记录，不能再删除转为目录音乐的文件', () async {
+    final file = await seed('legacy.mp3');
+    await prefs.setString(key, jsonEncode([row(track, file)]));
+    await controller.initialize();
+    final entry = controller.entryFor(track)!;
+    await expectLater(
+      controller.deleteSelectedFile(
+        entry,
+        confirm: (_) async {
+          await controller.removeDownloadRecord(entry);
+          return true;
+        },
+      ),
+      throwsStateError,
+    );
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(await file.exists(), isTrue);
+  });
+
   for (final clear in [false, true]) {
     test('旧索引${clear ? "清空" : "单删"}只移除记录，重扫和重启后保留音频与自有歌词', () async {
       final audio = await seed('legacy.mp3');

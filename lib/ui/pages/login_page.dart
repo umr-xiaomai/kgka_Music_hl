@@ -432,6 +432,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       }
       if (result.isSuccess) {
         _stopQrPolling();
+        final submitting = _qrSessionGeneration;
         final session = LoginSession(
           userId: result.userId ?? '',
           token: result.token ?? '',
@@ -440,9 +441,13 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         );
         try {
           await widget.auth.loginWithSession(session);
-          if (!mounted) return;
+          if (!mounted || submitting != _qrSessionGeneration) return;
           if (widget.auth.errorMessage != null &&
               widget.auth.errorMessage!.isNotEmpty) {
+            setState(() {
+              _qrExpired = true;
+              _qrStatusText = '登录失败，请刷新二维码后重试';
+            });
             _showErrorDialog(widget.auth.errorMessage!);
           }
         } catch (e) {

@@ -389,6 +389,8 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
 }
 
 class _Api extends Fake implements MusicApi {
+  @override
+  final userId = ValueNotifier<String?>(null);
   Completer<List<Song>>? recommendations;
   Completer<PlayUrl>? url;
   Completer<DailyRecommend>? daily;

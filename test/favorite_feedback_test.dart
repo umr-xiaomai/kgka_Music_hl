@@ -35,6 +35,63 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('取消收藏的结果先由刷新确认，迟到的删除响应不再扣减首数', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final client = ApiClient(
+      client: MockClient((request) async {
+        final count = entered.isCompleted ? 1 : 2;
+        switch (request.url.path) {
+          case '/user/playlist':
+            return _json({
+              'info': [
+                {
+                  'name': '我喜欢',
+                  'listid': '42',
+                  'global_collection_id': 'liked-global',
+                  'count': count,
+                },
+              ],
+            });
+          case '/playlist/track/all':
+            return _json({
+              'count': count,
+              'songs': [
+                if (count == 2) {'hash': _song.hash, 'fileid': '42'},
+                {'hash': 'B', 'fileid': '43'},
+              ],
+            });
+          case '/playlist/tracks/del':
+            entered.complete();
+            await release.future;
+            return _json({'status': 1});
+          default:
+            fail('意外请求 ${request.url.path}');
+        }
+      }),
+    );
+    addTearDown(client.close);
+    final auth = AuthController(
+      MusicApi(client),
+      CacheService(store: NoDiskStore()),
+    )..session = _session;
+    addTearDown(auth.dispose);
+    await auth.refreshLibrary();
+    expect(auth.likedCount, 2);
+    final removal = auth.toggleLike(_song);
+    await entered.future;
+    await auth.refreshLibrary();
+    expect(auth.likedCount, 1);
+    release.complete();
+    await removal;
+    expect(auth.likedCount, 1);
+    expect(auth.isLiked(_song), isFalse);
+    expect(
+      auth.isLiked(const Song(id: '43', hash: 'B', title: 'B', artist: '歌手')),
+      isTrue,
+    );
+  });
+
   testWidgets('收藏提交等待期间立即显示实心红心，禁止重复提交', (tester) async {
     final response = Completer<http.Response>();
     var requests = 0;

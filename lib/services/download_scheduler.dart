@@ -16,7 +16,29 @@ import 'music_api.dart';
 
 enum _Admission { skipped, cancelled, failed, enqueued }
 
-typedef _MetadataWaiter = ({String key, Object attempt, Completer<bool> ready});
+/// 同一次下载的高品取链和标签写入共用详情，重试时重新获取。
+class _DownloadAttempt {
+  _DownloadAttempt(this.song, this._api);
+
+  final Song song;
+  final MusicApi _api;
+  late final Future<Song?> detail = _loadDetail();
+
+  Future<Song?> _loadDetail() async {
+    try {
+      return await _api.songDetail(song).timeout(const Duration(seconds: 6));
+    } catch (error) {
+      debugPrint('[Download] Could not enrich song metadata: $error');
+      return null;
+    }
+  }
+}
+
+typedef _MetadataWaiter = ({
+  String key,
+  _DownloadAttempt attempt,
+  Completer<bool> ready,
+});
 
 /// 负责手动下载任务的生命周期。同曲重试串行，旧任务不能发布结果。
 class DownloadScheduler {
@@ -38,7 +60,7 @@ class DownloadScheduler {
   final void Function(String key, double progress)? onProgress;
   final Future<void> Function(String path)? onPathClaimed;
   static const saveLyricsFileKey = 'settings.download_save_lyrics_file';
-  final Map<String, Object> _downloadAttempts = {};
+  final Map<String, _DownloadAttempt> _downloadAttempts = {};
   final Map<String, Future<void>> _transferTails = {};
   final pendingFiles = <String>{};
   int _metadataRunning = 0;
@@ -50,7 +72,10 @@ class DownloadScheduler {
     _wakeCancelledMetadataWaiters(key);
   }
 
-  Future<Object?> _beginDownload(Song song, AudioQuality quality) async {
+  Future<_DownloadAttempt?> _beginDownload(
+    Song song,
+    AudioQuality quality,
+  ) async {
     if (song.source == SongSource.local) return null;
     final key = DownloadIndex.keyFor(song);
     final existing = _index.downloads[key];
@@ -66,7 +91,7 @@ class DownloadScheduler {
       }
       _index.markUnavailable(key, existing);
     }
-    final attempt = Object();
+    final attempt = _DownloadAttempt(song, _api);
     _downloadAttempts[key] = attempt;
     _index.downloads[key] = DownloadEntry(
       song: song,
@@ -93,13 +118,12 @@ class DownloadScheduler {
     onChanged();
   }
 
-  /// 下载降级链：无损 → 320K → 128K。
-  /// 请求高质却无资源时逐级回退，记录实际成功档位。
-  /// 解析下载地址并自动降级（lossless → high → standard）。
-  /// 云盘歌曲走 [MusicApi.cloudSongUrl]（不参与公共音质降级）；
-  /// 无地址或音质不可用时尝试下一档；网络断线/超时或网易云明确无版权/VIP试听直接中止。
-  Future<({AudioQuality quality, String url})>
-  _resolveDownloadUrlWithFallback(Song song, AudioQuality quality) async {
+  /// 酷狗按无损 → 高品 → 标准取链。云盘和网易云各用自己的地址接口。
+  Future<({AudioQuality quality, String url})> _resolveDownloadUrlWithFallback(
+    _DownloadAttempt attempt,
+    AudioQuality quality,
+  ) async {
+    final song = attempt.song;
     if (song.isCloudDrive) {
       final playUrl = await _api.cloudSongUrl(song);
       if (playUrl.url.isEmpty) {
@@ -113,13 +137,18 @@ class DownloadScheduler {
       final playUrl = await _resolveNeteaseDownloadUrl(song, quality);
       return (quality: quality, url: playUrl.url);
     }
-    final (playUrl, tier) = await _api.resolveKugou(song, quality);
+    final key = DownloadIndex.keyFor(song);
+    final (playUrl, tier) = await _api.resolveKugou(
+      song,
+      quality,
+      loadDetail: () => attempt.detail,
+      cancelled: () => _downloadAttempts[key] != attempt,
+    );
     if (playUrl.url.isEmpty) throw Exception('这首歌暂时没有可播放地址');
     if (tier == AudioQuality.lossless && playUrl.isLossy) {
       throw Exception('无损音源不可用，请选择其他下载音质');
     }
-    final actual = playUrl.isLossy && (playUrl.kbps ?? 320) <= 128
-        ? AudioQuality.standard : tier;
+    final actual = playUrl.isStandardBitrate ? AudioQuality.standard : tier;
     return (quality: actual, url: playUrl.url);
   }
 
@@ -133,7 +162,7 @@ class DownloadScheduler {
     if (attempt == null) return _Admission.skipped;
     var effectiveQuality = quality;
     try {
-      final resolved = await _resolveDownloadUrlWithFallback(song, quality);
+      final resolved = await _resolveDownloadUrlWithFallback(attempt, quality);
       effectiveQuality = resolved.quality;
       if (_downloadAttempts[key] != attempt) return _Admission.cancelled;
       // 用实际成功的档位更新下载条目，避免索引/文件名标记为不可用的档位。
@@ -144,7 +173,7 @@ class DownloadScheduler {
       );
       onProgress?.call(key, 0.0);
       onChanged();
-      final transfer = _transfer(song, resolved.quality, resolved.url, attempt);
+      final transfer = _transfer(attempt, resolved.quality, resolved.url);
       if (waitForTransfer) {
         await transfer;
       } else {
@@ -209,12 +238,11 @@ class DownloadScheduler {
 
   /// 文件传输（播放地址已解析）。成功后写入已下载索引，失败进入失败列表。
   Future<void> _transfer(
-    Song song,
+    _DownloadAttempt attempt,
     AudioQuality quality,
     String url,
-    Object attempt,
   ) async {
-    final key = DownloadIndex.keyFor(song);
+    final key = DownloadIndex.keyFor(attempt.song);
     // A cancelled finalizer must finish its atomic replacement before a retry
     // can download/tag the same path. Only the current attempt may publish it.
     final previous = _transferTails[key];
@@ -223,7 +251,7 @@ class DownloadScheduler {
     try {
       if (previous != null) await previous;
       if (_downloadAttempts[key] != attempt) return;
-      await _runTransfer(song, quality, url, attempt);
+      await _runTransfer(attempt, quality, url);
     } finally {
       done.complete();
       if (identical(_transferTails[key], done.future)) {
@@ -233,11 +261,11 @@ class DownloadScheduler {
   }
 
   Future<void> _runTransfer(
-    Song song,
+    _DownloadAttempt attempt,
     AudioQuality quality,
     String url,
-    Object attempt,
   ) async {
+    final song = attempt.song;
     final key = DownloadIndex.keyFor(song);
     String? created;
     Directory? workDir;
@@ -307,7 +335,7 @@ class DownloadScheduler {
       late DownloadOwnership committedOwnership;
       try {
         if (_downloadAttempts[key] != attempt) return;
-        metadata = await _prepareDownloadMetadata(song);
+        metadata = await _prepareDownloadMetadata(attempt);
         if (_downloadAttempts[key] != attempt) return;
         final prefs = await SharedPreferences.getInstance();
         if (_downloadAttempts[key] != attempt) return;
@@ -510,7 +538,10 @@ class DownloadScheduler {
     }
   }
 
-  Future<bool> _acquireMetadataSlot(String key, Object attempt) async {
+  Future<bool> _acquireMetadataSlot(
+    String key,
+    _DownloadAttempt attempt,
+  ) async {
     if (_downloadAttempts[key] != attempt) return false;
     if (_metadataRunning < 3) {
       _metadataRunning++;
@@ -546,39 +577,34 @@ class DownloadScheduler {
   }
 
   Future<({Song song, String lyrics})> _prepareDownloadMetadata(
-    Song song,
+    _DownloadAttempt attempt,
   ) async {
+    final song = attempt.song;
     var enriched = song;
-    try {
-      final detail = await _api
-          .songDetail(song)
-          .timeout(const Duration(seconds: 6));
-      if (detail != null) {
-        enriched = Song(
-          id: song.id,
-          title: song.title,
-          artist: song.artist,
-          hash: song.hash,
-          highHash: song.highHash,
-          losslessHash: song.losslessHash,
-          albumId: detail.albumId ?? song.albumId,
-          albumAudioId: detail.albumAudioId ?? song.albumAudioId,
-          albumName: detail.albumName?.isNotEmpty == true
-              ? detail.albumName
-              : song.albumName,
-          coverUrl: detail.coverUrl?.isNotEmpty == true
-              ? detail.coverUrl
-              : song.coverUrl,
-          duration: detail.duration ?? song.duration,
-          releaseDate: detail.releaseDate ?? song.releaseDate,
-          artists: song.artists,
-          source: song.source,
-          isCloudDrive: song.isCloudDrive,
-          needsVip: song.needsVip,
-        );
-      }
-    } catch (error) {
-      debugPrint('[Download] Could not enrich song metadata: $error');
+    final detail = await attempt.detail;
+    if (detail != null) {
+      enriched = Song(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        hash: song.hash,
+        highHash: detail.highHash ?? song.highHash,
+        losslessHash: song.losslessHash,
+        albumId: detail.albumId ?? song.albumId,
+        albumAudioId: detail.albumAudioId ?? song.albumAudioId,
+        albumName: detail.albumName?.isNotEmpty == true
+            ? detail.albumName
+            : song.albumName,
+        coverUrl: detail.coverUrl?.isNotEmpty == true
+            ? detail.coverUrl
+            : song.coverUrl,
+        duration: detail.duration ?? song.duration,
+        releaseDate: detail.releaseDate ?? song.releaseDate,
+        artists: song.artists,
+        source: song.source,
+        isCloudDrive: song.isCloudDrive,
+        needsVip: song.needsVip,
+      );
     }
     var text = '';
     try {

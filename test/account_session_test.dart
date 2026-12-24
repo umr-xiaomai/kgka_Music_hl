@@ -65,6 +65,72 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
   group('AuthSession 持久化与 LoginPage 扫码代次隔离', () {
+    test('扫码与凭证刷新返回不同账号时不发布或保存任一账号', () async {
+      final calls = <String>[];
+      final client = ApiClient(
+        client: MockClient((request) async {
+          calls.add(request.url.path);
+          return jsonResponse(
+            {
+              'status': 1,
+              'data': {'userid': '8', 'token': 'refreshed', 't1': 'test'},
+            },
+            headers: {'x-kg-session-id': 'refreshed-session'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+      final auth = AuthController(
+        MusicApi(client),
+        CacheService(store: NoDiskStore()),
+      );
+      addTearDown(auth.dispose);
+      final published = <String?>[];
+      auth.addListener(() {
+        if (auth.isLoggedIn) published.add(auth.session?.userId);
+      });
+      await auth.loginWithSession(const LoginSession(userId: '7', token: 'qr'));
+      expect(auth.isLoggedIn, isFalse);
+      expect(published, isEmpty);
+      expect(auth.errorMessage, contains('账号'));
+      expect(calls, ['/login/token']);
+      expect(client.sessionId, isNull);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('ka_music_user_id'), isNull);
+      expect(prefs.getString('ka_music_token'), isNull);
+    });
+
+    for (final offline in [false, true]) {
+      test('扫码刷新${offline ? "失败保留原凭据" : "成功保存同账号凭据"}', () async {
+        final client = ApiClient(
+          client: MockClient((request) async {
+            if (request.url.path == '/login/token') {
+              expect(request.headers['x-kg-session-id'], 'qr');
+              if (offline) return http.Response('', 408);
+              return jsonResponse({
+                'status': 1,
+                'data': {'userid': '7', 'token': 'fresh', 't1': 't1'},
+              });
+            }
+            return jsonResponse({'status': 1, 'data': {}});
+          }),
+        );
+        addTearDown(client.close);
+        final auth = AuthController(
+          MusicApi(client),
+          CacheService(store: NoDiskStore()),
+        );
+        addTearDown(auth.dispose);
+        await auth.vipClaim.setAutoEnabled(false);
+        await auth.loginWithSession(
+          const LoginSession(userId: '7', token: 'qr'),
+        );
+        expect(auth.session?.userId, '7');
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('ka_music_token'), offline ? 'qr' : 'fresh');
+      });
+    }
+
     test('refreshSession 持久化 _sessionIdKey', () async {
       final client = ApiClient(
         client: MockClient((request) async {
@@ -133,6 +199,43 @@ void main() {
       expect(auth.isLoggedIn, isFalse);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('ka_music_token'), isNull);
+    });
+
+    testWidgets('扫码身份不一致时留在登录页，可刷新二维码重试', (tester) async {
+      final theme = ThemeController();
+      addTearDown(theme.dispose);
+      final qrApi = _FakeQrApi();
+      final client = ApiClient(
+        client: MockClient(
+          (_) async => jsonResponse({'token': 'fresh', 'userid': '8'}),
+        ),
+      );
+      addTearDown(client.close);
+      final auth = AuthController(
+        MusicApi(client),
+        CacheService(store: NoDiskStore()),
+      );
+      addTearDown(auth.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginPage(auth: auth, api: qrApi),
+        ),
+      );
+      await tester.tap(find.text('扫码登录'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      qrApi.pollCompleter!.complete(
+        const QrCheckResult(status: 4, token: 'qr', userId: '7'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('登录失败'), findsOneWidget);
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('刷新二维码'));
+      await tester.tap(find.text('刷新二维码'));
+      await tester.pump();
+      expect(qrApi.getQrCalls, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('LoginPage 切回手机号登录时停止扫码轮询并忽略在途扫码成功', (tester) async {

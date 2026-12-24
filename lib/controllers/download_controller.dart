@@ -10,6 +10,7 @@ import '../models/music_models.dart';
 import '../services/audio_file_format.dart';
 import '../services/download_file_verifier.dart';
 import '../services/download_index.dart';
+import '../services/download_ownership.dart';
 import '../services/download_scheduler.dart';
 import '../services/download_service.dart';
 import '../services/music_api.dart';
@@ -502,10 +503,32 @@ class DownloadController extends ChangeNotifier {
         return null;
       }
       if (quality == AudioQuality.lossless) {
+        String? ext;
         try {
-          final ext = await audioExtension(File(cache.filePath));
-          if (!const {'flac', 'ape', 'wav'}.contains(ext)) return null;
+          ext = await audioExtension(File(cache.filePath));
+        } on PathNotFoundException {
+          // 文件已丢失，和格式错误一样释放缓存键。
         } on FileSystemException {
+          return null;
+        }
+        if (!const {'flac', 'ape', 'wav'}.contains(ext)) {
+          if (!identical(_index.playCache[key], cache)) return null;
+          try {
+            await _removeCachedFile(cache);
+          } catch (error) {
+            // 已确认内容不符。即使无法回收旧文件，也不能继续占用该曲的缓存键。
+            if (identical(_index.playCache[key], cache)) {
+              _index.playCache.remove(key);
+            }
+            debugPrint('[Download] 无法清理失效无损缓存: $error');
+          }
+          notifyListeners();
+          try {
+            await _persistPlayCache();
+          } catch (error) {
+            // 索引会保留待写标记，本次仍可继续在线取链。
+            debugPrint('[Download] 更新失效无损缓存索引失败: $error');
+          }
           return null;
         }
       }
@@ -604,6 +627,63 @@ class DownloadController extends ChangeNotifier {
   void removeFailed(Song song) => _scheduler.removeFailed(song);
 
   Future<void> cancelDownload(Song song) => _scheduler.cancelDownload(song);
+
+  /// 用户明确选择仅移除记录。重扫后原音频仍可作为目录音乐播放。
+  Future<void> removeDownloadRecord(DownloadEntry entry) async {
+    if (entry.discovered || entry.status != DownloadStatus.downloaded) return;
+    final key = DownloadIndex.keyFor(entry.song);
+    if (!identical(_index.downloads[key], entry)) return;
+    _index.removeCompleted(key, entry);
+    notifyListeners();
+    await _index.persistDownloads();
+    await rescanDownloads();
+  }
+
+  /// 仅对用户逐首确认的路径生效。旧版文件只做当次比对，不补发归属凭据。
+  Future<bool> deleteSelectedFile(
+    DownloadEntry entry, {
+    required Future<bool> Function(String path) confirm,
+  }) async {
+    final path = entry.filePath;
+    final key = DownloadIndex.keyFor(entry.song);
+    bool current() => identical(_index.downloads[key], entry);
+    if (entry.discovered ||
+        entry.status != DownloadStatus.downloaded ||
+        path == null ||
+        !current()) {
+      throw StateError('下载记录已变化');
+    }
+    final ownership = entry.ownership;
+    final stamp = _index.stampFor(key);
+    final digest =
+        ownership?.audio ??
+        (stamp == null ? null : await _files.playbackDigest(path, stamp));
+    if (digest == null ||
+        (entry.playbackSha256 != null && entry.playbackSha256 != digest) ||
+        (ownership == null && await audioExtension(File(path)) == null) ||
+        !current()) {
+      throw StateError('无法核对音频');
+    }
+    if (!await confirm(path)) return false;
+    final otherPaths = _index.scanEntries.values
+        .where((other) => !identical(other, entry))
+        .map((other) => other.filePath)
+        .whereType<String>();
+    if (await _index.matchesAnyPath(path, otherPaths) ||
+        !current() ||
+        !await DownloadOwnership.removeVerifiedAudio(
+          path,
+          digest,
+          lyrics: ownership?.lyrics,
+          isCurrent: current,
+        )) {
+      throw StateError('文件或下载记录已变化');
+    }
+    _index.removeCompleted(key, entry);
+    notifyListeners();
+    await _index.persistDownloads();
+    return true;
+  }
 
   /// 返回是否实际删除音频。旧索引没有归属凭据，仅移除记录。
   Future<bool> deleteDownload(Song song, {DownloadEntry? expected}) async {

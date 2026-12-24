@@ -250,8 +250,13 @@ class DownloadOwnership {
   Future<bool> matchesAudio(String path, Duration idleTimeout) async =>
       await verifyRegularFile(path, audio, idleTimeout: idleTimeout) != null;
 
-  static Future<bool> _deleteMatching(String path, String digest) async {
+  static Future<bool> _deleteMatching(
+    String path,
+    String digest, {
+    bool Function()? isCurrent,
+  }) async {
     if (await verifyRegularFile(path, digest) == null) return false;
+    if (isCurrent?.call() == false) return false;
     try {
       await File(path).delete();
       return true;
@@ -269,8 +274,16 @@ class DownloadOwnership {
   }
 
   /// 音频被替换时也保留伴随歌词；音频删除成功后伴随歌词异常不反向破坏结果。
-  Future<bool> remove(String path) async {
-    if (!await _deleteMatching(path, audio)) return false;
+  Future<bool> remove(String path) =>
+      removeVerifiedAudio(path, audio, lyrics: lyrics);
+
+  static Future<bool> removeVerifiedAudio(
+    String path,
+    String audio, {
+    String? lyrics,
+    bool Function()? isCurrent,
+  }) async {
+    if (!await _deleteMatching(path, audio, isCurrent: isCurrent)) return false;
     try {
       await removeLyrics(path, lyrics);
     } catch (_) {}

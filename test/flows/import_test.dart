@@ -39,6 +39,9 @@ void main() {
     WidgetTester tester,
     List<String> titles, {
     bool newPlaylist = false,
+    String? createdId,
+    String? refreshedName,
+    bool duplicateName = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     writes = [];
@@ -51,6 +54,8 @@ void main() {
     final client = ApiClient(
       client: MockClient((request) async {
         switch (request.url.path) {
+          case '/login/logout':
+            return _ok({});
           case '/playlist/external/parse':
             return _ok({
               'sourcePlatform': '网易云音乐',
@@ -59,7 +64,7 @@ void main() {
             });
           case '/playlist/create':
             created.add(request.url.queryParameters['name']!);
-            return _ok({});
+            return _ok({'listid': ?createdId});
           case '/playlist/track/all':
             reads.add(request.url.queryParameters['id']);
             if (newPlaylist) return _ok({'count': 0, 'songs': []});
@@ -89,13 +94,21 @@ void main() {
             return _ok({
               'info': [
                 {
-                  'name': newPlaylist ? created.single : '歌单A',
+                  'name':
+                      refreshedName ?? (newPlaylist ? created.single : '歌单A'),
                   'count': newPlaylist ? writes.length : 1,
                   'listid': '10',
                   'global_collection_id': 'collection',
                   'list_create_gid': 'global',
                   'type': 0,
                 },
+                if (duplicateName)
+                  {
+                    'name': created.single,
+                    'listid': '82',
+                    'list_create_gid': 'global82',
+                    'type': 0,
+                  },
               ],
             });
           default:
@@ -161,6 +174,41 @@ void main() {
     expect(auth.playlists.single.songCount, 1);
   });
 
+  for (final id in [null, '82']) {
+    testWidgets('创建返回 ID=$id，刷新只有无关新增歌单时停止导入', (tester) async {
+      await openImport(
+        tester,
+        ['新曲'],
+        newPlaylist: true,
+        createdId: id,
+        refreshedName: '无关歌单',
+      );
+      await tester.tap(find.text('开始导入'));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+      expect(reads, isEmpty);
+      expect(find.textContaining('刷新'), findsOneWidget);
+    });
+
+    testWidgets('同名新歌单只按创建返回的 ID=$id 定位，无 ID 时拒绝猜测', (tester) async {
+      await openImport(
+        tester,
+        ['新曲'],
+        newPlaylist: true,
+        createdId: id,
+        duplicateName: true,
+      );
+      await tester.tap(find.text('开始导入'));
+      await tester.pumpAndSettle();
+      if (id == null) {
+        expect(writes, isEmpty);
+      } else {
+        expect(reads, ['global82']);
+        expect(jsonDecode(writes.single.body)['listId'], '82');
+      }
+    });
+  }
+
   testWidgets('目标列表不完整时不写入，重试去重，写入未确认时只发一次', (tester) async {
     await openImport(tester, ['原曲', '新曲', '新曲']);
     incomplete = true;
@@ -180,6 +228,23 @@ void main() {
     final body = jsonDecode(writes.single.body);
     expect(body['listId'], target.listId);
     expect(body['songs'].single['hash'], 'new');
+  });
+
+  testWidgets('搜索期间退出登录，迟到的命中结果不能触发歌单写入', (tester) async {
+    await openImport(tester, ['慢歌']);
+    pendingSearch = Completer<http.Response>();
+    await tester.tap(find.text('开始导入'));
+    await tester.pump();
+    expect(searches, ['慢歌']);
+    await auth.logout();
+    pendingSearch!.complete(
+      _ok([
+        {'OriSongName': '慢歌', 'FileHash': 'late'},
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(writes, isEmpty);
+    expect(find.textContaining('登录状态已变化'), findsOneWidget);
   });
 
   testWidgets('搜索在途时停止导入，页面立即结束，迟到结果不能触发写入', (tester) async {

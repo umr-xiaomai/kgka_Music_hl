@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,84 @@ void main() {
   late PlaybackRig rig;
   late MusicApi api;
   late List<http.Request> writes;
+
+  testWidgets('定时暂停撤销还在取链的播放意图，用户之后仍可手动起播', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final release = Completer<void>();
+    final client = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path != '/song/url') return jsonResponse({});
+        await release.future;
+        return jsonResponse({
+          'url': ['https://audio.invalid/A.flac'],
+        });
+      }),
+    );
+    addTearDown(client.close);
+    final rig = PlaybackRig(MusicApi(client));
+    try {
+      await rig.player.settingsRestored;
+      rig.player.setSleepTimer(Duration.zero);
+      final loading = rig.player.playSong(a);
+      await tester.pump();
+      expect(rig.player.isPreparing, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(rig.player.sleepTimerRemaining, isNull);
+      release.complete();
+      await advancePlayback(tester, loading);
+      expect(rig.audio.playCallCount, 0);
+      expect(rig.audio.playing, isFalse);
+      await advancePlayback(tester, rig.player.play());
+      expect(rig.audio.playing, isTrue);
+    } finally {
+      await rig.dispose();
+    }
+  });
+
+  testWidgets('无损预取只返回 128K 且缺少格式，顺播与直接点播都取 320K', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final requested = <String>[];
+    final client = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path != '/song/url') return jsonResponse({});
+        final query = request.url.queryParameters;
+        if (query['hash'] == a.hash) {
+          return jsonResponse({
+            'url': ['https://audio.invalid/a.flac'],
+          });
+        }
+        requested.add(query['quality']!);
+        final high = query['quality'] == '320';
+        return jsonResponse({
+          'url': [
+            high
+                ? 'https://audio.invalid/high.mp3'
+                : 'https://audio.invalid/low',
+          ],
+          'br': high ? 320000 : 128000,
+        });
+      }),
+    );
+    addTearDown(client.close);
+    final rig = PlaybackRig(MusicApi(client));
+    try {
+      await rig.player.settingsRestored;
+      await advancePlayback(
+        tester,
+        rig.player.playSong(a, queue: const [a, b]),
+      );
+      await tester.pump();
+      expect(requested, contains('flac'));
+      await advancePlayback(tester, rig.player.next());
+      expect(rig.audio.loadedUrl, endsWith('high.mp3'));
+      expect(rig.player.activeAudioQuality, AudioQuality.high);
+      await advancePlayback(tester, rig.player.playSong(b, queue: const [b]));
+      expect(rig.audio.loadedUrl, endsWith('high.mp3'));
+      expect(rig.player.audioQuality, AudioQuality.lossless);
+    } finally {
+      await rig.dispose();
+    }
+  });
 
   void mediaTest(String name, Future<void> Function(WidgetTester) run) {
     testWidgets(name, (tester) async {
