@@ -150,6 +150,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   final WindowService _window = WindowService();
 
+  /// 本次启动**实际生效**的「关闭窗口时隐藏到托盘」策略。
+  ///
+  /// 不直接读设置：设置可能随时被修改，而托盘图标只在启动时安装一次。
+  /// 只有图标确实可用（安装成功、且之后没有被系统清掉）时才允许隐藏，
+  /// 否则窗口一隐藏就没有任何入口能恢复。关闭回调与 didRequestAppExit
+  /// 都必须沿用这里缓存的值，而不是重新读设置。
+  bool _hideOnClose = false;
+
   /// 退出流程的防重入标记（见 [_performQuit]）。
   bool _quitting = false;
 
@@ -268,7 +276,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 额外创建的顶层 SMTC 窗口破坏，didRequestAppExit 永远不会被调用。
     await _window.initialize();
     _window.onCloseRequested = _handleCloseRequested;
-    await _window.setClosePolicy(hideOnClose: await _resolveHideOnClose());
+    // 托盘图标挂上之前一律不隐藏：安装可能失败（原生模块缺失、资源管理器
+    // 尚未就绪等），此时窗口一旦隐藏就没有任何入口能恢复。先下发保守策略，
+    // 等图标确实可用后再按设置打开隐藏。
+    _hideOnClose = false;
+    await _window.setClosePolicy(hideOnClose: false);
 
     // 托盘总开关关闭时完全不挂图标：既不建菜单，也不占通知区域。
     // 关掉总开关的人要的就是「没有托盘」，这时候还留一个图标是最糟的体验。
@@ -280,32 +292,47 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       tray: TrayService(),
       window: _window,
       onQuit: _quitApplication,
+      onUnavailable: _handleTrayUnavailable,
     );
     _tray = tray;
-    await tray.initialize();
+    final ready = await tray.initialize();
+    if (!ready) {
+      // 安装失败：托盘不可用，回退到「窗口可见 + 关闭即正常退出」。
+      // 控制器若已订阅了播放器事件也要一并释放。
+      _tray = null;
+      await tray.dispose();
+      _hideOnClose = false;
+      await _window.setClosePolicy(hideOnClose: false);
+      return;
+    }
+    // 图标确实挂上了，才允许按设置隐藏。本次启动生效的策略在这里定下来，
+    // 关闭回调与 didRequestAppExit 都只读这个字段。
+    final hideOnClose = await WindowService.isCloseToTrayEnabled();
+    _hideOnClose = hideOnClose;
+    await _window.setClosePolicy(hideOnClose: hideOnClose);
   }
 
-  /// 「点关闭按钮时是否隐藏到托盘」的最终判定。
+  /// 托盘在运行中不可用（例如资源管理器重启后重建图标失败）。
   ///
-  /// 两个设置共同决定，缺一不可：
-  /// - 托盘总开关关闭时，窗口一旦隐藏就**没有任何入口能恢复**（任务栏按钮
-  ///   也会随 SW_HIDE 消失），等于把应用关进了黑洞。所以此时强制不隐藏。
-  /// - 总开关打开时，才看「关闭窗口时最小化到托盘」这一项。
-  ///
-  /// 这个判断在启动、原生回调、didRequestAppExit 三处都要用，抽出来避免
-  /// 三份逻辑漂移。
-  Future<bool> _resolveHideOnClose() async {
-    if (!await TrayService.isTrayEnabled()) return false;
-    return WindowService.isCloseToTrayEnabled();
+  /// 此时若窗口处于隐藏状态，用户将没有任何入口恢复。回退到可见窗口与
+  /// 正常退出：撤掉隐藏策略，并在窗口不可见时把它显示出来。
+  Future<void> _handleTrayUnavailable() async {
+    if (!mounted) return;
+    _hideOnClose = false;
+    await _window.setClosePolicy(hideOnClose: false);
+    if (!await _window.isVisible()) {
+      await _window.show();
+    }
   }
 
   /// 原生侧的关闭按钮回调。
+  ///
+  /// 只沿用本次启动实际生效的策略（[_hideOnClose]），不再重新读设置：
+  /// 设置页的改动要重启才生效，且托盘不可用时绝不能按设置去隐藏窗口。
   Future<void> _handleCloseRequested() async {
-    final hideOnClose = await _resolveHideOnClose();
+    final hideOnClose = _hideOnClose;
     debugPrint('[KA Music][window] close requested, hideOnClose=$hideOnClose');
     if (hideOnClose) {
-      // 原生侧在发起这次回调时已经按当前策略判断过，这里再查一次以防
-      // 设置在这期间被改动。隐藏是无副作用的，重复调用也安全。
       await _window.hide();
       return;
     }
@@ -538,8 +565,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       return AppExitResponse.exit;
     }
 
-    final hideOnClose = await _resolveHideOnClose();
-    if (hideOnClose) {
+    if (_hideOnClose) {
       await _window.hide();
       return AppExitResponse.cancel;
     }

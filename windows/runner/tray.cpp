@@ -136,6 +136,10 @@ void TrayIcon::SetToolTip(const std::wstring& tooltip) {
     // 图标可能已丢失，重新挂一次再设 tooltip。
     installed_ = false;
     AddOrUpdateIcon();
+    if (!installed_) {
+      if (unavailable_callback_) unavailable_callback_();
+      return;
+    }
     data.uFlags = NIF_TIP;
     ::Shell_NotifyIconW(NIM_MODIFY, &data);
   }
@@ -243,6 +247,11 @@ bool TrayIcon::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     // 不补挂的话图标永久消失，用户只能重启应用。
     installed_ = false;
     AddOrUpdateIcon();
+    if (!installed_ && unavailable_callback_) {
+      // 重建失败：通知 Dart 撤掉隐藏策略并恢复窗口，避免应用藏在托盘里
+      // 却没有任何入口能把它找回来。
+      unavailable_callback_();
+    }
     // 不消费：其它模块也可能需要知道任务栏重建了。
     return false;
   }
@@ -256,6 +265,7 @@ TrayHost::TrayHost(HWND window, flutter::BinaryMessenger* messenger)
     InvokeDart("onMenuCommand", key);
   });
   tray_->set_activate_callback([this]() { InvokeDart("onActivate"); });
+  tray_->set_unavailable_callback([this]() { InvokeDart("onUnavailable"); });
 
   // 注意：这里不挂图标。图标由 Dart 在 `install` 里请求时再挂——
   // 否则「Dart 还没准备好接收菜单点击」的极短窗口期内，用户点托盘会
@@ -281,6 +291,7 @@ void TrayHost::Shutdown() {
     // 先断开回 Dart 的通路，再摘图标：移除过程中不该再触发业务回调。
     tray_->set_menu_click_callback(nullptr);
     tray_->set_activate_callback(nullptr);
+    tray_->set_unavailable_callback(nullptr);
     tray_->Remove();
   }
   if (channel_) {

@@ -56,6 +56,10 @@ class TrayIcon {
   // 左键单击托盘图标（约定为「显示主界面」）。
   using ActivateCallback = std::function<void()>;
 
+  // 图标在运行中丢失且重建失败（如 Explorer 重启后 NIM_ADD 失败）。
+  // 应用据此撤掉「关闭到托盘」的隐藏策略并恢复可见窗口。
+  using UnavailableCallback = std::function<void()>;
+
   TrayIcon();
   ~TrayIcon();
 
@@ -93,6 +97,9 @@ class TrayIcon {
   void set_activate_callback(ActivateCallback callback) {
     activate_callback_ = std::move(callback);
   }
+  void set_unavailable_callback(UnavailableCallback callback) {
+    unavailable_callback_ = std::move(callback);
+  }
 
   // 处理发给托盘图标的消息；归属本对象的调用返回 true 表示「已消费」。
   bool HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
@@ -115,6 +122,7 @@ class TrayIcon {
   std::vector<MenuEntry> items_;
   MenuClickCallback menu_click_callback_;
   ActivateCallback activate_callback_;
+  UnavailableCallback unavailable_callback_;
 };
 
 // 把 TrayIcon 接到 Flutter 引擎上：

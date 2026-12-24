@@ -97,7 +97,7 @@ void main() {
     });
 
     test('播放中用「暂停」、暂停中用「播放」', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -129,7 +129,7 @@ void main() {
     });
 
     test('播放模式文案随模式变化', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -152,7 +152,7 @@ void main() {
 
     test('收藏状态决定文案：已收藏时为「取消收藏」', () async {
       final song = _kugouSong();
-      final player = _FakePlayer()..currentSong = song;
+      final player = _FakePlayer()..systemMediaSong = song;
       final auth = _FakeAuth()
         ..loggedIn = true
         ..likedPlaylistPresent = true
@@ -175,7 +175,7 @@ void main() {
     });
 
     test('未登录时收藏项置灰（而不是点了才提示）', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final auth = _FakeAuth()..loggedIn = false;
       final tray = TrayController(
         player: player,
@@ -195,7 +195,7 @@ void main() {
 
     test('非酷狗音源不支持收藏，置灰', () async {
       final player = _FakePlayer()
-        ..currentSong = _kugouSong(source: SongSource.netease);
+        ..systemMediaSong = _kugouSong(source: SongSource.netease);
       final auth = _FakeAuth()
         ..loggedIn = true
         ..likedPlaylistPresent = true;
@@ -216,7 +216,7 @@ void main() {
     });
 
     test('菜单内容没变时不重复下发（避免无意义的原生菜单重建）', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -246,7 +246,7 @@ void main() {
 
   group('动作分发', () {
     test('播放/暂停、上一首、下一首分别调用播放器对应方法', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -265,7 +265,7 @@ void main() {
     });
 
     test('切换播放模式走 cyclePlaybackMode', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -282,7 +282,7 @@ void main() {
 
     test('收藏走 auth.toggleLike', () async {
       final song = _kugouSong();
-      final player = _FakePlayer()..currentSong = song;
+      final player = _FakePlayer()..systemMediaSong = song;
       final auth = _FakeAuth()
         ..loggedIn = true
         ..likedPlaylistPresent = true;
@@ -303,7 +303,7 @@ void main() {
     });
 
     test('不满足收藏条件时点击不会调用 toggleLike', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final auth = _FakeAuth()..loggedIn = false;
       final tray = TrayController(
         player: player,
@@ -322,7 +322,7 @@ void main() {
     });
 
     test('显示主界面调用 window.show', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final window = _FakeWindowService();
       final tray = TrayController(
         player: player,
@@ -339,7 +339,7 @@ void main() {
     });
 
     test('左键单击托盘图标等同显示主界面', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       final window = _FakeWindowService();
       final tray = TrayController(
         player: player,
@@ -362,7 +362,7 @@ void main() {
     });
 
     test('退出调用注入的 onQuit', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       var quitCalls = 0;
       final tray = TrayController(
         player: player,
@@ -379,7 +379,7 @@ void main() {
     });
 
     test('dispose 后不再响应任何动作', () async {
-      final player = _FakePlayer()..currentSong = _kugouSong();
+      final player = _FakePlayer()..systemMediaSong = _kugouSong();
       var quitCalls = 0;
       final tray = TrayController(
         player: player,
@@ -404,10 +404,80 @@ void main() {
     });
   });
 
+  group('已发布曲目', () {
+    test('切歌加载失败时托盘仍显示正在播放的 A，收藏也落在 A', () async {
+      const a = Song(
+        id: 'a',
+        hash: 'HASH_A',
+        title: 'A',
+        artist: '歌手 A',
+        source: SongSource.kugou,
+      );
+      const b = Song(
+        id: 'b',
+        hash: 'HASH_B',
+        title: 'B',
+        artist: '歌手 B',
+        source: SongSource.kugou,
+      );
+      final player = _FakePlayer()
+        ..systemMediaSong = a
+        ..currentSong = b;
+      final auth = _FakeAuth()
+        ..loggedIn = true
+        ..likedPlaylistPresent = true;
+      final tray = TrayController(
+        player: player,
+        auth: auth,
+        tray: TrayService(),
+        window: WindowService(),
+        onQuit: () {},
+      );
+      addTearDown(tray.dispose);
+      await tray.initialize();
+
+      final tip = calls.lastWhere((c) => c.method == 'setToolTip');
+      expect((tip.arguments as Map)['tooltip'], 'KA Music - A / 歌手 A');
+      final favorite = lastMenuItems()
+          .whereType<Map>()
+          .firstWhere((m) => m['key'] == 'toggleFavorite');
+      expect(favorite['enabled'], isTrue);
+
+      await click(TrayAction.toggleFavorite);
+      await Future<void>.delayed(Duration.zero);
+      expect(auth.toggled, [a]);
+    });
+
+    test('待加载曲目不可收藏时，不因 currentSong 有值而误判可用', () async {
+      final a = _kugouSong();
+      final player = _FakePlayer()
+        ..systemMediaSong = null
+        ..currentSong = a;
+      final tray = TrayController(
+        player: player,
+        auth: _FakeAuth()
+          ..loggedIn = true
+          ..likedPlaylistPresent = true,
+        tray: TrayService(),
+        window: WindowService(),
+        onQuit: () {},
+      );
+      addTearDown(tray.dispose);
+      await tray.initialize();
+
+      final favorite = lastMenuItems()
+          .whereType<Map>()
+          .firstWhere((m) => m['key'] == 'toggleFavorite');
+      expect(favorite['enabled'], isFalse);
+      final tip = calls.lastWhere((c) => c.method == 'setToolTip');
+      expect((tip.arguments as Map)['tooltip'], 'KA Music');
+    });
+  });
+
   group('tooltip', () {
     test('有歌曲时显示歌名与歌手', () async {
       final player = _FakePlayer()
-        ..currentSong = _kugouSong(title: '晴天', artist: '周杰伦');
+        ..systemMediaSong = _kugouSong(title: '晴天', artist: '周杰伦');
       final tray = TrayController(
         player: player,
         auth: _FakeAuth(),
@@ -459,6 +529,10 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
 
   @override
   Song? currentSong;
+
+  /// 托盘只应读取已发布（真正加载到引擎）的曲目。
+  @override
+  Song? systemMediaSong;
 
   @override
   bool isPlaying = false;

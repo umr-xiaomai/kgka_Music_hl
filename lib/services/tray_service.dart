@@ -70,6 +70,10 @@ class TrayService {
   /// 用户左键单击托盘图标。
   void Function()? onActivate;
 
+  /// 托盘图标在运行中丢失且重建失败（例如资源管理器重启后重新挂图标失败）。
+  /// 应用根据此撤掉隐藏策略并把窗口恢复可见。
+  void Function()? onUnavailable;
+
   bool _initialized = false;
 
   bool get isInitialized => _initialized;
@@ -112,6 +116,10 @@ class TrayService {
     switch (call.method) {
       case 'onActivate':
         onActivate?.call();
+      case 'onUnavailable':
+        // 图标已被系统清掉且重建失败：保留 _initialized 不动，由应用根决定
+        // 回退策略；这里只负责把事件转给上层。
+        onUnavailable?.call();
       case 'onMenuCommand':
         final key = call.arguments;
         if (key is! String) return null;

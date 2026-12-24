@@ -220,6 +220,38 @@ void main() {
     });
   });
 
+  group('托盘重建失败', () {
+    test('原生推来的 onUnavailable 会触发回调', () async {
+      final service = TrayService();
+      var unavailable = 0;
+      service.onUnavailable = () => unavailable++;
+      await service.initialize();
+
+      await messenger.handlePlatformMessage(
+        'kgka_music_hl/tray',
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('onUnavailable')),
+        (_) {},
+      );
+
+      expect(unavailable, 1);
+      await service.remove();
+    });
+
+    test('未设置 onUnavailable 时收到事件也不抛异常', () async {
+      final service = TrayService();
+      await service.initialize();
+
+      await messenger.handlePlatformMessage(
+        'kgka_music_hl/tray',
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('onUnavailable')),
+        (_) {},
+      );
+      await service.remove();
+    });
+  });
+
   group('WindowService', () {
     test('hide / show 分别下发对应方法名', () async {
       final service = WindowService();

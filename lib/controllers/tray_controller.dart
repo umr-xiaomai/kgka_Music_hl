@@ -15,8 +15,10 @@ import '../services/window_service.dart';
 /// ========
 ///
 /// 1. **不往 PlayerController 里加任何字段。** 托盘只读现有的 getter
-///    （currentSong / isPlaying / playbackMode / playbackModeLabel），动作
+///    （systemMediaSong / isPlaying / playbackMode / playbackModeLabel），动作
 ///    也全部复用现有方法（togglePlay / next / previous / cyclePlaybackMode）。
+///    曲目统一取 [PlayerController.systemMediaSong]（已发布到系统媒体的曲目），
+///    与通知、小部件同源：切歌失败时它仍是正在播放的那一首。
 ///    这是「不引入额外逻辑问题」的关键：托盘没有自己的播放状态，就不可能
 ///    出现「托盘说在播、其实已暂停」这类不一致。
 ///
@@ -35,11 +37,13 @@ class TrayController {
     required TrayService tray,
     required WindowService window,
     required VoidCallback onQuit,
+    VoidCallback? onUnavailable,
   })  : _player = player,
         _auth = auth,
         _tray = tray,
         _window = window,
-        _onQuit = onQuit;
+        _onQuit = onQuit,
+        _onUnavailable = onUnavailable;
 
   final PlayerController _player;
   final AuthController _auth;
@@ -49,6 +53,10 @@ class TrayController {
   /// 真正退出应用的回调。由 main.dart 注入——退出要做「落盘 + 重投 WM_CLOSE」，
   /// 这两件事只有应用根部知道顺序（见 main.dart 的 _quitApplication）。
   final VoidCallback _onQuit;
+
+  /// 托盘图标在运行中不可用（如资源管理器重启后重建失败）时通知应用根。
+  /// 根状态据此撤掉隐藏策略并把窗口恢复可见，避免用户找不到窗口。
+  final VoidCallback? _onUnavailable;
 
   /// 菜单内容防抖窗口。
   ///
@@ -79,6 +87,7 @@ class TrayController {
 
     _tray.onAction = _handleAction;
     _tray.onActivate = _handleActivate;
+    _tray.onUnavailable = _handleUnavailable;
 
     final available = await _tray.initialize();
     if (!available) return false;
@@ -90,6 +99,11 @@ class TrayController {
 
     await _refresh(force: true);
     return true;
+  }
+
+  void _handleUnavailable() {
+    if (_disposed || !_trayInitialized) return;
+    _onUnavailable?.call();
   }
 
   void _scheduleRefresh() {
@@ -137,7 +151,7 @@ class TrayController {
   }
 
   String _buildToolTip() {
-    final song = _player.currentSong;
+    final song = _player.systemMediaSong;
     if (song == null) return 'KA Music';
     final artist = song.artist.trim();
     final title = song.title.trim();
@@ -146,7 +160,10 @@ class TrayController {
   }
 
   List<TrayMenuItem> _buildMenu() {
-    final song = _player.currentSong;
+    // 与系统媒体通知、小部件保持一致，读「已经成功加载到引擎」的曲目，
+    // 而不是控制器里先一步指向的待加载曲目。切歌失败时后者已经变成 B，
+    // 但实际仍在播放 A，托盘文案与收藏都必须落在 A 上。
+    final song = _player.systemMediaSong;
     final hasSong = song != null;
     final canFavorite = hasSong && _canFavorite(song);
     final liked = hasSong && _auth.isLiked(song);
@@ -238,7 +255,7 @@ class TrayController {
   }
 
   Future<void> _toggleFavorite() async {
-    final song = _player.currentSong;
+    final song = _player.systemMediaSong;
     if (song == null) return;
     // 再判一次：菜单可能是上一次状态渲染的结果（防抖窗口内状态变了）。
     // 这里不弹提示——窗口可能是隐藏的，Toast 要等窗口恢复才可见，
@@ -269,6 +286,7 @@ class TrayController {
 
     _tray.onAction = null;
     _tray.onActivate = null;
+    _tray.onUnavailable = null;
     await _tray.remove();
   }
 }

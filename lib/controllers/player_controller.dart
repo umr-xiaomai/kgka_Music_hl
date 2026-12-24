@@ -4056,7 +4056,13 @@ class PlayerController extends ChangeNotifier {
       // 退到后台时立刻落盘一次完整队列（仅在状态由前转后时执行一次，
       // 避免 inactive -> hidden -> paused 连续触发三次全量序列化）。
       _queueSaveTimer?.cancel();
-      if (_queueDirty) {
+      if (_shouldPreserveUnrestoredState) {
+        // 冷启动恢复尚未完成、用户也没有操作：内存里的空状态只是初始值，
+        // 不能覆盖磁盘上待恢复的队列与进度。与退出保存共用同一判断。
+        debugPrint(
+          '[KA Music][playback] skip background save until playback state is restored',
+        );
+      } else if (_queueDirty) {
         unawaited(_persistQueueState());
       } else {
         _saveCurrentPosition();
@@ -4821,6 +4827,30 @@ class PlayerController extends ChangeNotifier {
   Song? _lastPersistedSong;
   String? _lastSavedPositionPayload;
 
+  /// 本地播放状态是否已经完成过恢复（无论磁盘上有没有记录）。
+  ///
+  /// 冷启动时控制器先以空队列/空歌曲构造，真正的快照要等 main.dart 清完
+  /// 别名缓存后才由 [restoreQueueState] 读回。恢复完成前若发生退出或失焦
+  /// 保存，空的初始状态会把磁盘上待恢复的队列和进度覆盖掉，所以需要区分
+  /// 「还没恢复、用户也没有编辑」与「用户主动清空」。
+  bool _queueStateRestored = false;
+
+  /// 是否应保留磁盘上的待恢复状态、不写当前内存状态。
+  ///
+  /// 条件：本地恢复还没完成，且用户尚未做任何会取消恢复的操作。这里的
+  /// 判定与 [restoreQueueState] 里的 superseded 同源：点歌、切歌、编辑
+  /// 队列或开始加载私人 FM 后，恢复会被取消，用户已经产生了新状态，此时
+  /// 应照常保存（包括用户主动清空队列）。
+  ///
+  /// 窗口退出、托盘退出、失焦保存和 dispose 都共用这一判断：退出前保存
+  /// 不再把「还没恢复」误当成「用户清空了队列」。
+  bool get _shouldPreserveUnrestoredState =>
+      !_queueStateRestored &&
+      _queueEditSerial == 0 &&
+      _playAttemptSerial == 0 &&
+      _playRequestSerial == 0 &&
+      !_isLoadingPersonalFm;
+
   bool get _queueDirty =>
       _persistedQueueVersion != _queueStateVersion ||
       !identical(currentSong, _lastPersistedSong);
@@ -4838,6 +4868,10 @@ class PlayerController extends ChangeNotifier {
   final _stateStore = PlaybackStateStore();
 
   Future<void> _persistQueueState() async {
+    // 恢复完成前的空状态只是初始值，不能当成用户清空了队列写下去。
+    // 所有落盘入口（防抖保存、失焦保存、退出等待保存）最终都走这里，
+    // 共用同一个判断。
+    if (_shouldPreserveUnrestoredState) return;
     final version = _queueStateVersion;
     final song = currentSong;
     final savedToFile = await _stateStore.writeQueue(
@@ -4896,6 +4930,9 @@ class PlayerController extends ChangeNotifier {
   /// 进度必须与歌曲绑定（hash + 毫秒）一起存：只存毫秒的话，切歌与写盘
   /// 交错时会把这个位置错配到下一首歌上，重进软件就跳到错误位置。
   void _saveCurrentPosition() {
+    // 与退出/失焦保存同一判断：恢复未完成时内存里还没有可对应的曲目，
+    // 不能用初始空状态去改写磁盘上的待恢复进度。
+    if (_shouldPreserveUnrestoredState) return;
     final payload = _buildPositionRecord();
     if (payload == null || payload == _lastSavedPositionPayload) return;
     _lastSavedPositionPayload = payload;
@@ -4928,6 +4965,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 同步保存当前播放状态（用于 dispose 时紧急保存）。
   void persistCurrentStateSync() {
+    if (_shouldPreserveUnrestoredState) return;
     if (_queueDirty) {
       unawaited(_persistQueueState());
     } else {
@@ -4944,6 +4982,9 @@ class PlayerController extends ChangeNotifier {
     // 取消待触发的防抖保存，避免它在退出过程中再写一次。
     _queueSaveTimer?.cancel();
     _queueSaveTimer = null;
+    // 恢复还没完成、用户也没有操作时，磁盘上的旧状态必须原样保留。
+    // 与 [_persistQueueState] 内的守卫共用同一判断。
+    if (_shouldPreserveUnrestoredState) return;
     try {
       await _persistQueueState();
     } catch (error) {
@@ -4964,6 +5005,9 @@ class PlayerController extends ChangeNotifier {
     // 服务端「继续播放」不提供精确到毫秒的进度，清掉本地待恢复值，
     // 避免把上一次本地记录的进度套到这首歌上。
     _resumePosition = null;
+    // 服务端「继续播放」也是恢复完成：这是一份有意义的播放状态，
+    // 之后的退出/失焦保存应照常落盘，不能因「本地恢复未完成」被跳过。
+    _queueStateRestored = true;
     notifyListeners();
     if (DesktopLyricsService.showsInForeground) {
       unawaited(_syncDesktopLyricsVisibility());
@@ -5025,6 +5069,9 @@ class PlayerController extends ChangeNotifier {
       unawaited(_syncDesktopLyricsVisibility());
     }
 
+    // 内存里的状态已经与磁盘快照一致，后续保存（哪怕发生在下面清理旧记录
+    // 的 await 期间）都按正常流程进行，不会再被「尚未恢复」的守卫跳过。
+    _queueStateRestored = true;
     if (snapshot.fromFile) await _stateStore.finishQueueMigration();
     if (superseded()) return false;
     // 队列残缺（只剩一首或为空）时按来源补全，保证能继续切歌。
