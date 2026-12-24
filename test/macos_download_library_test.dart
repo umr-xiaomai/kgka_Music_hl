@@ -46,7 +46,7 @@ void main() {
   late DownloadController downloads;
   late ApiClient client;
   Future<File> audio(String relative) async {
-    final file = File('${root.path}/$relative');
+    final file = File.fromUri(root.uri.resolve(relative));
     await file.parent.create(recursive: true);
     return File('test/fixtures/lyrics.mp3').copy(file.path);
   }

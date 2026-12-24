@@ -622,6 +622,18 @@ void main() {
           expect(handler.seeks.last, const Duration(seconds: 87));
           expect(p.position, const Duration(seconds: 87));
           expect(p.isPlaying, isFalse);
+          if (restore) {
+            // 暂停时的定位会异步覆盖旧进度，等新进度可读再清理目录。
+            final store = PlaybackStateStore();
+            final deadline = Stopwatch()..start();
+            var saved = await store.readPosition(a.hash);
+            while (saved != p.position &&
+                deadline.elapsed < const Duration(seconds: 3)) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              saved = await store.readPosition(a.hash);
+            }
+            expect(saved, const Duration(seconds: 87));
+          }
         });
       }
 
