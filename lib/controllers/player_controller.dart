@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:audio_session/audio_session.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:just_audio/just_audio.dart';
@@ -1872,7 +1873,7 @@ class PlayerController extends ChangeNotifier {
     if (!_sleepFinishCurrentSongOption) return false;
     final end = _sleepTimerEnd;
     if (end == null) return false;
-    return end.difference(DateTime.now()) <= remainingSong;
+    return end.difference(clock.now()) <= remainingSong;
   }
 
   void _invalidatePrebufferPlan() {
@@ -4147,14 +4148,14 @@ class PlayerController extends ChangeNotifier {
     _sleepFinishCurrentSongOption = finishCurrentSong;
     _sleepFinishCurrentSong = false;
     _sleepTimer?.cancel();
-    _sleepTimerEnd = DateTime.now().add(duration);
+    _sleepTimerEnd = clock.now().add(duration);
     sleepTimerRemaining = duration;
     notifyListeners();
 
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final end = _sleepTimerEnd;
       if (end == null) return;
-      final remaining = end.difference(DateTime.now());
+      final remaining = end.difference(clock.now());
       if (remaining <= Duration.zero) {
         if (_sleepFinishCurrentSongOption) {
           _sleepTimer?.cancel();

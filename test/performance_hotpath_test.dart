@@ -414,7 +414,8 @@ void main() {
         expect(wholeNotifies, 1);
         await tester.pump(const Duration(seconds: 3));
         expect(wholeNotifies, 1);
-        expect(timerTicks, greaterThanOrEqualTo(3));
+        expect(timerTicks, 4); // 初始值及三次逐秒更新。
+        expect(rig.player.sleepTimerRemaining, const Duration(seconds: 27));
 
         // 2. 拖动进度条：仅进入 scrubbing 态触发 1 次，后续连续拖动只推 positionNotifier
         rig.player.duration = const Duration(minutes: 3);

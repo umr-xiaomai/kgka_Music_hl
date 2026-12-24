@@ -29,6 +29,7 @@ class _QualityApi extends MusicApi {
     if (gate != null) await gate!.future;
     final response = responses[quality];
     if (response is Exception) throw response;
+    if (response is PlayUrl) return response;
     return PlayUrl(
       url: response is String ? response : '',
       hash: song.hash,
@@ -144,6 +145,24 @@ void main() {
     expect(entry.quality, AudioQuality.standard);
     expect(entry.filePath, endsWith('-128.mp3'));
   });
+
+  for (final kbps in [null, 128, 192, 256000]) {
+    test('无损只返回有损替代且高品无地址时，按有损档位下载 ($kbps)', () async {
+      await setUpController();
+      api.responses[AudioQuality.lossless] = PlayUrl(
+        url: 'https://example.invalid/alternate.mp3',
+        hash: song.hash,
+        actualFormat: 'mp3',
+        actualBr: kbps,
+      );
+      api.responses[AudioQuality.high] = '';
+      await controller.download(song, AudioQuality.lossless);
+      final tier = (kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard;
+      expect(service.transferred, [tier]);
+      expect(controller.entryFor(song)?.quality, tier);
+      expect(controller.entryFor(song)?.status, DownloadStatus.downloaded);
+    });
+  }
 
   test('批量下载全部档位失败记为失败且不传输', () async {
     await setUpController();
