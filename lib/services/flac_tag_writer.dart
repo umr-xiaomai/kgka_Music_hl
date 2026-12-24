@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -17,38 +18,94 @@ class FlacTagWriter {
     required Song song,
     Uint8List? coverBytes,
     String? lyricsText,
+    int? flacOffset,
   }) async {
     final temporary = File('$filePath.tag.tmp');
+    final inputPath = sourcePath ?? filePath;
     try {
-      final format = await inspectAudioFile(sourcePath ?? filePath);
-      if (format.format != AudioFileFormat.flac) return false;
-      final file = File(sourcePath ?? filePath);
-      final reader = await file.open();
-      final blocks = <_Block>[];
-      late int audioOffset;
-      try {
-        final fileLength = await reader.length();
-        await reader.setPosition(format.offset + 4);
-        var last = false;
-        while (!last) {
-          if (await reader.position() + 4 > fileLength) {
-            throw const FormatException('Truncated FLAC metadata header');
-          }
-          final header = await reader.read(4);
-          last = header[0] & 0x80 != 0;
-          final type = header[0] & 0x7f;
-          final length = (header[1] << 16) | (header[2] << 8) | header[3];
-          if (type == 127 ||
-              await reader.position() + length > fileLength ||
-              blocks.length >= 1024) {
-            throw const FormatException('Invalid FLAC metadata block');
-          }
-          blocks.add((type: type, bytes: await reader.read(length)));
-        }
-        audioOffset = await reader.position();
-      } finally {
-        await reader.close();
+      final int offset;
+      if (flacOffset != null) {
+        offset = flacOffset;
+      } else {
+        final format = await inspectAudioFile(inputPath);
+        if (format.format != AudioFileFormat.flac) return false;
+        offset = format.offset;
       }
+      final title = song.title;
+      final artist = song.artist;
+      final albumName = song.albumName;
+      await Isolate.run(
+        () => _writeTaggedFlacSync(
+          inputPath: inputPath,
+          temporaryPath: temporary.path,
+          flacOffset: offset,
+          title: title,
+          artist: artist,
+          albumName: albumName,
+          coverBytes: coverBytes,
+          lyricsText: lyricsText,
+        ),
+      );
+      await temporary.rename(filePath);
+      return true;
+    } catch (error) {
+      debugPrint('[FlacTagWriter] Could not write metadata: $error');
+      return false;
+    } finally {
+      try {
+        if (await temporary.exists()) await temporary.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// 在后台 Isolate 完整执行 FLAC 元数据解析、重编码及 256KB 复用缓冲流式拷贝，
+  /// 避免 30~100MB 无损音频在 UI 事件循环上逐块读写导致掉帧。
+  static void _writeTaggedFlacSync({
+    required String inputPath,
+    required String temporaryPath,
+    required int flacOffset,
+    required String title,
+    required String artist,
+    required String? albumName,
+    required Uint8List? coverBytes,
+    required String? lyricsText,
+  }) {
+    final file = File(inputPath);
+    final reader = file.openSync();
+    final blocks = <_Block>[];
+    late final int audioOffset;
+    late final int fileLength;
+    try {
+      fileLength = reader.lengthSync();
+      if (flacOffset < 0 || flacOffset + 4 > fileLength) {
+        throw const FormatException('Invalid FLAC offset');
+      }
+      reader.setPositionSync(flacOffset);
+      final magic = reader.readSync(4);
+      if (magic.length < 4 ||
+          magic[0] != 0x66 ||
+          magic[1] != 0x4c ||
+          magic[2] != 0x61 ||
+          magic[3] != 0x43) {
+        throw const FormatException('Missing fLaC header');
+      }
+      var last = false;
+      while (!last) {
+        if (reader.positionSync() + 4 > fileLength) {
+          throw const FormatException('Truncated FLAC metadata header');
+        }
+        final header = reader.readSync(4);
+        last = header[0] & 0x80 != 0;
+        final type = header[0] & 0x7f;
+        final length = (header[1] << 16) | (header[2] << 8) | header[3];
+        if (type == 127 ||
+            reader.positionSync() + length > fileLength ||
+            blocks.length >= 1024) {
+          throw const FormatException('Invalid FLAC metadata block');
+        }
+        blocks.add((type: type, bytes: reader.readSync(length)));
+      }
+      audioOffset = reader.positionSync();
       if (blocks.isEmpty ||
           blocks.first.type != 0 ||
           blocks.first.bytes.length != 34) {
@@ -56,9 +113,9 @@ class FlacTagWriter {
       }
 
       final replacements = <String, String>{
-        if (song.title.isNotEmpty) 'TITLE': song.title,
-        if (song.artist.isNotEmpty) 'ARTIST': song.artist,
-        if (song.albumName?.isNotEmpty == true) 'ALBUM': song.albumName!,
+        if (title.isNotEmpty) 'TITLE': title,
+        if (artist.isNotEmpty) 'ARTIST': artist,
+        if (albumName?.isNotEmpty == true) 'ALBUM': albumName!,
         if (lyricsText?.isNotEmpty == true) 'LYRICS': lyricsText!,
       };
       var vendor = 'KA Music';
@@ -90,38 +147,45 @@ class FlacTagWriter {
             block,
         if (coverBytes != null) (type: 6, bytes: _writePicture(coverBytes)),
       ];
-      final sink = temporary.openWrite();
+
+      final writer = File(temporaryPath).openSync(mode: FileMode.writeOnly);
       try {
-        sink.add(ascii.encode('fLaC'));
+        writer.writeFromSync(ascii.encode('fLaC'));
+        final headerBuf = Uint8List(4);
         for (var index = 0; index < newBlocks.length; index++) {
           final block = newBlocks[index];
           final length = block.bytes.length;
           if (length > 0xffffff) {
             throw const FormatException('FLAC metadata block too large');
           }
-          sink.add([
-            block.type | (index == newBlocks.length - 1 ? 0x80 : 0),
-            (length >> 16) & 0xff,
-            (length >> 8) & 0xff,
-            length & 0xff,
-          ]);
-          sink.add(block.bytes);
+          headerBuf[0] = block.type | (index == newBlocks.length - 1 ? 0x80 : 0);
+          headerBuf[1] = (length >> 16) & 0xff;
+          headerBuf[2] = (length >> 8) & 0xff;
+          headerBuf[3] = length & 0xff;
+          writer.writeFromSync(headerBuf);
+          writer.writeFromSync(block.bytes);
         }
-        // Stream the audio frames unchanged, including large lossless files.
-        await sink.addStream(file.openRead(audioOffset));
-        await sink.flush();
+        // 复用 256KB 缓冲直接流式复制音频帧，避免主 Isolate 事件循环抖动与大内存分配。
+        reader.setPositionSync(audioOffset);
+        var remaining = fileLength - audioOffset;
+        if (remaining > 0) {
+          final buffer = Uint8List(remaining.clamp(1, 256 * 1024));
+          while (remaining > 0) {
+            final read = reader.readIntoSync(
+              buffer,
+              0,
+              remaining.clamp(0, buffer.length),
+            );
+            if (read == 0) throw const FormatException('Truncated FLAC');
+            writer.writeFromSync(buffer, 0, read);
+            remaining -= read;
+          }
+        }
       } finally {
-        await sink.close();
+        writer.closeSync();
       }
-      await temporary.rename(filePath);
-      return true;
-    } catch (error) {
-      debugPrint('[FlacTagWriter] Could not write metadata: $error');
-      return false;
     } finally {
-      try {
-        if (await temporary.exists()) await temporary.delete();
-      } catch (_) {}
+      reader.closeSync();
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 /// 自适应布局工具类。
@@ -9,6 +10,12 @@ import 'package:flutter/material.dart';
 /// 手机横屏时最小边仍为宽度（一般 ≤ 430dp），不会被误判为平板。
 class AdaptiveLayout {
   const AdaptiveLayout._();
+
+  static bool get isDesktop =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
 
   /// 普通平板内容区域的最大宽度（已取消限制，保留常量供网格计算参考）。
   static const double tabletMaxWidth = 800;

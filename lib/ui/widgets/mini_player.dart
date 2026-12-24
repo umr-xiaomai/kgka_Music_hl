@@ -6,14 +6,18 @@ import 'package:flutter/services.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
+import '../../services/cover_service.dart';
 import '../design_tokens.dart';
 import '../pages/player_page.dart';
-import 'crossfade_artwork.dart';
 import 'favorite_button.dart';
+import 'cover_palette.dart';
+import 'crossfade_artwork.dart';
+import 'state_selector.dart';
 
 /// 全局紧凑迷你播放器。
 ///
-/// 视觉保持中性黑白胶囊，主要入口和原有手势不变：
+/// 用封面缩略图给胶囊背景着色，主要入口和原有手势不变：
 /// 点击打开播放器，长按切换播放状态。
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({
@@ -28,7 +32,7 @@ class MiniPlayer extends StatelessWidget {
   final VoidCallback? onOpenPlayer;
 
   void _openPlayerByRoute(BuildContext context) {
-    Navigator.of(context).push(_PlayerRoute(player, auth));
+    Navigator.of(context).push(PlayerRoute(player, auth));
   }
 
   @override
@@ -38,9 +42,29 @@ class MiniPlayer extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
+    return ListenableSelector<
+      ({
+        String songKey,
+        bool isPlaying,
+        bool isBuffering,
+        bool isPreparing,
+        bool showFavorite,
+      })?
+    >(
+      listenable: player,
+      selector: () {
+        final song = player.currentSong;
+        if (song == null) return null;
+        return (
+          songKey:
+              '${song.source.name}|${song.id}|${song.albumAudioId}|${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          isPlaying: player.isPlaying,
+          isBuffering: player.isBuffering,
+          isPreparing: player.isPreparing,
+          showFavorite: player.showMiniPlayerFavorite,
+        );
+      },
+      builder: (context, _, _) {
         final song = player.currentSong;
         if (song == null) {
           return const SizedBox.shrink();
@@ -51,7 +75,6 @@ class MiniPlayer extends StatelessWidget {
         final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
         final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
         final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
-
         return Align(
           alignment: Alignment.bottomCenter,
           child: ConstrainedBox(
@@ -81,6 +104,20 @@ class MiniPlayer extends StatelessWidget {
                         height: 68,
                         child: Stack(
                           children: [
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: _MiniPlayerTint(
+                                  key: ValueKey((
+                                    song.source,
+                                    song.id,
+                                    song.albumAudioId,
+                                    song.hash,
+                                    song.coverUrl,
+                                  )),
+                                  song: song,
+                                ),
+                              ),
+                            ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
                               child: Row(
@@ -200,7 +237,7 @@ class MiniPlayer extends StatelessWidget {
                               right: 26,
                               bottom: 3,
                               child: RepaintBoundary(
-                                child: ListenableBuilder(
+                                child: TickerAwareListenableBuilder(
                                   listenable: player.positionNotifier,
                                   builder: (context, _) {
                                     final durationMs =
@@ -244,9 +281,47 @@ class MiniPlayer extends StatelessWidget {
   }
 }
 
+/// 同一封面只在首次展示时补取和取色。播放状态改变不会重新启动网络重试。
+class _MiniPlayerTint extends StatefulWidget {
+  const _MiniPlayerTint({required super.key, required this.song});
+
+  final Song song;
+
+  @override
+  State<_MiniPlayerTint> createState() => _MiniPlayerTintState();
+}
+
+class _MiniPlayerTintState extends State<_MiniPlayerTint> {
+  late final Future<Color?> _tint = CoverService.instance
+      .resolveForPlayback(widget.song)
+      .then((url) => CoverPalette.colorFor(url, thumbnailPixels: 100));
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return FutureBuilder<Color?>(
+      future: _tint,
+      builder: (_, snapshot) {
+        final color = snapshot.data;
+        if (color == null) return const SizedBox.shrink();
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                color.withValues(alpha: isDark ? .24 : .16),
+                color.withValues(alpha: .04),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// 与首页覆盖层使用同一套位移和拖动逻辑。路由仍由 Navigator 管理返回栈。
-class _PlayerRoute extends PageRoute<void> {
-  _PlayerRoute(this.player, this.auth);
+class PlayerRoute extends PageRoute<void> {
+  PlayerRoute(this.player, this.auth);
 
   final PlayerController player;
   final AuthController auth;
@@ -273,11 +348,14 @@ class _PlayerRoute extends PageRoute<void> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return PlayerPage(
-      player: player,
-      auth: auth,
-      onClose: _close,
-      transition: controller,
+    return PlayerRouteSemantics(
+      animation: animation,
+      child: PlayerPage(
+        player: player,
+        auth: auth,
+        onClose: _close,
+        transition: controller,
+      ),
     );
   }
 }

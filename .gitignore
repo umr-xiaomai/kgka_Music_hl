@@ -57,5 +57,8 @@ key.properties
 .cache/
 logs/
 
+# 单次设备验收附件
+/docs/testing/evidence/
+
 # WorkBuddy AI 工作区数据
 .workbuddy-ai/

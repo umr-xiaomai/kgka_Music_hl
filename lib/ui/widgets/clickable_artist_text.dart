@@ -1,4 +1,3 @@
-import '../../services/cache_service.dart';
 import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -9,24 +8,33 @@ import '../pages/artist_detail_page.dart';
 import 'toast.dart';
 
 /// 打开歌手详情页：
+/// - 仅支持酷狗音源，网易云/本地歌曲直接提示拦截；
 /// - 单歌手：直接跳转；
 /// - 多歌手：弹出底部弹窗供用户选择具体歌手；
 /// - 歌曲无 artists 列表但有 artist 文本：传入名称由 ArtistDetailPage 自动搜索匹配。
 Future<void> openArtistDetail({
   required BuildContext context,
   required MusicApi api,
-  AuthController? auth,
+  required AuthController auth,
   required PlayerController player,
   required Song song,
   ArtistRef? specificArtist,
 }) async {
+  if (song.source != SongSource.kugou) {
+    Toast.info(
+      song.source == SongSource.local
+          ? '本地歌曲暂不支持查看歌手'
+          : '其他平台歌曲暂不支持查看歌手',
+    );
+    return;
+  }
   if (specificArtist != null) {
     if (!context.mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ArtistDetailPage(
           api: api,
-          auth: auth ?? AuthController(api, CacheService()),
+          auth: auth,
           artist: specificArtist,
           player: player,
         ),
@@ -103,7 +111,7 @@ Future<void> openArtistDetail({
     MaterialPageRoute(
       builder: (_) => ArtistDetailPage(
         api: api,
-        auth: auth ?? AuthController(api, CacheService()),
+        auth: auth,
         artist: selected!,
         player: player,
       ),

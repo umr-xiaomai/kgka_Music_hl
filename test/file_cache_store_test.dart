@@ -30,6 +30,26 @@ void main() {
     } catch (_) {}
   });
 
+  test('大缓存后台解析，业务读取仍在调用端，损坏内容按未命中处理', () async {
+    final cache = CacheService(store: store);
+    final text = '歌词' * 70000;
+    await cache.write('cache_lyric_large', {'lyrics': text});
+    final result = await cache.read(
+      'cache_lyric_large',
+      decode: (data) {
+        expect(tempRoot.existsSync(), isTrue);
+        return data['lyrics'];
+      },
+    );
+    expect(result?.data, text);
+    expect(result?.isStale, isFalse);
+    await store.writeString('cache_lyric_large', text);
+    expect(
+      await cache.read('cache_lyric_large', decode: (data) => data),
+      isNull,
+    );
+  });
+
   group('FileCacheStore 基础读写', () {
     test('写入后能读回相同内容', () async {
       await store.writeString('key_a', '{"x":1}');
@@ -483,5 +503,30 @@ void main() {
       expect(prefs.getString('cache_user_1'), isNull);
       expect(prefs.getString('cache_home'), isNotNull);
     });
+  });
+
+  test('CacheService 冷启动首次直接 remove 仍探测并删除磁盘缓存文件', () async {
+    final writer = CacheService(store: store);
+    await writer.write('cache_playlist_77', {'songs': []});
+
+    // 模拟冷启动全新实例：未先调用 read/write，直接调用 remove
+    final coldStart = CacheService(store: FileCacheStore(directory: tempRoot));
+    await coldStart.remove('cache_playlist_77');
+
+    final after = await coldStart.read<Map<String, dynamic>>(
+      'cache_playlist_77',
+      decode: (json) => json,
+    );
+    expect(after, isNull);
+  });
+
+  test('FileCacheStore.removeWhere 等待在途匹配写入完成后再删除', () async {
+    await store.ensureReady();
+
+    final writeFuture = store.writeString('cache_user_1', '{"v":1}');
+    final removeFuture = store.removeWhere((k) => k.startsWith('cache_user_'));
+    await Future.wait([writeFuture, removeFuture]);
+
+    expect(await store.readString('cache_user_1'), isNull);
   });
 }

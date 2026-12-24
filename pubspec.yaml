@@ -9,10 +9,13 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   audio_service: ^0.18.18
   audio_session: ^0.2.4
   audio_metadata_reader: ^1.8.0
   charset: ^2.0.1
+  clock: ^1.1.3
   crypto: ^3.0.3
   http: ^1.5.0
   just_audio: ^0.10.4
@@ -27,12 +30,12 @@ dependencies:
   flutter_lyric: ^3.0.7
   permission_handler: ^13.0.1
   lpinyin: ^2.0.3
-  liquid_glass_easy: ^4.2.0
   just_audio_media_kit: ^2.1.0
   media_kit_libs_linux: ^1.2.1
   audio_service_mpris: ^0.2.1
 
 dev_dependencies:
+  shared_preferences_platform_interface: ^2.4.2
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
@@ -41,7 +44,7 @@ flutter:
   uses-material-design: true
   assets:
     - update.md
-    - lib/assets/logo.png
+    - lib/assets/logo_app.png
     - lib/assets/fonts/LICENSE_HarmonyOS_Sans.txt
   fonts:
     - family: HarmonyOS Sans SC

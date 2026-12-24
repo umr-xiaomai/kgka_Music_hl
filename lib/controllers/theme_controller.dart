@@ -24,6 +24,7 @@ class ThemeController extends ChangeNotifier {
 
   static ThemeController? _instance;
   static ThemeController get instance => _instance!;
+  static ThemeController? get maybeInstance => _instance;
 
   // ===== SharedPreferences keys =====
   static const _seedColorKey = 'theme.seed_color';
@@ -143,9 +144,14 @@ class ThemeController extends ChangeNotifier {
     // 否则默认关闭。用户手动开关过后键一定存在，永不覆盖用户选择。
     if (prefs.containsKey(_carModeEnabledKey)) {
       _carModeEnabled = prefs.getBool(_carModeEnabledKey) ?? false;
-      _fontScale = prefs.getDouble(_fontScaleKey) ?? 1.0;
     } else {
       _carModeEnabled = _isAutomotiveDevice;
+    }
+    final savedFontScale = prefs.getDouble(_fontScaleKey);
+    if (savedFontScale != null && fontScaleOptions.contains(savedFontScale)) {
+      _fontScale = savedFontScale;
+    } else {
+      _fontScale = 1.0;
     }
     final opacity = prefs.getDouble(_bgOpacityKey);
     if (opacity != null) {
@@ -153,20 +159,18 @@ class ThemeController extends ChangeNotifier {
     }
     final themeModeValue = prefs.getString(_themeModeKey);
     _liquidGlassEnabled = prefs.getBool(_liquidGlassEnabledKey) ?? true;
-    final blur = prefs.getDouble(_playerBgBlurKey);
-    if (blur != null) {
-      // 对齐到刻度：手写首选项或旧版本可能存过任意值，对齐后滑条才能停在
-      // 自己的刻度上。
-      _playerBackgroundBlur =
-          ((blur / playerBackgroundBlurStep).round() * playerBackgroundBlurStep)
-              .clamp(0.0, maxPlayerBackgroundBlur);
-    } else {
-      // 升级兼容：旧版本里播放页背景的模糊由「视觉特效」总开关控制——
-      // 开着是 26px、关着是不模糊。没存过滑块值的用户沿用这个旧行为，
-      // 而不是升级后突然多出一层模糊；用户手动调过滑块后永远以滑块为准。
-      _playerBackgroundBlur = _liquidGlassEnabled
-          ? defaultPlayerBackgroundBlur
-          : 0.0;
+    final blur = prefs.get(_playerBgBlurKey);
+    _playerBackgroundBlur = blur is num && blur.isFinite
+        ? _normalizePlayerBlur(blur.toDouble())
+        : (_liquidGlassEnabled ? defaultPlayerBackgroundBlur : 0.0);
+    // 只在升级时沿用旧设置。此后切换视觉特效不再改写背景模糊。
+    if (blur is! double || blur != _playerBackgroundBlur) {
+      try {
+        await prefs.setDouble(_playerBgBlurKey, _playerBackgroundBlur);
+      } catch (error) {
+        // 首帧前读取主题，迁移写入失败仍可使用这次读到的偏好。
+        debugPrint('[KA Music][theme] background blur migration failed: $error');
+      }
     }
     _coverCrossfadeEnabled = prefs.getBool(_coverCrossfadeEnabledKey) ?? true;
     _carModeScale = prefs.getDouble(_carModeScaleKey) ?? 1.15;
@@ -179,12 +183,14 @@ class ThemeController extends ChangeNotifier {
     }
     applyOrientations(AdaptiveLayout.isTabletByPlatform());
     notifyListeners();
+  }
 
-    // 预缓存自定义背景图，避免页面切换时出现纯色闪烁
-    if (_backgroundEnabled && _backgroundImagePath != null) {
-      final provider = FileImage(File(_backgroundImagePath!));
-      provider.resolve(ImageConfiguration.empty);
+  @override
+  void dispose() {
+    if (identical(_instance, this)) {
+      _instance = null;
     }
+    super.dispose();
   }
 
   /// 设置全局外观模式（跟随系统/浅色/深色）。
@@ -307,15 +313,14 @@ class ThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 设置播放器背景模糊半径（0 ~ [maxPlayerBackgroundBlur] px，值越大越柔和）。
-  ///
-  /// 入参会被对齐到 [playerBackgroundBlurStep] 的整数倍，保证滑条刻度与
-  /// 持久化值永远一致：手写首选项或旧版本留下的非整十值也不会让滑条
-  /// 停在一个没有刻度的位置上。
+  static double _normalizePlayerBlur(double value) {
+    final bounded = value.clamp(0.0, maxPlayerBackgroundBlur);
+    return (bounded / playerBackgroundBlurStep).round() * playerBackgroundBlurStep;
+  }
+
   Future<void> setPlayerBackgroundBlur(double blur) async {
-    final clamped = (blur / playerBackgroundBlurStep).round() *
-        playerBackgroundBlurStep;
-    final bounded = clamped.clamp(0.0, maxPlayerBackgroundBlur);
+    if (!blur.isFinite) return;
+    final bounded = _normalizePlayerBlur(blur);
     if (_playerBackgroundBlur == bounded) return;
     _playerBackgroundBlur = bounded;
     final prefs = await SharedPreferences.getInstance();
@@ -330,6 +335,19 @@ class ThemeController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_coverCrossfadeEnabledKey, enabled);
     notifyListeners();
+  }
+
+  /// 仅从路径 basename 解析合法图片扩展名，避免父目录含点号（如 `com.kgka.music`）导致截断错误路径。
+  @visibleForTesting
+  static String extractBackgroundExtension(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/');
+    final slash = normalized.lastIndexOf('/');
+    final baseName = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+    final dot = baseName.lastIndexOf('.');
+    if (dot <= 0 || dot == baseName.length - 1) return '.jpg';
+    final ext = baseName.substring(dot);
+    if (!RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(ext)) return '.jpg';
+    return ext.toLowerCase();
   }
 
   /// 从相册选择图片并复制到应用永久目录。
@@ -347,17 +365,26 @@ class ThemeController extends ChangeNotifier {
     final sourceFile = File(xFile.path);
     if (!await sourceFile.exists()) return false;
 
-    // 复制到应用文档目录，避免临时文件被系统清理
+    // 复制到应用文档目录，使用时间戳文件名避免复用同路径命中旧 ImageCache。
     final docsDir = await getApplicationDocumentsDirectory();
-    final ext = xFile.path.contains('.') 
-        ? xFile.path.substring(xFile.path.lastIndexOf('.')) 
-        : '.jpg';
-    final permanentPath = '${docsDir.path}/bg_custom$ext';
+    final ext = extractBackgroundExtension(xFile.path);
+    final permanentPath =
+        '${docsDir.path}${Platform.pathSeparator}bg_custom_${DateTime.now().millisecondsSinceEpoch}$ext';
     await sourceFile.copy(permanentPath);
 
+    final previousPath = _backgroundImagePath;
     await setBackgroundImagePath(permanentPath);
     if (!_backgroundEnabled) {
       await setBackgroundEnabled(true);
+    }
+    if (previousPath != null && previousPath != permanentPath) {
+      FileImage(File(previousPath)).evict();
+      try {
+        final prevFile = File(previousPath);
+        if (await prevFile.exists()) {
+          await prevFile.delete();
+        }
+      } catch (_) {}
     }
     return true;
   }
@@ -366,6 +393,7 @@ class ThemeController extends ChangeNotifier {
   Future<void> clearBackgroundImage() async {
     final path = _backgroundImagePath;
     if (path != null) {
+      FileImage(File(path)).evict();
       try {
         final file = File(path);
         if (await file.exists()) {

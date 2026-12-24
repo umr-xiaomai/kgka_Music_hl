@@ -67,5 +67,50 @@ void main() {
       cache.clear();
       expect(cache.length, 0);
     });
+
+    test('peekEntry 非破坏性读取并在过期时自动清理', () {
+      final cache = UrlWarmCache(ttl: const Duration(seconds: 30));
+      final t0 = DateTime(2026, 1, 1, 12, 0, 0);
+      cache.store('H1', AudioQuality.high, urlOf('a.mp3'), now: t0);
+
+      final peek1 = cache.peekEntry(
+        'H1',
+        AudioQuality.high,
+        now: t0.add(const Duration(seconds: 5)),
+      );
+      expect(peek1, isNotNull);
+      expect(peek1!.url.url, contains('a.mp3'));
+      expect(peek1.at, t0);
+      expect(cache.length, 1);
+
+      // 二次 peek 与后续 take 仍可命中
+      expect(
+        cache.peekEntry('H1', AudioQuality.high, now: t0.add(const Duration(seconds: 10))),
+        isNotNull,
+      );
+      expect(
+        cache.take('H1', AudioQuality.high, now: t0.add(const Duration(seconds: 12))),
+        isNotNull,
+      );
+      expect(cache.length, 0);
+
+      // 过期项在 peekEntry 时会被清理
+      cache.store('H2', AudioQuality.high, urlOf('b.mp3'), now: t0);
+      expect(
+        cache.peekEntry('H2', AudioQuality.high, now: t0.add(const Duration(seconds: 31))),
+        isNull,
+      );
+      expect(cache.length, 0);
+    });
+
+    test('remove 仅移除指定曲目和音质条目', () {
+      final cache = UrlWarmCache();
+      cache.store('H1', AudioQuality.standard, urlOf('s.mp3'));
+      cache.store('H1', AudioQuality.high, urlOf('h.mp3'));
+
+      cache.remove('H1', AudioQuality.standard);
+      expect(cache.peekEntry('H1', AudioQuality.standard), isNull);
+      expect(cache.peekEntry('H1', AudioQuality.high), isNotNull);
+    });
   });
 }

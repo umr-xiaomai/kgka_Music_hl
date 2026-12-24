@@ -11,6 +11,7 @@ import 'download_index.dart';
 import 'download_metadata_writer.dart';
 import 'download_ownership.dart';
 import 'download_service.dart';
+import 'kugou_quality.dart';
 import 'music_api.dart';
 
 enum _Admission { skipped, cancelled, failed, enqueued }
@@ -25,6 +26,7 @@ class DownloadScheduler {
     this._index,
     this._files, {
     required this.onChanged,
+    this.onProgress,
     this.onPathClaimed,
   });
 
@@ -33,6 +35,7 @@ class DownloadScheduler {
   final DownloadIndex _index;
   final DownloadFileVerifier _files;
   final VoidCallback onChanged;
+  final void Function(String key, double progress)? onProgress;
   final Future<void> Function(String path)? onPathClaimed;
   static const saveLyricsFileKey = 'settings.download_save_lyrics_file';
   final Map<String, Object> _downloadAttempts = {};
@@ -54,8 +57,11 @@ class DownloadScheduler {
     if (existing?.status == DownloadStatus.downloading) return null;
     if (existing?.status == DownloadStatus.downloaded) {
       final check = await _files.check(existing!);
-      if (check?.matches != false ||
-          !identical(_index.downloads[key], existing)) {
+      if (check == null || !identical(_index.downloads[key], existing)) {
+        return null;
+      }
+      if (check.matches) {
+        _index.recordStamp(key, existing, check.stamp!);
         return null;
       }
       _index.markUnavailable(key, existing);
@@ -67,6 +73,7 @@ class DownloadScheduler {
       quality: quality,
       status: DownloadStatus.downloading,
     );
+    onProgress?.call(key, 0.0);
     onChanged();
     return attempt;
   }
@@ -82,55 +89,38 @@ class DownloadScheduler {
       status: DownloadStatus.failed,
       error: message,
     );
+    onProgress?.call(key, 0.0);
     onChanged();
   }
 
   /// 下载降级链：无损 → 320K → 128K。
   /// 请求高质却无资源时逐级回退，记录实际成功档位。
-  AudioQuality? _nextLowerQuality(AudioQuality quality) {
-    switch (quality) {
-      case AudioQuality.lossless:
-        return AudioQuality.high;
-      case AudioQuality.high:
-        return AudioQuality.standard;
-      case AudioQuality.standard:
-        return null;
-    }
-  }
-
   /// 解析下载地址并自动降级（lossless → high → standard）。
-  /// 无地址或请求异常都尝试下一档；全部档位失败时抛异常。
+  /// 云盘歌曲走 [MusicApi.cloudSongUrl]（不参与公共音质降级）；
+  /// 无地址或音质不可用时尝试下一档；网络断线/超时或网易云明确无版权/VIP试听直接中止。
   Future<({AudioQuality quality, String url})>
   _resolveDownloadUrlWithFallback(Song song, AudioQuality quality) async {
-    var effectiveQuality = quality;
-    while (true) {
-      try {
-        final playUrl = song.source == SongSource.netease
-            ? await _resolveNeteaseDownloadUrl(song, effectiveQuality)
-            : await _api.songUrl(song, quality: effectiveQuality);
-        if (playUrl.url.isNotEmpty) {
-          return (quality: effectiveQuality, url: playUrl.url);
-        }
-      } catch (error) {
-        final fallback = _nextLowerQuality(effectiveQuality);
-        if (fallback == null) rethrow;
-        debugPrint(
-          '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 解析失败，'
-          '降级为 ${fallback.badge}',
-        );
-        effectiveQuality = fallback;
-        continue;
+    if (song.isCloudDrive) {
+      final playUrl = await _api.cloudSongUrl(song);
+      if (playUrl.url.isEmpty) {
+        throw Exception('云盘歌曲暂时没有可下载地址');
       }
-      final fallback = _nextLowerQuality(effectiveQuality);
-      if (fallback == null) {
-        throw Exception('这首歌暂时没有可播放地址');
-      }
-      debugPrint(
-        '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
-        '降级为 ${fallback.badge}',
-      );
-      effectiveQuality = fallback;
+      return (quality: quality, url: playUrl.url);
     }
+    if (song.source == SongSource.netease) {
+      // 网易云 wyy /song/url 的 br 仅是码率 hint，VIP/无版权/网络异常对所有档位等价，
+      // 无需做 3 次重复请求。
+      final playUrl = await _resolveNeteaseDownloadUrl(song, quality);
+      return (quality: quality, url: playUrl.url);
+    }
+    final (playUrl, tier) = await _api.resolveKugou(song, quality);
+    if (playUrl.url.isEmpty) throw Exception('这首歌暂时没有可播放地址');
+    if (tier == AudioQuality.lossless && playUrl.isLossy) {
+      throw Exception('无损音源不可用，请选择其他下载音质');
+    }
+    final actual = playUrl.isLossy && (playUrl.kbps ?? 320) <= 128
+        ? AudioQuality.standard : tier;
+    return (quality: actual, url: playUrl.url);
   }
 
   Future<_Admission> _submit(
@@ -152,6 +142,7 @@ class DownloadScheduler {
         quality: resolved.quality,
         status: DownloadStatus.downloading,
       );
+      onProgress?.call(key, 0.0);
       onChanged();
       final transfer = _transfer(song, resolved.quality, resolved.url, attempt);
       if (waitForTransfer) {
@@ -254,6 +245,9 @@ class DownloadScheduler {
     DownloadOwnership? ownership;
     var published = false;
     try {
+      var lastEmitMs = 0;
+      var lastEmitProgress = -1.0;
+      var notifiedStart = false;
       final path = await _service.download(
         song: song,
         quality: quality,
@@ -261,9 +255,26 @@ class DownloadScheduler {
         onProgress: (received, total) {
           final progress = total > 0 ? received / total : 0.0;
           final entry = _index.downloads[key];
-          if (_downloadAttempts[key] == attempt &&
-              entry?.status == DownloadStatus.downloading) {
-            _index.downloads[key] = entry!.copyWith(progress: progress);
+          if (_downloadAttempts[key] != attempt ||
+              entry?.status != DownloadStatus.downloading) {
+            return;
+          }
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          final isFirstByte = !notifiedStart && progress > 0;
+          final isComplete = progress >= 1.0 && lastEmitProgress < 1.0;
+          final deltaReached = (progress - lastEmitProgress).abs() >= 0.01;
+          final intervalReached = nowMs - lastEmitMs >= 100;
+          if (!isFirstByte && !isComplete && !deltaReached && !intervalReached) {
+            return;
+          }
+          lastEmitMs = nowMs;
+          lastEmitProgress = progress;
+          _index.downloads[key] = entry!.copyWith(progress: progress);
+          onProgress?.call(key, progress);
+          if (isFirstByte) {
+            notifiedStart = true;
+            onChanged();
+          } else if (onProgress == null) {
             onChanged();
           }
         },
@@ -401,6 +412,7 @@ class DownloadScheduler {
       );
       _index.complete(key, stamp, completed);
       published = true;
+      onProgress?.call(key, 1.0);
       onChanged();
       try {
         await _index.persistDownloads();
@@ -547,6 +559,8 @@ class DownloadScheduler {
           title: song.title,
           artist: song.artist,
           hash: song.hash,
+          highHash: song.highHash,
+          losslessHash: song.losslessHash,
           albumId: detail.albumId ?? song.albumId,
           albumAudioId: detail.albumAudioId ?? song.albumAudioId,
           albumName: detail.albumName?.isNotEmpty == true
@@ -610,10 +624,11 @@ class DownloadScheduler {
     final downloadKey = DownloadIndex.keyFor(song);
     final entry = _index.downloads[downloadKey];
     if (entry?.status != DownloadStatus.downloading) return;
-    final transferKey = _service.cacheKeyFor(song, entry!.quality);
+    final transferKey = _service.cacheKeyFor(entry!.song, entry.quality);
     _downloadAttempts.remove(downloadKey);
     _wakeCancelledMetadataWaiters(downloadKey);
     _index.downloads.remove(downloadKey);
+    onProgress?.call(downloadKey, 0.0);
     onChanged();
     await _service.cancel(transferKey);
   }

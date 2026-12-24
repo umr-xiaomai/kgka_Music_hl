@@ -24,15 +24,15 @@ Future<void> _pumpBackground(
   required double blur,
   Size size = const Size(400, 800),
 }) async {
-  SharedPreferences.setMockInitialValues({
-    'theme.player_bg_blur': blur,
-  });
+  SharedPreferences.setMockInitialValues({'theme.player_bg_blur': blur});
   final controller = ThemeController();
   await controller.load();
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
-    MaterialApp(home: Scaffold(body: ArtworkBackground(song: _song('A')))),
+    MaterialApp(
+      home: Scaffold(body: ArtworkBackground(song: _song('A'))),
+    ),
   );
   await tester.pump();
 }
@@ -62,6 +62,19 @@ void main() {
     expect(baked.filterQuality, FilterQuality.low);
     expect(baked.colorFilter, isNotNull, reason: '去饱和滤镜保持不变');
   });
+
+  testWidgets('桌面微调窗口时复用模糊参数', (tester) async {
+    await _pumpBackground(tester, blur: 30);
+    final before = _baked(tester).blurSigma;
+    tester.view.physicalSize =
+        const Size(400, 801) * tester.view.devicePixelRatio;
+    await tester.pump();
+    expect(_baked(tester).blurSigma, before);
+    tester.view.physicalSize =
+        const Size(400, 1000) * tester.view.devicePixelRatio;
+    await tester.pump();
+    expect(_baked(tester).blurSigma, lessThan(before));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('0px：不套模糊滤镜，保留 720 解码尺寸', (tester) async {
     await _pumpBackground(tester, blur: 0);
@@ -102,7 +115,9 @@ void main() {
     final controller = ThemeController();
     await controller.load();
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: ArtworkBackground(song: _song('A')))),
+      MaterialApp(
+        home: Scaffold(body: ArtworkBackground(song: _song('A'))),
+      ),
     );
     await tester.pump();
 

@@ -19,12 +19,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+  @override
   Song? get currentSong => null;
   @override
   LocalMusicController? get localMusic => null;
 
   @override
   int playRequestSerial = 0;
+  @override
+  int get playAttemptSerial => playRequestSerial;
   List<Song>? playedQueue;
   @override
   String? errorMessage;
@@ -67,7 +73,55 @@ class _Scanner extends DownloadService {
   );
 }
 
+class _RelinkController extends DownloadController {
+  _RelinkController(super.service, super.api);
+  int calls = 0;
+
+  @override
+  int get relinkableCount => 1;
+
+  @override
+  Future<int> relinkLegacyDownloads() async {
+    calls++;
+    return 1;
+  }
+}
+
 void main() {
+  testWidgets('恢复旧下载需要确认，取消和扫描结果变化均不修改关联', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    ThemeController();
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    final downloads = _RelinkController(service, api);
+    addTearDown(service.dispose);
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: DownloadedSongsPage(
+          api: api,
+          auth: _Auth(),
+          player: _Player(),
+          downloads: downloads,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final action in ['取消', '变更', '确认']) {
+      await tester.tap(find.text('恢复关联'));
+      await tester.pumpAndSettle();
+      expect(find.text('恢复下载关联？'), findsOneWidget);
+      if (action == '变更') await downloads.rescanDownloads();
+      await tester.tap(find.text(action == '取消' ? '取消' : '恢复关联').last);
+      await tester.pumpAndSettle();
+      expect(downloads.calls, action == '确认' ? 1 : 0);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('扫描结果可查看路径，不提供删除入口，扫描不完整时不报成功', (tester) async {
     SharedPreferences.setMockInitialValues({});
     ThemeController();
@@ -182,5 +236,47 @@ void main() {
     expect(find.text('清空下载'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('已下载列表在 CustomScrollView 末尾保留底部安全区留白', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final theme = ThemeController();
+    addTearDown(theme.dispose);
+    final api = MusicApi(ApiClient());
+    final service = _Scanner();
+    addTearDown(service.dispose);
+    final downloads = DownloadController(service, api);
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(400, 800),
+            padding: EdgeInsets.only(bottom: 34),
+          ),
+          child: DownloadedSongsPage(
+            api: api,
+            auth: _Auth(),
+            player: _Player(),
+            downloads: downloads,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    // Scaffold(extendBody: true) 会把 bottomNavigationBar 高度叠加进 MediaQuery.padding.bottom
+    // （34 安全区 + 10 MiniPlayer 底部留白 = 44）。
+    expect(
+      find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.byWidgetPredicate(
+          (w) => w is SizedBox && w.height == 44,
+        ),
+      ),
+      findsOneWidget,
+    );
   });
 }

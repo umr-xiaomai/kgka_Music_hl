@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../adaptive_layout.dart';
@@ -249,19 +251,26 @@ class AppearanceSettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        SettingsSwitchTile(
-                          icon: Icons.screen_rotation_rounded,
-                          title: '横屏模式',
-                          subtitle: '允许手机横屏时自动旋转（平板默认开启）',
-                          value: theme.landscapeEnabled,
-                          onChanged: (value) {
-                            theme.setLandscapeEnabled(
-                              value,
-                              AdaptiveLayout.isTablet(context),
-                            );
-                          },
-                        ),
-                        const SettingsDivider(),
+                        if (kIsWeb ||
+                            (defaultTargetPlatform != TargetPlatform.macOS &&
+                                defaultTargetPlatform !=
+                                    TargetPlatform.windows &&
+                                defaultTargetPlatform !=
+                                    TargetPlatform.linux)) ...[
+                          SettingsSwitchTile(
+                            icon: Icons.screen_rotation_rounded,
+                            title: '横屏模式',
+                            subtitle: '允许手机横屏时自动旋转（平板默认开启）',
+                            value: theme.landscapeEnabled,
+                            onChanged: (value) {
+                              theme.setLandscapeEnabled(
+                                value,
+                                AdaptiveLayout.isTablet(context),
+                              );
+                            },
+                          ),
+                          const SettingsDivider(),
+                        ],
                         SettingsSwitchTile(
                           icon: Icons.directions_car_rounded,
                           title: '车机模式',
@@ -293,13 +302,10 @@ class AppearanceSettingsPage extends StatelessWidget {
                           onChanged: _setVisualEffects,
                         ),
                         const SettingsDivider(),
-                        // 下面两项与上面的总开关**无关**：总开关管的是全局
-                        // 极光背景与歌词景深，这两项只管播放页自己的封面。
-                        // 用户可能想要「关掉全局特效省电，但保留切歌过渡」。
                         SettingsSwitchTile(
                           icon: Icons.gradient_rounded,
                           title: '切歌封面过渡动画',
-                          subtitle: '切歌时背景与封面叠加淡入淡出；封面未就绪时先过渡到占位',
+                          subtitle: '切歌时封面与背景淡入淡出，可独立开启',
                           value: theme.coverCrossfadeEnabled,
                           onChanged: (value) =>
                               theme.setCoverCrossfadeEnabled(value),
@@ -308,7 +314,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         SettingsSliderTile(
                           icon: Icons.blur_on_rounded,
                           title: '播放器背景模糊',
-                          subtitle: '仅播放页封面背景，独立于上方「视觉特效」总开关；0 为不模糊',
+                          subtitle: '独立调节播放页背景，0 表示关闭模糊',
                           value: theme.playerBackgroundBlur,
                           min: 0,
                           max: ThemeController.maxPlayerBackgroundBlur,

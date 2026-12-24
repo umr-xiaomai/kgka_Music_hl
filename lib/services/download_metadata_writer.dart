@@ -77,6 +77,8 @@ class DownloadMetadataWriter {
               title: song.title,
               artist: song.artist,
               hash: song.hash,
+              highHash: song.highHash,
+              losslessHash: song.losslessHash,
               albumName: original.album,
               albumId: song.albumId,
               albumAudioId: song.albumAudioId,
@@ -102,6 +104,7 @@ class DownloadMetadataWriter {
             coverBytes: cover,
             lyricsText: effectiveLyrics,
             fetchCover: false,
+            audioStartOffset: format.offset,
           );
         case AudioFileFormat.flac:
           tagsWritten = await FlacTagWriter.injectMetadata(
@@ -110,6 +113,7 @@ class DownloadMetadataWriter {
             song: effectiveSong,
             coverBytes: cover,
             lyricsText: effectiveLyrics,
+            flacOffset: format.offset,
           );
         case AudioFileFormat.unsupported:
           // Keep AAC, APE, WAV, etc. intact; LRC remains usable beside them.

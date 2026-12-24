@@ -44,11 +44,7 @@ class QualityDecision {
 
 /// 纯函数：根据网络、输出路由与用户开关，算出本次实际请求的档位。
 ///
-/// 策略只往「降」的方向调整，永远不会把用户设置抬高：
-/// - 蓝牙输出：A2DP/LE 链路本身有损，无损没有实际收益且更吃缓冲，
-///   默认封顶 320K；用户打开「蓝牙也走无损」时按设置原样请求。
-/// - 移动网络：单曲无损 30~50MB，起播与卡顿风险最高，封顶 320K。
-/// - 其余情况（Wi-Fi、路由未知、关闭自适应）一律按用户设置请求。
+/// 只在用户启用相应限制时把无损降至 320K。调用方传入已启用的条件。
 QualityDecision decideQuality({
   required AudioQuality requested,
   required QualityNetworkKind network,

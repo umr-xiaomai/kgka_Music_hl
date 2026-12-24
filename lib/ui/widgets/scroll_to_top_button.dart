@@ -3,6 +3,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../controllers/theme_controller.dart';
+
 /// 悬浮液态玻璃圆形按钮。
 ///
 /// 歌单页「定位当前歌曲」等悬浮操作与「返回顶部」共用同一套样式：
@@ -29,37 +31,89 @@ class FloatingGlassButton extends StatefulWidget {
 
 class _FloatingGlassButtonState extends State<FloatingGlassButton> {
   bool _isPressed = false;
+  ThemeController? _themeController;
+  bool _useBlur = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncThemeController();
+  }
+
+  void _syncThemeController() {
+    final current = ThemeController.maybeInstance;
+    if (!identical(_themeController, current)) {
+      _themeController?.removeListener(_onThemeChanged);
+      _themeController = current;
+      _themeController?.addListener(_onThemeChanged);
+    }
+    _useBlur = _themeController?.liquidGlassEnabled ?? false;
+  }
+
+  void _onThemeChanged() {
+    final next = _themeController?.liquidGlassEnabled ?? false;
+    if (next == _useBlur || !mounted) return;
+    setState(() {
+      _useBlur = next;
+    });
+  }
+
+  @override
+  void dispose() {
+    _themeController?.removeListener(_onThemeChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    _syncThemeController();
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final enabled = widget.onTap != null;
+    final useBlur = _useBlur;
 
     final bgColor = isDark
-        ? colorScheme.surfaceContainerHighest.withValues(alpha: .55)
-        : Colors.white.withValues(alpha: .85);
+        ? colorScheme.surfaceContainerHighest.withValues(
+            alpha: useBlur ? .55 : .88,
+          )
+        : Colors.white.withValues(alpha: useBlur ? .85 : .94);
     final borderColor = isDark
         ? Colors.white.withValues(alpha: .18)
         : Colors.white.withValues(alpha: .92);
 
-    return AnimatedScale(
-      scale: _isPressed ? 0.92 : 1.0,
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOutCubic,
-      child: Tooltip(
-        message: widget.tooltip,
-        child: GestureDetector(
-          onTapDown: enabled ? (_) => setState(() => _isPressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _isPressed = false) : null,
-          onTapCancel: enabled
-              ? () => setState(() => _isPressed = false)
-              : null,
-          onTap: widget.onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Opacity(
-            opacity: enabled ? 1 : .55,
+    final innerSurface = DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: bgColor,
+        border: Border.all(color: borderColor, width: 1.0),
+      ),
+      child: Center(
+        child: Icon(
+          widget.icon,
+          size: widget.iconSize,
+          color: enabled
+              ? colorScheme.primary
+              : colorScheme.primary.withValues(alpha: .55),
+        ),
+      ),
+    );
+
+    return RepaintBoundary(
+      child: AnimatedScale(
+        scale: _isPressed ? 0.92 : 1.0,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        child: Tooltip(
+          message: widget.tooltip,
+          child: GestureDetector(
+            onTapDown: enabled ? (_) => setState(() => _isPressed = true) : null,
+            onTapUp: enabled ? (_) => setState(() => _isPressed = false) : null,
+            onTapCancel: enabled
+                ? () => setState(() => _isPressed = false)
+                : null,
+            onTap: widget.onTap,
+            behavior: HitTestBehavior.opaque,
             child: Container(
               width: widget.size,
               height: widget.size,
@@ -76,23 +130,12 @@ class _FloatingGlassButtonState extends State<FloatingGlassButton> {
                 ],
               ),
               child: ClipOval(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: bgColor,
-                      border: Border.all(color: borderColor, width: 1.0),
-                    ),
-                    child: Center(
-                      child: Icon(
-                        widget.icon,
-                        size: widget.iconSize,
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                  ),
-                ),
+                child: useBlur
+                    ? BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                        child: innerSurface,
+                      )
+                    : innerSurface,
               ),
             ),
           ),

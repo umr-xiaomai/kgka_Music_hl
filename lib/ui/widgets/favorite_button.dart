@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import 'state_selector.dart';
 import 'toast.dart';
 
 /// 收藏按钮的两种形态：
@@ -70,12 +71,15 @@ class FavoriteIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        final liked = FavoriteAction.isLiked(auth, song);
-        final enabled =
-            FavoriteAction.canToggle(song) && !auth.isLikePending(song);
+    return ListenableSelector<({bool liked, bool enabled})>(
+      listenable: auth,
+      selector: () => (
+        liked: FavoriteAction.isLiked(auth, song),
+        enabled: FavoriteAction.canToggle(song) && !auth.isLikePending(song),
+      ),
+      builder: (context, state, _) {
+        final liked = state.liked;
+        final enabled = state.enabled;
         return Tooltip(
           message: liked ? '取消收藏' : '收藏',
           child: IconButton(
@@ -116,12 +120,15 @@ class FavoriteBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        final liked = FavoriteAction.isLiked(auth, song);
-        final enabled =
-            FavoriteAction.canToggle(song) && !auth.isLikePending(song);
+    return ListenableSelector<({bool liked, bool enabled})>(
+      listenable: auth,
+      selector: () => (
+        liked: FavoriteAction.isLiked(auth, song),
+        enabled: FavoriteAction.canToggle(song) && !auth.isLikePending(song),
+      ),
+      builder: (context, state, _) {
+        final liked = state.liked;
+        final enabled = state.enabled;
         return Tooltip(
           message: liked ? '取消收藏' : '收藏',
           child: Material(

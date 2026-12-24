@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
@@ -22,8 +24,7 @@ class _Session extends Fake implements AudioSession {
   final interruptions = StreamController<AudioInterruptionEvent>.broadcast();
   final noisy = StreamController<void>.broadcast();
   final devices = StreamController<Set<AudioDevice>>.broadcast();
-  final devicesChanged =
-      StreamController<AudioDevicesChangedEvent>.broadcast();
+  final devicesChanged = StreamController<AudioDevicesChangedEvent>.broadcast();
 
   /// 可变的设备集合：模拟耳机/蓝牙连接状态。
   Set<AudioDevice> currentDevices = {};
@@ -73,10 +74,9 @@ class _Session extends Fake implements AudioSession {
   void removeExternalDevices() {
     final removed = currentDevices.where(_isMediaOutputDevice).toSet();
     currentDevices = currentDevices.difference(removed);
-    devicesChanged.add(AudioDevicesChangedEvent(
-      devicesAdded: const {},
-      devicesRemoved: removed,
-    ));
+    devicesChanged.add(
+      AudioDevicesChangedEvent(devicesAdded: const {}, devicesRemoved: removed),
+    );
   }
 
   void addBluetoothMediaDevice() {
@@ -89,10 +89,12 @@ class _Session extends Fake implements AudioSession {
       type: AudioDeviceType.bluetoothA2dp,
     );
     currentDevices = {...currentDevices, device};
-    devicesChanged.add(AudioDevicesChangedEvent(
-      devicesAdded: {device},
-      devicesRemoved: const {},
-    ));
+    devicesChanged.add(
+      AudioDevicesChangedEvent(
+        devicesAdded: {device},
+        devicesRemoved: const {},
+      ),
+    );
   }
 
   void addScoOnlyDevice() {
@@ -232,6 +234,7 @@ class _Handler extends Fake implements MusicAudioHandler {
   void attachGateReady(Future<void> Function() ready) {
     gateReady = ready;
   }
+
   @override
   Song? loadedSong;
 
@@ -261,6 +264,8 @@ class _Handler extends Fake implements MusicAudioHandler {
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
     Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
   }) {
     skip = onNext;
     _onPause = onPause;
@@ -338,6 +343,10 @@ class _Downloads extends Fake implements DownloadController {}
 class _LocalMusic extends Fake implements LocalMusicController {}
 
 class _HomePlayer extends ChangeNotifier implements PlayerController {
+  @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
   Song? requestedSong;
   List<Song>? requestedQueue;
   bool? requestedByUser;
@@ -384,8 +393,15 @@ class _Api extends Fake implements MusicApi {
   Completer<PlayUrl>? url;
   Completer<DailyRecommend>? daily;
 
+  int dailyRequests = 0;
+  int lyricRequests = 0;
+
   @override
-  Future<DailyRecommend> dailyRecommend() => daily!.future;
+  Future<DailyRecommend> dailyRecommend() {
+    dailyRequests++;
+    return daily!.future;
+  }
+
   @override
   Future<List<PlaylistSummary>> recommendedPlaylists({
     int categoryId = 0,
@@ -451,11 +467,766 @@ class _Api extends Fake implements MusicApi {
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
-  Future<List<LyricLine>> lyrics(Song song) async => [];
+  Future<List<LyricLine>> lyrics(Song song) async {
+    lyricRequests++;
+    return [];
+  }
 }
+
+const localA = Song(
+  id: 'a',
+  title: 'A',
+  artist: 'Artist',
+  hash: 'LOCAL_A',
+  source: SongSource.netease,
+);
+const localB = Song(
+  id: 'b',
+  title: 'B',
+  artist: 'Artist',
+  hash: 'LOCAL_B',
+  source: SongSource.netease,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  group('音频中断', _otherCases);
+  group('焦点恢复', () => _timedCases(TargetPlatform.windows));
+  group('路由恢复', () => _timedCases(TargetPlatform.android));
+}
+
+// 控制器与流订阅必须在测试时钟内创建，否则恢复定时器仍在真实时间执行。
+void _timedCases(TargetPlatform platform) {
+  late _Session session;
+  late _Handler handler;
+  late PlayerController player;
+  late _Api api;
+  void timedTest(String name, Future<void> Function(WidgetTester) run) {
+    testWidgets(name, (tester) async {
+      debugDefaultTargetPlatformOverride = platform;
+      SharedPreferences.setMockInitialValues({});
+      session = _Session();
+      handler = _Handler();
+      api = _Api();
+      player =
+          PlayerController(
+              api,
+              handler,
+              audioSessionProvider: () async => session,
+            )
+            ..currentSong = const Song(
+              id: '1',
+              title: 'Test',
+              artist: 'Artist',
+              hash: 'HASH',
+            );
+      try {
+        await run(tester);
+      } finally {
+        player.dispose();
+        await session.close();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  if (platform == TargetPlatform.windows) {
+    timedTest('a call does not start a song that was already paused', (
+      tester,
+    ) async {
+      await tester.pump();
+      session.interrupt(true);
+      await tester.pump();
+      session.interrupt(false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('a playing song pauses for a call and resumes once', (
+      tester,
+    ) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      session.interrupt(false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+      session.interrupt(false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.automaticPlays, 1);
+    });
+
+    timedTest('来电结束后在等待期关闭自动恢复，不能再自动起播', (tester) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      session.interrupt(false);
+      await tester.pump();
+      await player.setAutoResumeAfterInterruption(false);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(handler.automaticPlays, 0);
+      expect(handler.audioPlayer.playing, isFalse);
+    });
+
+    timedTest('auto-resume disabled keeps interrupted playback paused', (
+      tester,
+    ) async {
+      await tester.pump();
+      player.autoResumeAfterInterruption = false;
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      session.interrupt(false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest(
+      'disconnect during a call prevents resuming through the speaker',
+      (tester) async {
+        await tester.pump();
+        handler.audioPlayer.setPlaying(true);
+        session.interrupt(true);
+        await tester.pump();
+        session.noisy.add(null);
+        await tester.pump();
+        session.interrupt(false);
+        await tester.pump(const Duration(seconds: 1));
+        expect(handler.audioPlayer.playing, isFalse);
+        expect(handler.automaticPlays, 0);
+      },
+    );
+
+    timedTest('disconnect during ducking stays paused after focus returns', (
+      tester,
+    ) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true, AudioInterruptionType.duck);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isTrue);
+      session.noisy.add(null);
+      await tester.pump();
+      session.interrupt(false, AudioInterruptionType.duck);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('notification pause cancels an already scheduled resume', (
+      tester,
+    ) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      session.interrupt(false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await handler.pause();
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('notification pause during a call clears resume intent', (
+      tester,
+    ) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      await handler.pause();
+      session.interrupt(false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest(
+      'explicit playback after disconnect permits later call recovery',
+      (tester) async {
+        await tester.pump();
+        handler.audioPlayer.setPlaying(true);
+        session.noisy.add(null);
+        await tester.pump();
+        await handler.play(origin: PlayOrigin.userTap);
+        session.interrupt(true);
+        await tester.pump();
+        session.interrupt(false);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(handler.audioPlayer.playing, isTrue);
+        expect(handler.automaticPlays, 1);
+      },
+    );
+
+    timedTest('legacy disconnect behavior also preserves an existing pause', (
+      tester,
+    ) async {
+      await tester.pump();
+      player.autoPauseOnDeviceDisconnect = false;
+      session.noisy.add(null);
+      await tester.pump(const Duration(seconds: 1));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('legacy disconnect pauses and resumes an actively playing song', (
+      tester,
+    ) async {
+      await tester.pump();
+      player.autoPauseOnDeviceDisconnect = false;
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+    });
+
+    timedTest(
+      'block interruption keeps audio playing but disconnect still stops it',
+      (tester) async {
+        await tester.pump();
+        player.audioInterruptionEnabled = false;
+        handler.audioPlayer.setPlaying(true);
+        session.interrupt(true);
+        await tester.pump();
+        expect(handler.audioPlayer.playing, isTrue);
+        session.noisy.add(null);
+        await tester.pump(const Duration(milliseconds: 600));
+        session.interrupt(false);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(handler.audioPlayer.playing, isFalse);
+        expect(handler.automaticPlays, 0);
+      },
+    );
+
+    timedTest(
+      'controller pause while a call has already paused cancels recovery',
+      (tester) async {
+        await tester.pump();
+        handler.audioPlayer.setPlaying(true);
+        session.interrupt(true);
+        await tester.pump();
+        await player.pause();
+        session.interrupt(false);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(handler.audioPlayer.playing, isFalse);
+        expect(handler.automaticPlays, 0);
+      },
+    );
+  } else {
+    timedTest('断连后紧接着加入通话蓝牙仍然暂停', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+      handler.audioPlayer.setPlaying(true);
+      session.removeExternalDevices();
+      await tester.pump(const Duration(milliseconds: 15));
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(handler.audioPlayer.playing, isFalse);
+    });
+
+    timedTest('一条系统断连信号只暂停一次', (tester) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.pauseCalls, 1);
+    });
+
+    timedTest('设备枚举不可用时，仍处理系统断连信号', (tester) async {
+      session.failEnumeration = true;
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.pauseCalls, 1);
+    });
+
+    timedTest('设备移除且无 becomingNoisy 时兜底暂停（B2）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      handler.audioPlayer.setPlaying(true);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 只有设备移除事件，不发 noisy 广播。
+      session.removeExternalDevices();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 兜底暂停后不得自动恢复（扬声器上绝不续播）。
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('断连暂停后重连耳机自动恢复（I1）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 蓝牙耳机重新连接并确认路由生效。
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+    });
+
+    timedTest('通话结束后路由未回耳机不恢复，回连后唤醒（B4）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+
+      // 通话开始（此时路由还在蓝牙耳机上）。
+      session.interrupt(true);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 通话中耳机断开（A2DP 让位给通话/被关闭）。
+      session.removeExternalDevices();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // 通话结束：路由还在扬声器 → 恢复被 defer，不得外放。
+      session.interrupt(false);
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 耳机回连：被推迟的恢复唤醒。
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+    });
+
+    timedTest('无来电时移除通话蓝牙不触发起播，手动播放后能自动切歌', (tester) async {
+      await tester.pump();
+      player.autoPlayOnDeviceConnected = true;
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+      session.removeScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(handler.automaticPlays, 0);
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.audioPlayer.playing, isTrue);
+      handler.audioPlayer.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('扬声器播放被来电打断，通话蓝牙移除后仍等焦点归还才恢复一次', (tester) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.interrupt(true);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+      session.removeScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+
+      session.interrupt(false);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+    });
+
+    timedTest('只连通话通道的蓝牙不触发自动播放（B5）', (tester) async {
+      await tester.pump();
+      player.autoPlayOnDeviceConnected = true;
+
+      // SCO 设备出现：不算媒体输出，不产生 ready 信号。
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('连接确认后的蓝牙设备可自动播放（B5 正向）', (tester) async {
+      await tester.pump();
+      player.autoPlayOnDeviceConnected = true;
+
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+    });
+
+    // 重建会话前停掉旧监听，保留上一次的偏好和断连标记。
+    Future<void> restartWithSavedSettings({bool bluetooth = false}) async {
+      player.dispose();
+      await session.close();
+      session = _Session();
+      if (bluetooth) session.addBluetoothMediaDevice();
+      handler = _Handler();
+      player = PlayerController(
+        api,
+        handler,
+        audioSessionProvider: () async => session,
+      );
+    }
+
+    timedTest('断连后迟到的设备查询不能触发自动恢复', (tester) async {
+      await tester.pump();
+      handler.audioPlayer.setPlaying(true);
+      session.pendingQuery = Completer<Set<AudioDevice>>();
+      session.addBluetoothMediaDevice();
+      final old = session.currentDevices;
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(session.queried.isCompleted, isTrue);
+      session.currentDevices = {};
+      session.noisy.add(null);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      session.pendingQuery!.complete(old);
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(handler.automaticPlays, 0);
+    });
+
+    timedTest('断连挂起时深链播放被闸门拒绝，用户显式播放放行（B3）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 深链 toggle：externalLink 来源 + 断连挂起 + 路由落回扬声器 → defer。
+      await player.togglePlay(origin: PlayOrigin.externalLink);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 用户在 App 内显式播放：userTap 解锁放行。
+      await player.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('引擎被动停止且无任何系统事件时兜底记录断连（真机 B2 场景）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      // 等路由监视器完成防抖确认，确保暂停前快照是「外部输出」。
+      await tester.pump(const Duration(milliseconds: 700));
+      handler.audioPlayer.setPlaying(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 真机实测场景：MIUI 拔蓝牙不发 becomingNoisy、设备事件缺席，
+      // AudioTrack 被系统直接停掉——引擎被动暂停，无任何归因来源。
+      session.currentDevices = {};
+      handler.audioPlayer.setPlaying(false);
+      // 等待被动暂停探测完成权威路由查询与归因。
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 断连挂起生效：系统媒体入口 PLAY（车机/媒体键）不得起播外放。
+      await handler.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 用户显式播放解除挂起并正常起播。
+      await player.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('断连暂停跨重启：恢复自启动不自动播放（B6）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 断连标记已持久化。
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isTrue,
+        reason: '断连暂停必须落盘，重启后才能禁止自启动外放',
+      );
+
+      // 模拟重启：新建 player（同一 prefs），上次歌曲恢复自启动流程。
+      await restartWithSavedSettings();
+      player.currentSong = const Song(
+        id: '1',
+        title: 'Route',
+        artist: 'Artist',
+        hash: 'ROUTE',
+        source: SongSource.netease,
+      );
+      await tester.pump();
+
+      // 恢复上次播放列表（autoPlay）：读到断连标记 → 降级为仅预加载。
+      await player.prepareRestoredSong(autoPlay: true);
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(handler.automaticPlays, 0);
+
+      // 用户显式播放清除断连标记并正常起播。
+      await player.play();
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('冷启动断连挂起覆盖开机自启与系统媒体入口', (tester) async {
+      // 上次运行因断连暂停：标记落盘。
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('playback.paused_by_disconnect', true);
+
+      await restartWithSavedSettings();
+      const song = Song(
+        id: '1',
+        title: 'Route',
+        artist: 'Artist',
+        hash: 'ROUTE',
+        source: SongSource.kugou,
+      );
+      player.currentSong = song;
+      api.url = Completer<PlayUrl>()
+        ..complete(
+          const PlayUrl(url: 'https://example.test/a.mp3', hash: 'ROUTE'),
+        );
+      // 等设置恢复（含断连挂起）完成。
+      await player.settingsRestored;
+
+      // 开机自启播放（automatic 来源）不得在扬声器上放行。
+      await player.playSong(song, queue: [song], userInitiated: false);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 预加载后系统媒体入口 PLAY（systemMedia）同样被挂起。
+      await handler.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 用户显式播放才解除挂起。
+      await player.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
+    });
+
+    timedTest('冷启动时耳机已连接：挂起不阻止外部路由上的自动恢复', (tester) async {
+      // 上次因断连暂停落盘，但本次开机前耳机已经连上。
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('playback.paused_by_disconnect', true);
+
+      await restartWithSavedSettings(bluetooth: true);
+      const song = Song(
+        id: '1',
+        title: 'Route',
+        artist: 'Artist',
+        hash: 'ROUTE',
+        source: SongSource.kugou,
+      );
+      player.currentSong = song;
+      api.url = Completer<PlayUrl>()
+        ..complete(
+          const PlayUrl(url: 'https://example.test/a.mp3', hash: 'ROUTE'),
+        );
+      // 等设置恢复与路由确认（防抖 250ms）都完成。
+      await player.settingsRestored;
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // 外部路由上 automatic 不被挂起拦截：安全上下文已重建。
+      await player.playSong(song, queue: [song], userInitiated: false);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 起播成功后标记清除，下次重启不再误判。
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
+    });
+
+    timedTest('扬声器上的被动停止不归因为断连（复审问题 2）', (tester) async {
+      await tester.pump();
+      session.currentDevices = {}; // 按钮在扬声器上听歌
+      handler.audioPlayer.setPlaying(true);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 无本应用暂停请求的引擎停止（被动暂停）。
+      handler.audioPlayer.setPlaying(false);
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isNot(true),
+        reason: '暂停前后都没有外部输出，不是断连',
+      );
+
+      // 未建立断连挂起：系统媒体在扬声器上仍可起播。
+      await handler.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('路由查询期间开始新播放，不得回写断连归因', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // 设备移除但事件缺席；权威查询故意变慢，留出新播放窗口。
+      session.getDevicesDelay = const Duration(milliseconds: 300);
+      session.currentDevices = {};
+      handler.audioPlayer.setPlaying(false);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // 查询尚未返回时用户点了新歌。
+      api.url = Completer<PlayUrl>()
+        ..complete(
+          const PlayUrl(url: 'https://example.test/b.mp3', hash: 'HASH'),
+        );
+      await player.playSong(localA);
+      await tester.pump(const Duration(milliseconds: 500));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isNot(true),
+        reason: '旧查询返回时必须确认仍是同一次播放意图',
+      );
+      expect(handler.audioPlayer.playing, isTrue);
+      session.getDevicesDelay = Duration.zero;
+    });
+
+    timedTest('扬声器上自然播完不被误判为断连暂停（B10）', (tester) async {
+      await tester.pump();
+      // 扬声器播放：路由「已知但没有外部输出」——正是误判的高危快照。
+      session.currentDevices = {};
+      handler.audioPlayer.setPlaying(true);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // 自然播完：processingState=completed 与 playing=false 同一事件。
+      handler.audioPlayer.finishNaturally();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isNot(true),
+        reason: '自然播完不是断连，不得落断连标记',
+      );
+
+      // 未建立断连挂起：系统媒体入口（车机/媒体键）可正常起播下一首。
+      await handler.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('重连自动恢复成功后清除断连持久化标记（B10）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+      handler.audioPlayer.setPlaying(true);
+      session.noisy.add(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isTrue,
+        reason: '断连暂停先落盘',
+      );
+
+      // 耳机回连 → 自动恢复。
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.automaticPlays, 1);
+
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isFalse,
+        reason: '恢复成功后必须清除标记，否则重启会再次禁止自动播放',
+      );
+    });
+
+    timedTest('自然播完之后通话结束仍自动恢复（复审问题 4）', (tester) async {
+      await tester.pump();
+      // 先真正起播，再让这首歌自然播完（会话内非常常见的事件）。
+      await player.play();
+      await tester.pump(const Duration(milliseconds: 50));
+      handler.audioPlayer.finishNaturally();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // 自动切下一首：走统一闸门出口重新起播。
+      await player.togglePlay();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 来电：焦点丢失 → 暂停。
+      session.interrupt(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.audioPlayer.playing, isFalse);
+
+      // 通话结束：默认开启「打断结束自动恢复」。
+      session.interrupt(false);
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(
+        handler.audioPlayer.playing,
+        isTrue,
+        reason: '自然播完的陈旧归因不得吞掉打断恢复资格',
+      );
+    });
+
+    timedTest('自然播完之后无事件的被动停止仍归因断连（复审问题 4）', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 蓝牙耳机上播放 → 一首歌自然播完 → 下一首继续播。
+      await player.play();
+      await tester.pump(const Duration(milliseconds: 50));
+      handler.audioPlayer.finishNaturally();
+      await tester.pump(const Duration(milliseconds: 200));
+      await player.togglePlay();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 模拟 MIUI：拔蓝牙既无 becomingNoisy 也无设备事件，AudioTrack 被系统停掉。
+      session.currentDevices = {};
+      handler.audioPlayer.setPlaying(false);
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool('playback.paused_by_disconnect'),
+        isTrue,
+        reason: '被动暂停兜底不能因上一首已播完而失效',
+      );
+    });
+  }
+}
+
+void _otherCases() {
   late _Session session;
   late _Handler handler;
   late PlayerController player;
@@ -540,188 +1311,6 @@ void main() {
     expect(engine.playing, isTrue);
   });
 
-  test('a call does not start a song that was already paused', () async {
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(false);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test('a playing song pauses for a call and resumes once', () async {
-    await Future<void>.delayed(Duration.zero);
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    expect(handler.audioPlayer.playing, isFalse);
-    session.interrupt(false);
-    await Future<void>.delayed(Duration.zero);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isTrue);
-    expect(handler.automaticPlays, 1);
-    session.interrupt(false);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.automaticPlays, 1);
-  });
-
-  test('来电结束后在等待期关闭自动恢复，不能再自动起播', () async {
-    await Future<void>.delayed(Duration.zero);
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(false);
-    await Future<void>.delayed(Duration.zero);
-    await player.setAutoResumeAfterInterruption(false);
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    expect(handler.automaticPlays, 0);
-    expect(handler.audioPlayer.playing, isFalse);
-  });
-
-  test('auto-resume disabled keeps interrupted playback paused', () async {
-    await Future<void>.delayed(Duration.zero);
-    player.autoResumeAfterInterruption = false;
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(false);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test(
-    'disconnect during a call prevents resuming through the speaker',
-    () async {
-      await Future<void>.delayed(Duration.zero);
-      handler.audioPlayer.setPlaying(true);
-      session.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      session.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      session.interrupt(false);
-      await Future<void>.delayed(const Duration(seconds: 1));
-      expect(handler.audioPlayer.playing, isFalse);
-      expect(handler.automaticPlays, 0);
-    },
-  );
-
-  test('disconnect during ducking stays paused after focus returns', () async {
-    await Future<void>.delayed(Duration.zero);
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true, AudioInterruptionType.duck);
-    await Future<void>.delayed(Duration.zero);
-    expect(handler.audioPlayer.playing, isTrue);
-    session.noisy.add(null);
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(false, AudioInterruptionType.duck);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test('notification pause cancels an already scheduled resume', () async {
-    await Future<void>.delayed(Duration.zero);
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    session.interrupt(false);
-    await Future<void>.delayed(Duration.zero);
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    await handler.pause();
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test('notification pause during a call clears resume intent', () async {
-    await Future<void>.delayed(Duration.zero);
-    handler.audioPlayer.setPlaying(true);
-    session.interrupt(true);
-    await Future<void>.delayed(Duration.zero);
-    await handler.pause();
-    session.interrupt(false);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test(
-    'explicit playback after disconnect permits later call recovery',
-    () async {
-      await Future<void>.delayed(Duration.zero);
-      handler.audioPlayer.setPlaying(true);
-      session.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      await handler.play(origin: PlayOrigin.userTap);
-      session.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      session.interrupt(false);
-      await Future<void>.delayed(Duration.zero);
-      await Future<void>.delayed(const Duration(seconds: 1));
-      expect(handler.audioPlayer.playing, isTrue);
-      expect(handler.automaticPlays, 1);
-    },
-  );
-
-  test('legacy disconnect behavior also preserves an existing pause', () async {
-    await Future<void>.delayed(Duration.zero);
-    player.autoPauseOnDeviceDisconnect = false;
-    session.noisy.add(null);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    expect(handler.audioPlayer.playing, isFalse);
-    expect(handler.automaticPlays, 0);
-  });
-
-  test(
-    'legacy disconnect pauses and resumes an actively playing song',
-    () async {
-      await Future<void>.delayed(Duration.zero);
-      player.autoPauseOnDeviceDisconnect = false;
-      handler.audioPlayer.setPlaying(true);
-      session.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(handler.audioPlayer.playing, isFalse);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      expect(handler.audioPlayer.playing, isTrue);
-      expect(handler.automaticPlays, 1);
-    },
-  );
-
-  test(
-    'block interruption keeps audio playing but disconnect still stops it',
-    () async {
-      await Future<void>.delayed(Duration.zero);
-      player.audioInterruptionEnabled = false;
-      handler.audioPlayer.setPlaying(true);
-      session.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      expect(handler.audioPlayer.playing, isTrue);
-      session.noisy.add(null);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      session.interrupt(false);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      expect(handler.audioPlayer.playing, isFalse);
-      expect(handler.automaticPlays, 0);
-    },
-  );
-
-  test(
-    'controller pause while a call has already paused cancels recovery',
-    () async {
-      await Future<void>.delayed(Duration.zero);
-      handler.audioPlayer.setPlaying(true);
-      session.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      await player.pause();
-      session.interrupt(false);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      expect(handler.audioPlayer.playing, isFalse);
-      expect(handler.automaticPlays, 0);
-    },
-  );
-
   test('duck lowers volume and restores the exact previous level', () async {
     await Future<void>.delayed(Duration.zero);
     await handler.audioPlayer.setVolume(.8);
@@ -757,21 +1346,6 @@ void main() {
       expect(handler.audioPlayer.playing, isFalse);
       expect(handler.automaticPlays, 0);
     },
-  );
-
-  const localA = Song(
-    id: 'a',
-    title: 'A',
-    artist: 'Artist',
-    hash: 'LOCAL_A',
-    source: SongSource.netease,
-  );
-  const localB = Song(
-    id: 'b',
-    title: 'B',
-    artist: 'Artist',
-    hash: 'LOCAL_B',
-    source: SongSource.netease,
   );
 
   const localC = Song(
@@ -925,6 +1499,42 @@ void main() {
     },
   );
 
+  test('重新点歌直接使用有效的歌词缓存，包括空歌词', () async {
+    final cache = CacheService();
+    player.cacheService = cache;
+    final song = player.currentSong!;
+    for (final lines in [
+      [const LyricLine(time: Duration.zero, text: '缓存歌词')],
+      <LyricLine>[],
+    ]) {
+      await cache.write('cache_lyric_${song.hash}', {
+        'lines': lines.map((line) => line.toCache()).toList(),
+      });
+      await player.loadLyrics(song);
+      expect(api.lyricRequests, 0);
+      expect(
+        player.lyrics.map((line) => line.text),
+        lines.map((line) => line.text),
+      );
+    }
+    await cache.remove('cache_lyric_${song.hash}');
+    await player.loadLyrics(song);
+    expect(api.lyricRequests, 1);
+  });
+
+  test('过期歌词缓存会重新请求', () async {
+    final song = player.currentSong!;
+    SharedPreferences.setMockInitialValues({
+      'cache_lyric_${song.hash}': jsonEncode({
+        'savedAt': DateTime(2020).millisecondsSinceEpoch,
+        'payload': {'lines': []},
+      }),
+    });
+    player.cacheService = CacheService();
+    await player.loadLyrics(song);
+    expect(api.lyricRequests, 1);
+  });
+
   testWidgets('home startup recommendation is marked as automatic', (
     tester,
   ) async {
@@ -937,7 +1547,7 @@ void main() {
     addTearDown(auth.dispose);
     addTearDown(theme.dispose);
     addTearDown(startupPlayer.dispose);
-    await tester.pumpWidget(
+    Future<void> openHome() => tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: HomePage(
@@ -953,6 +1563,7 @@ void main() {
       ),
     );
 
+    await openHome();
     api.daily!.complete(const DailyRecommend(title: '每日推荐', songs: [localA]));
     await tester.pump();
     // Run the real homepage's post-frame callback and Windows startup delay.
@@ -961,6 +1572,67 @@ void main() {
     expect(startupPlayer.requestedQueue, [localA]);
     expect(startupPlayer.requestedByUser, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
+    await openHome();
+    await tester.pump();
+    expect(api.dailyRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('首页只复用当前账号的近期持久缓存，换号与过期均刷新', (tester) async {
+    debugDefaultTargetPlatformOverride = null;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => null,
+    );
+    final homePlayer = _HomePlayer();
+    final theme = ThemeController();
+    final cache = CacheService();
+    final auth = AuthController(api, cache)..isRestoring = false;
+    addTearDown(homePlayer.dispose);
+    addTearDown(theme.dispose);
+    addTearDown(auth.dispose);
+    api.daily = Completer<DailyRecommend>()
+      ..complete(const DailyRecommend(title: '在线', songs: []));
+    api.recommendations = Completer<List<Song>>()..complete([]);
+    Future<void> open(String user, {bool stale = false}) async {
+      auth.session = LoginSession(token: 'sample', userId: user);
+      SharedPreferences.setMockInitialValues({
+        'cache_home': jsonEncode({
+          'savedAt':
+              (stale ? DateTime(2020) : DateTime.now()).millisecondsSinceEpoch,
+          'payload': {
+            'userId': '7',
+            'daily': const DailyRecommend(title: '本地', songs: []).toCache(),
+          },
+        }),
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HomePage(
+              api: api,
+              auth: auth,
+              player: homePlayer,
+              cache: cache,
+              theme: theme,
+              downloads: _Downloads(),
+              localMusic: _LocalMusic(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+
+    await open('7');
+    expect(api.dailyRequests, 0);
+    await open('8');
+    expect(api.dailyRequests, 1);
+    await open('7', stale: true);
+    expect(api.dailyRequests, 2);
     await tester.pump(const Duration(seconds: 2));
   });
 
@@ -1131,11 +1803,9 @@ void main() {
     api.neteaseQualities.clear();
     await player.setAudioQuality(AudioQuality.high, reloadCurrent: true);
 
-    expect(
-      api.neteaseQualities,
-      [AudioQuality.high],
-      reason: '切音质必须用目标音质重新走 wyy 解析',
-    );
+    expect(api.neteaseQualities, [
+      AudioQuality.high,
+    ], reason: '切音质必须用目标音质重新走 wyy 解析');
     expect(handler.loadedSong?.hash, 'ne_5');
   });
 
@@ -1269,543 +1939,5 @@ void main() {
     await pending;
     expect(handler.audioPlayer.playing, isFalse);
     expect(handler.automaticPlays, 0);
-  });
-
-  // ============================================================
-  // C3 路由层：设备移除兜底 / 恢复路由校验 / 连接自动播放收紧。
-  // 路由监听只在移动平台启动，这组用例局部覆盖为 android。
-  // ============================================================
-  group('route-aware playback', () {
-    late _Session routeSession;
-    late _Handler routeHandler;
-    late PlayerController routePlayer;
-
-    setUp(() {
-      // 路由监听只在移动平台启动；PlayerController 的会话装配发生在
-      // 构造期，因此先覆盖平台再自建独立的 player（不复用全局 windows
-      // 环境下构造的那个）。
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      routeSession = _Session();
-      routeHandler = _Handler();
-      routePlayer = PlayerController(
-        api,
-        routeHandler,
-        audioSessionProvider: () async => routeSession,
-      );
-      routePlayer.currentSong = const Song(
-        id: '1',
-        title: 'Route',
-        artist: 'Artist',
-        hash: 'ROUTE',
-      );
-    });
-
-    tearDown(() async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      await Future<void>.delayed(Duration.zero);
-      routePlayer.dispose();
-      await routeSession.close();
-    });
-
-    test('断连后迟到的设备查询不能触发自动恢复', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.pendingQuery = Completer<Set<AudioDevice>>();
-      routeSession.addBluetoothMediaDevice();
-      final old = routeSession.currentDevices;
-      await routeSession.queried.future.timeout(const Duration(seconds: 2));
-      routeSession.currentDevices = {};
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      routeSession.pendingQuery!.complete(old);
-      await Future<void>.delayed(const Duration(milliseconds: 550));
-      expect(routeHandler.automaticPlays, 0);
-    });
-
-    test('断连后紧接着加入通话蓝牙仍然暂停', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.removeExternalDevices();
-      await Future<void>.delayed(const Duration(milliseconds: 15));
-      routeSession.addScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 450));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-    });
-
-    test('一条系统断连信号只暂停一次', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      expect(routeHandler.pauseCalls, 1);
-    });
-
-    test('设备枚举不可用时，仍处理系统断连信号', () async {
-      routeSession.failEnumeration = true;
-      await Future<void>.delayed(Duration.zero);
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      expect(routeHandler.pauseCalls, 1);
-    });
-
-    test('设备移除且无 becomingNoisy 时兜底暂停（B2）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      routeHandler.audioPlayer.setPlaying(true);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-
-      // 只有设备移除事件，不发 noisy 广播。
-      routeSession.removeExternalDevices();
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 兜底暂停后不得自动恢复（扬声器上绝不续播）。
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      expect(routeHandler.automaticPlays, 0);
-    });
-
-    test('断连暂停后重连耳机自动恢复（I1）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 蓝牙耳机重新连接并确认路由生效。
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      expect(routeHandler.automaticPlays, 1);
-    });
-
-    test('通话结束后路由未回耳机不恢复，回连后唤醒（B4）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-
-      // 通话开始（此时路由还在蓝牙耳机上）。
-      routeSession.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 通话中耳机断开（A2DP 让位给通话/被关闭）。
-      routeSession.removeExternalDevices();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-
-      // 通话结束：路由还在扬声器 → 恢复被 defer，不得外放。
-      routeSession.interrupt(false);
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 耳机回连：被推迟的恢复唤醒。
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      expect(routeHandler.automaticPlays, 1);
-    });
-
-    test('无来电时移除通话蓝牙不触发起播，手动播放后能自动切歌', () async {
-      await Future<void>.delayed(Duration.zero);
-      routePlayer.autoPlayOnDeviceConnected = true;
-      routeSession.addScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      routeSession.removeScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(routeHandler.automaticPlays, 0);
-
-      await routePlayer.playSong(localA, queue: [localA, localB]);
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      routeHandler.audioPlayer.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(routeHandler.loadedSong, same(localB));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('扬声器播放被来电打断，通话蓝牙移除后仍等焦点归还才恢复一次', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.interrupt(true);
-      await Future<void>.delayed(Duration.zero);
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      routeSession.addScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      routeSession.removeScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      expect(routeHandler.automaticPlays, 0);
-
-      routeSession.interrupt(false);
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      expect(routeHandler.automaticPlays, 1);
-    });
-
-    test('只连通话通道的蓝牙不触发自动播放（B5）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routePlayer.autoPlayOnDeviceConnected = true;
-
-      // SCO 设备出现：不算媒体输出，不产生 ready 信号。
-      routeSession.addScoOnlyDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-      expect(routeHandler.automaticPlays, 0);
-    });
-
-    test('连接确认后的蓝牙设备可自动播放（B5 正向）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routePlayer.autoPlayOnDeviceConnected = true;
-
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      expect(routeHandler.automaticPlays, 1);
-    });
-
-    test('断连挂起时深链播放被闸门拒绝，用户显式播放放行（B3）',
-        () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 深链 toggle：externalLink 来源 + 断连挂起 + 路由落回扬声器 → defer。
-      await routePlayer.togglePlay(origin: PlayOrigin.externalLink);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 用户在 App 内显式播放：userTap 解锁放行。
-      await routePlayer.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('引擎被动停止且无任何系统事件时兜底记录断连（真机 B2 场景）',
-        () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      // 等路由监视器完成防抖确认，确保暂停前快照是「外部输出」。
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      routeHandler.audioPlayer.setPlaying(true);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-
-      // 真机实测场景：MIUI 拔蓝牙不发 becomingNoisy、设备事件缺席，
-      // AudioTrack 被系统直接停掉——引擎被动暂停，无任何归因来源。
-      routeSession.currentDevices = {};
-      routeHandler.audioPlayer.setPlaying(false);
-      // 等待被动暂停探测完成权威路由查询与归因。
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 断连挂起生效：系统媒体入口 PLAY（车机/媒体键）不得起播外放。
-      await routeHandler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 用户显式播放解除挂起并正常起播。
-      await routePlayer.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('断连暂停跨重启：恢复自启动不自动播放（B6）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 断连标记已持久化。
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isTrue,
-        reason: '断连暂停必须落盘，重启后才能禁止自启动外放',
-      );
-
-      // 模拟重启：新建 player（同一 prefs），上次歌曲恢复自启动流程。
-      final rebootHandler = _Handler();
-      final rebootSession = _Session();
-      routePlayer.dispose();
-      routePlayer = PlayerController(
-        api,
-        rebootHandler,
-        audioSessionProvider: () async => rebootSession,
-      );
-      routePlayer.currentSong = const Song(
-        id: '1',
-        title: 'Route',
-        artist: 'Artist',
-        hash: 'ROUTE',
-        source: SongSource.netease,
-      );
-      await Future<void>.delayed(Duration.zero);
-
-      // 恢复上次播放列表（autoPlay）：读到断连标记 → 降级为仅预加载。
-      await routePlayer.prepareRestoredSong(autoPlay: true);
-      expect(rebootHandler.audioPlayer.playing, isFalse);
-      expect(rebootHandler.automaticPlays, 0);
-
-      // 用户显式播放清除断连标记并正常起播。
-      await routePlayer.play();
-      expect(rebootHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('冷启动断连挂起覆盖开机自启与系统媒体入口', () async {
-      // 上次运行因断连暂停：标记落盘。
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('playback.paused_by_disconnect', true);
-
-      final rebootHandler = _Handler();
-      final rebootSession = _Session(); // 扬声器
-      routePlayer.dispose();
-      routePlayer = PlayerController(
-        api,
-        rebootHandler,
-        audioSessionProvider: () async => rebootSession,
-      );
-      const song = Song(
-        id: '1',
-        title: 'Route',
-        artist: 'Artist',
-        hash: 'ROUTE',
-        source: SongSource.kugou,
-      );
-      routePlayer.currentSong = song;
-      api.url = Completer<PlayUrl>()
-        ..complete(const PlayUrl(url: 'https://example.test/a.mp3', hash: 'ROUTE'));
-      // 等设置恢复（含断连挂起）完成。
-      await routePlayer.settingsRestored;
-
-      // 开机自启播放（automatic 来源）不得在扬声器上放行。
-      await routePlayer.playSong(song, queue: [song], userInitiated: false);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(rebootHandler.audioPlayer.playing, isFalse);
-
-      // 预加载后系统媒体入口 PLAY（systemMedia）同样被挂起。
-      await rebootHandler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(rebootHandler.audioPlayer.playing, isFalse);
-
-      // 用户显式播放才解除挂起。
-      await routePlayer.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(rebootHandler.audioPlayer.playing, isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
-    });
-
-    test('冷启动时耳机已连接：挂起不阻止外部路由上的自动恢复', () async {
-      // 上次因断连暂停落盘，但本次开机前耳机已经连上。
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('playback.paused_by_disconnect', true);
-
-      final rebootHandler = _Handler();
-      final rebootSession = _Session();
-      rebootSession.addBluetoothMediaDevice();
-      routePlayer.dispose();
-      routePlayer = PlayerController(
-        api,
-        rebootHandler,
-        audioSessionProvider: () async => rebootSession,
-      );
-      const song = Song(
-        id: '1',
-        title: 'Route',
-        artist: 'Artist',
-        hash: 'ROUTE',
-        source: SongSource.kugou,
-      );
-      routePlayer.currentSong = song;
-      api.url = Completer<PlayUrl>()
-        ..complete(const PlayUrl(url: 'https://example.test/a.mp3', hash: 'ROUTE'));
-      // 等设置恢复与路由确认（防抖 250ms）都完成。
-      await routePlayer.settingsRestored;
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-
-      // 外部路由上 automatic 不被挂起拦截：安全上下文已重建。
-      await routePlayer.playSong(song, queue: [song], userInitiated: false);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(rebootHandler.audioPlayer.playing, isTrue);
-
-      // 起播成功后标记清除，下次重启不再误判。
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(prefs.getBool('playback.paused_by_disconnect'), isFalse);
-    });
-
-    test('扬声器上的被动停止不归因为断连（复审问题 2）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.currentDevices = {}; // 按钮在扬声器上听歌
-      routeHandler.audioPlayer.setPlaying(true);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-
-      // 无本应用暂停请求的引擎停止（被动暂停）。
-      routeHandler.audioPlayer.setPlaying(false);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isNot(true),
-        reason: '暂停前后都没有外部输出，不是断连',
-      );
-
-      // 未建立断连挂起：系统媒体在扬声器上仍可起播。
-      await routeHandler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('路由查询期间开始新播放，不得回写断连归因', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      // 设备移除但事件缺席；权威查询故意变慢，留出新播放窗口。
-      routeSession.getDevicesDelay = const Duration(milliseconds: 300);
-      routeSession.currentDevices = {};
-      routeHandler.audioPlayer.setPlaying(false);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      // 查询尚未返回时用户点了新歌。
-      api.url = Completer<PlayUrl>()
-        ..complete(const PlayUrl(url: 'https://example.test/b.mp3', hash: 'HASH'));
-      await routePlayer.playSong(localA);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isNot(true),
-        reason: '旧查询返回时必须确认仍是同一次播放意图',
-      );
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      routeSession.getDevicesDelay = Duration.zero;
-    });
-
-    test('扬声器上自然播完不被误判为断连暂停（B10）', () async {
-      await Future<void>.delayed(Duration.zero);
-      // 扬声器播放：路由「已知但没有外部输出」——正是误判的高危快照。
-      routeSession.currentDevices = {};
-      routeHandler.audioPlayer.setPlaying(true);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      // 自然播完：processingState=completed 与 playing=false 同一事件。
-      routeHandler.audioPlayer.finishNaturally();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isNot(true),
-        reason: '自然播完不是断连，不得落断连标记',
-      );
-
-      // 未建立断连挂起：系统媒体入口（车机/媒体键）可正常起播下一首。
-      await routeHandler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-    });
-
-    test('重连自动恢复成功后清除断连持久化标记（B10）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      routeHandler.audioPlayer.setPlaying(true);
-      routeSession.noisy.add(null);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isTrue,
-        reason: '断连暂停先落盘',
-      );
-
-      // 耳机回连 → 自动恢复。
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-      expect(routeHandler.automaticPlays, 1);
-
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isFalse,
-        reason: '恢复成功后必须清除标记，否则重启会再次禁止自动播放',
-      );
-    });
-
-    test('自然播完之后通话结束仍自动恢复（复审问题 4）', () async {
-      await Future<void>.delayed(Duration.zero);
-      // 先真正起播，再让这首歌自然播完（会话内非常常见的事件）。
-      await routePlayer.play();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      routeHandler.audioPlayer.finishNaturally();
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-
-      // 自动切下一首：走统一闸门出口重新起播。
-      await routePlayer.togglePlay();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-
-      // 来电：焦点丢失 → 暂停。
-      routeSession.interrupt(true);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(routeHandler.audioPlayer.playing, isFalse);
-
-      // 通话结束：默认开启「打断结束自动恢复」。
-      routeSession.interrupt(false);
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(
-        routeHandler.audioPlayer.playing,
-        isTrue,
-        reason: '自然播完的陈旧归因不得吞掉打断恢复资格',
-      );
-    });
-
-    test('自然播完之后无事件的被动停止仍归因断连（复审问题 4）', () async {
-      await Future<void>.delayed(Duration.zero);
-      routeSession.addBluetoothMediaDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-
-      // 蓝牙耳机上播放 → 一首歌自然播完 → 下一首继续播。
-      await routePlayer.play();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      routeHandler.audioPlayer.finishNaturally();
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      await routePlayer.togglePlay();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(routeHandler.audioPlayer.playing, isTrue);
-
-      // 模拟 MIUI：拔蓝牙既无 becomingNoisy 也无设备事件，AudioTrack 被系统停掉。
-      routeSession.currentDevices = {};
-      routeHandler.audioPlayer.setPlaying(false);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getBool('playback.paused_by_disconnect'),
-        isTrue,
-        reason: '被动暂停兜底不能因上一首已播完而失效',
-      );
-    });
   });
 }

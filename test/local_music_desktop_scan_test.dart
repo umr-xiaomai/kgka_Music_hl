@@ -1,0 +1,290 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('父目录别名不重复收录，排除后不从别名重现，真实副本保留', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = await Directory.systemTemp.createTemp('ka_alias_');
+    addTearDown(() => root.delete(recursive: true));
+    final album = await Directory(
+      '${root.path}/Music/Album',
+    ).create(recursive: true);
+    final copy = await Directory('${root.path}/Copy').create();
+    final audio = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${album.path}/a.mp3');
+    await audio.copy('${copy.path}/a.mp3');
+    final link = await Link('${root.path}/alias').create(album.parent.path);
+    final controller = LocalMusicController(
+      autoInit: false,
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    addTearDown(controller.dispose);
+    expect(await controller.addFolder(album.path), isTrue);
+    expect(await controller.addFolder('${link.path}/Album'), isTrue);
+    expect(await controller.addFolder(copy.path), isTrue);
+    expect(controller.songs, hasLength(2));
+    await controller.setFolderExcluded(album.path, true);
+    expect(await controller.scanLocalMusic(), isTrue);
+    expect(
+      await FileSystemEntity.identical(controller.songs.single.id, '${copy.path}/a.mp3'),
+      isTrue,
+    );
+    await controller.clearExcludedFolders();
+    expect(controller.songs, hasLength(2));
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
+
+  test(
+    'LocalMusicController scans desktop folders, filters excluded subdirs, and persists custom roots',
+    () async {
+      if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
+        return;
+      }
+      SharedPreferences.setMockInitialValues({});
+
+      final rootDir = await Directory.systemTemp.createTemp(
+        'ka_local_music_test_',
+      );
+      final subDir = Directory(
+        '${rootDir.path}${Platform.pathSeparator}Recordings',
+      );
+      final extraDir = await Directory.systemTemp.createTemp(
+        'ka_local_music_extra_',
+      );
+      final coverCacheDir = await Directory.systemTemp.createTemp(
+        'ka_local_cover_',
+      );
+      addTearDown(() async {
+        if (rootDir.existsSync()) await rootDir.delete(recursive: true);
+        if (extraDir.existsSync()) await extraDir.delete(recursive: true);
+        if (coverCacheDir.existsSync()) {
+          await coverCacheDir.delete(recursive: true);
+        }
+      });
+
+      await subDir.create(recursive: true);
+      // 创建简单占位音频文件与隐藏文件（验证解析、文件名拆分、过滤隐藏文件）
+      await File(
+        '${rootDir.path}${Platform.pathSeparator}周杰伦 - 稻香.mp3',
+      ).writeAsBytes([0xFF, 0xFB, 0x90, 0x64, 0x00, 0x00]);
+      await File(
+        '${rootDir.path}${Platform.pathSeparator}._hidden.mp3',
+      ).writeAsBytes([0xFF, 0xFB, 0x90, 0x64]);
+      await File(
+        '${subDir.path}${Platform.pathSeparator}语音备忘.m4a',
+      ).writeAsBytes([0x00, 0x00, 0x00, 0x18]);
+      await File(
+        '${extraDir.path}${Platform.pathSeparator}林俊杰 - 江南.flac',
+      ).writeAsBytes([0x66, 0x4C, 0x61, 0x43]);
+
+      final controller = LocalMusicController(
+        desktopDefaultRootsOverride: [rootDir.path],
+        coverCacheDirOverride: coverCacheDir.path,
+        autoInit: false,
+      );
+      addTearDown(controller.dispose);
+
+      expect(controller.isDesktopMode, isTrue);
+      expect(controller.isSupportedPlatform, isTrue);
+
+      expect(await controller.addFolder(rootDir.path), isTrue);
+      expect(controller.songs.length, 2);
+      final daoXiang = controller.songs.firstWhere((s) => s.title == '稻香');
+      expect(daoXiang.artist, '周杰伦');
+
+      // 排除 Recordings 子目录
+      await controller.setFolderExcluded(subDir.path, true);
+      expect(controller.songs.length, 1);
+      expect(controller.songs.single.title, '稻香');
+
+      // 添加第二个目录
+      expect(await controller.addFolder(extraDir.path), isTrue);
+      expect(controller.songs.length, 2);
+      expect(
+        controller.songs.any((s) => s.title == '江南' && s.artist == '林俊杰'),
+        isTrue,
+      );
+
+      // 移除第一个目录后仅保留第二个目录歌曲
+      await controller.removeFolder(rootDir.path);
+      expect(controller.songs.length, 1);
+      expect(controller.songs.single.title, '江南');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getStringList('settings.local_music_custom_folders'),
+        contains(extraDir.absolute.path),
+      );
+    },
+  );
+
+  test(
+    'disconnected music folder reports scan failure and unavailableFolders instead of silent success',
+    () async {
+      if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
+        return;
+      }
+      SharedPreferences.setMockInitialValues({});
+
+      final dir = await Directory.systemTemp.createTemp('ka_local_missing_');
+      final coverCacheDir = await Directory.systemTemp.createTemp(
+        'ka_local_cover2_',
+      );
+      addTearDown(() async {
+        if (dir.existsSync()) await dir.delete(recursive: true);
+        if (coverCacheDir.existsSync()) {
+          await coverCacheDir.delete(recursive: true);
+        }
+      });
+
+      await File(
+        '${dir.path}${Platform.pathSeparator}歌手 - 曲目.mp3',
+      ).writeAsBytes([0xFF, 0xFB, 0x90, 0x64]);
+
+      final controller = LocalMusicController(
+        coverCacheDirOverride: coverCacheDir.path,
+        autoInit: false,
+      );
+      addTearDown(controller.dispose);
+
+      expect(await controller.addFolder(dir.path), isTrue);
+      expect(controller.songs.length, 1);
+      expect(controller.isPartialScan, isFalse);
+
+      // 模拟外接硬盘拔出/目录被移走
+      await dir.delete(recursive: true);
+      final ok = await controller.scanLocalMusic();
+      expect(ok, isFalse);
+      expect(controller.isPartialScan, isTrue);
+      expect(controller.scanFailed, isTrue);
+      expect(controller.unavailableFolders, contains(dir.absolute.path));
+      expect(controller.songs, isEmpty);
+    },
+  );
+
+  test(
+    'adding a readable root succeeds while the full scan still reports an offline drive',
+    () async {
+      if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) return;
+      SharedPreferences.setMockInitialValues({});
+      final base = await Directory.systemTemp.createTemp('ka_partial_');
+      addTearDown(() => base.delete(recursive: true));
+      final old = await Directory('${base.path}/old').create();
+      final added = await Directory('${base.path}/new').create();
+      final controller = LocalMusicController(
+        autoInit: false,
+        coverCacheDirOverride: '${base.path}/covers',
+      );
+      addTearDown(controller.dispose);
+      expect(await controller.addFolder(old.path), isTrue);
+      await old.delete();
+      await File('${added.path}/歌手 - 新曲.wav').writeAsBytes([82, 73, 70, 70]);
+      expect(await controller.addFolder(added.path), isTrue);
+      expect(controller.songs.single.title, '新曲');
+      expect(controller.unavailableFolders, [old.absolute.path]);
+      expect(controller.isPartialScan, isTrue);
+      expect(await controller.scanLocalMusic(), isFalse);
+      expect(await controller.addFolder(old.path), isFalse);
+    },
+  );
+
+  test(
+    'adding a root fails when it becomes unreadable or the scan throws',
+    () async {
+      if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) return;
+      SharedPreferences.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('ka_unreadable_');
+      addTearDown(() => dir.delete(recursive: true));
+      var shouldThrow = false;
+      final controller = LocalMusicController(
+        autoInit: false,
+        desktopScannerOverride: (roots, _) async {
+          if (shouldThrow) throw const FileSystemException('test scan failure');
+          return DesktopLocalScanResult(
+            songs: const [],
+            unavailableFolders: roots,
+          );
+        },
+      );
+      addTearDown(controller.dispose);
+      expect(await controller.addFolder(dir.path), isFalse);
+      shouldThrow = true;
+      expect(await controller.addFolder(dir.path), isFalse);
+    },
+  );
+
+  test(
+    'rapid consecutive removeFolder during active scan discards stale results and matches final folders',
+    () async {
+      if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
+        return;
+      }
+      SharedPreferences.setMockInitialValues({});
+
+      final dirA = await Directory.systemTemp.createTemp('ka_race_a_');
+      final dirB = await Directory.systemTemp.createTemp('ka_race_b_');
+      final dirC = await Directory.systemTemp.createTemp('ka_race_c_');
+      addTearDown(() async {
+        for (final d in [dirA, dirB, dirC]) {
+          if (d.existsSync()) await d.delete(recursive: true);
+        }
+      });
+
+      final firstScanGate = Completer<void>();
+      var scanCount = 0;
+
+      final controller = LocalMusicController(
+        autoInit: false,
+        desktopScannerOverride: (roots, _) async {
+          scanCount++;
+          if (scanCount == 4) {
+            // 拦截主动全量扫描，模拟耗时磁盘扫描期间连续移除 B 和 C
+            await firstScanGate.future;
+          }
+          return DesktopLocalScanResult(
+            songs: [
+              for (final r in roots)
+                Song(
+                  id: '$r/song.mp3',
+                  title: r.split(Platform.pathSeparator).last,
+                  artist: '测试',
+                  hash: '$r/song.mp3',
+                  source: SongSource.local,
+                ),
+            ],
+          );
+        },
+      );
+      addTearDown(controller.dispose);
+
+      await controller.addFolder(dirA.path); // scan 1
+      await controller.addFolder(dirB.path); // scan 2
+      await controller.addFolder(dirC.path); // scan 3
+      expect(controller.songs.length, 3);
+
+      // 发起第 4 次耗时扫描（包含 A/B/C）
+      final inflight = controller.scanLocalMusic();
+      await Future<void>.delayed(Duration.zero);
+
+      // 扫描途中连续移除 B 和 C
+      final removeB = controller.removeFolder(dirB.path);
+      final removeC = controller.removeFolder(dirC.path);
+
+      // 放行已过期的第 4 次扫描
+      firstScanGate.complete();
+      await Future.wait([inflight, removeB, removeC]);
+
+      // 最终列表必须严格匹配仅剩的 dirA（1 首歌，无残留）
+      expect(controller.customFolders, [dirA.absolute.path]);
+      expect(controller.songs.length, 1);
+      expect(controller.songs.single.id, '${dirA.absolute.path}/song.mp3');
+    },
+  );
+}

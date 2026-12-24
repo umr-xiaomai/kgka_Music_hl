@@ -17,6 +17,12 @@ class RadioPage extends StatelessWidget {
   final MusicApi api;
   final PlayerController player;
 
+  @visibleForTesting
+  static void resetCacheForTest() {
+    _RadioSectionState._cachedData = null;
+    _RadioSectionState._inFlightFuture = null;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Stack(
@@ -62,7 +68,8 @@ class _RadioSection extends StatefulWidget {
 }
 
 class _RadioSectionState extends State<_RadioSection> {
-  static Future<_RadioData>? _cachedFuture;
+  static _RadioData? _cachedData;
+  static Future<_RadioData>? _inFlightFuture;
 
   late Future<_RadioData> _future;
   String? _loadingStationId;
@@ -70,7 +77,34 @@ class _RadioSectionState extends State<_RadioSection> {
   @override
   void initState() {
     super.initState();
-    _future = _cachedFuture ??= _load();
+    _future = _startLoad();
+  }
+
+  Future<_RadioData> _startLoad({bool forceRefresh = false}) {
+    if (!forceRefresh) {
+      final cached = _cachedData;
+      if (cached != null) return Future<_RadioData>.value(cached);
+      final inFlight = _inFlightFuture;
+      if (inFlight != null) return inFlight;
+    }
+    late final Future<_RadioData> tracked;
+    tracked = _load().then(
+      (data) {
+        _cachedData = data;
+        if (identical(_inFlightFuture, tracked)) {
+          _inFlightFuture = null;
+        }
+        return data;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (identical(_inFlightFuture, tracked)) {
+          _inFlightFuture = null;
+        }
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+    _inFlightFuture = tracked;
+    return tracked;
   }
 
   Future<_RadioData> _load() async {
@@ -107,12 +141,15 @@ class _RadioSectionState extends State<_RadioSection> {
   }
 
   Future<void> _refresh() async {
-    final future = _load();
-    _cachedFuture = future;
+    final future = _startLoad(forceRefresh: true);
     setState(() {
       _future = future;
     });
-    await future;
+    try {
+      await future;
+    } catch (_) {
+      // 错误状态交由 FutureBuilder 展示，不向 VoidCallback 抛出未捕获异常。
+    }
   }
 
   Future<void> _playStation(FmStation station) async {

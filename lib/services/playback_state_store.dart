@@ -7,6 +7,14 @@ import '../models/music_models.dart';
 import '../models/playback_state.dart';
 import 'file_cache_store.dart';
 
+typedef _RawQueue = ({
+  String? file,
+  Object? backup,
+  Object? queue,
+  Object? song,
+  Object? mode,
+});
+
 typedef PlaybackSnapshot = ({
   PlaybackMode? mode,
   List<Song> queue,
@@ -91,8 +99,7 @@ class PlaybackStateStore {
     return null;
   }
 
-  static Object? _legacyJson(SharedPreferences prefs, String key) {
-    final raw = prefs.get(key);
+  static Object? _legacyJson(Object? raw) {
     if (raw is! String || raw.isEmpty) return null;
     try {
       return jsonDecode(raw);
@@ -103,18 +110,34 @@ class PlaybackStateStore {
 
   Future<PlaybackSnapshot> readQueue() async {
     final prefs = await SharedPreferences.getInstance();
-    final file = _snapshot(await _files.readString(_stateKey));
-    final backup = _snapshot(prefs.get(_stateKey));
+    final raw = (
+      file: await _files.readString(_stateKey),
+      backup: prefs.get(_stateKey),
+      queue: prefs.get(_queueKey),
+      song: prefs.get(_currentSongKey),
+      mode: prefs.get(_playbackModeKey),
+    );
+    // 一次传入原始字符串，连同旧格式回退和歌曲构造一起在后台完成。
+    for (final value in [raw.file, raw.backup, raw.queue]) {
+      if (value is String && value.length >= 128 * 1024) {
+        return compute(_decodeQueue, raw);
+      }
+    }
+    return _decodeQueue(raw);
+  }
+
+  static PlaybackSnapshot _decodeQueue(_RawQueue raw) {
+    final file = _snapshot(raw.file);
+    final backup = _snapshot(raw.backup);
     final pending = backup?[_fallbackId];
     final useFile =
         file != null && (pending == null || pending == file[_fallbackId]);
     final snapshot = useFile ? file : backup;
-    final mode =
-        asString(snapshot?['mode']) ?? prefs.getString(_playbackModeKey);
-    final queue = snapshot?['queue'] ?? _legacyJson(prefs, _queueKey);
+    final mode = asString(snapshot?['mode']) ?? raw.mode;
+    final queue = snapshot?['queue'] ?? _legacyJson(raw.queue);
     final song = snapshot != null && snapshot.containsKey('currentSong')
         ? snapshot['currentSong']
-        : _legacyJson(prefs, _currentSongKey);
+        : _legacyJson(raw.song);
     return (
       mode: PlaybackMode.values.where((e) => e.name == mode).firstOrNull,
       queue: asList(queue)
@@ -129,6 +152,15 @@ class PlaybackStateStore {
     );
   }
 
+  // 仅保留上次来源。浅拷贝可检测调用者原地增删、换序及同 hash 的元数据替换。
+  List<Song> _encodedSongs = const [];
+  String _encodedSource = '[]';
+
+  Future<void> _queueWrites = Future.value();
+
+  static String _encodeSource(List<Song> songs) =>
+      jsonEncode(songs.map((s) => s.toCache()).toList());
+
   /// 返回是否成功写到独立文件。偏好回退时不得清理旧记录。
   Future<bool> writeQueue({
     required PlaybackMode mode,
@@ -137,14 +169,42 @@ class PlaybackStateStore {
     required QueueOrigin? origin,
     Map<String, dynamic>? navigation,
   }) async {
-    final snapshot = jsonEncode({
+    final header = jsonEncode({
       'mode': mode.name,
       'navigation': ?navigation,
       'currentSong': song?.toCache(),
-      'queue': queue.map((s) => s.toCache()).toList(),
-      if (origin != null) 'origin': origin.toJson(),
     });
-    return _writeRecord(_stateKey, snapshot);
+    final source = listEquals(_encodedSongs, queue)
+        ? _encodedSongs
+        : List<Song>.of(queue, growable: false);
+    // 快照按调用顺序交接文件与备用记录，防止慢速首次编码覆盖下一次切歌。
+    final pending = _queueWrites.then(
+      (_) => _writeSnapshot(header, source, origin),
+    );
+    _queueWrites = pending.then<void>((_) {}, onError: (Object _) {});
+    return pending;
+  }
+
+  Future<bool> _writeSnapshot(
+    String header,
+    List<Song> source,
+    QueueOrigin? origin,
+  ) async {
+    if (!listEquals(_encodedSongs, source)) {
+      _encodedSource = source.length >= 500
+          ? await compute(_encodeSource, source)
+          : _encodeSource(source);
+      _encodedSongs = source;
+    }
+    // 只拼接由 jsonEncode 生成的完整值，保留单文件原子写入和既有字段顺序。
+    final snapshot = [
+      header.substring(0, header.length - 1),
+      ',"queue":',
+      _encodedSource,
+      if (origin != null) ...[',"origin":', jsonEncode(origin.toJson())],
+      '}',
+    ].join();
+    return _writeRecord(_stateKey, snapshot, flush: true);
   }
 
   Future<Duration?> readPosition(String? songHash) async {
@@ -158,8 +218,8 @@ class PlaybackStateStore {
     return parseSavedPosition(stored ?? backup, songHash);
   }
 
-  Future<void> writePosition(String record) async {
-    await _writeRecord(_currentPositionKey, record);
+  Future<bool> writePosition(String record) {
+    return _writeRecord(_currentPositionKey, record, flush: false);
   }
 
   static Object? _recordId(Object? raw) {
@@ -172,7 +232,11 @@ class PlaybackStateStore {
     }
   }
 
-  Future<bool> _writeRecord(String key, String record) async {
+  Future<bool> _writeRecord(
+    String key,
+    String record, {
+    bool flush = false,
+  }) async {
     String tagged(Object id) {
       final value = jsonDecode(record) as Map<String, dynamic>;
       value[_fallbackId] = id;
@@ -185,6 +249,7 @@ class PlaybackStateStore {
     final wrote = await _files.writeString(
       key,
       pending == null ? record : tagged(pending),
+      flush: flush,
     );
     try {
       if (!wrote) {

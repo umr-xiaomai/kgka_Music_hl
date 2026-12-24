@@ -1,43 +1,89 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+
+import '../../services/cover_service.dart';
+import '../../services/netease_image_provider.dart';
+import 'artwork.dart';
 
 /// 从封面图提取代表色（偏向中间调的平均色），用于让卡片背景随封面变色。
 class CoverPalette {
   CoverPalette._();
 
-  static final Map<String, Future<Color?>> _cache = {};
+  static final LinkedHashMap<String, Future<Color?>> _cache = LinkedHashMap();
   static const _maxCacheEntries = 200;
 
   /// 提取封面主色；加载失败或不支持的地址返回 null。
-  static Future<Color?> colorFor(String? url) {
-    if (url == null || url.isEmpty || url.startsWith('content://')) {
+  static Future<Color?> colorFor(String? url, {int? thumbnailPixels}) {
+    if (url == null ||
+        url.isEmpty ||
+        (url.startsWith('content://') && thumbnailPixels == null)) {
       return Future.value(null);
     }
-    if (_cache.length > _maxCacheEntries) {
-      _cache.clear();
+    final hit = _cache.remove(url);
+    if (hit != null) {
+      _cache[url] = hit;
+      return hit;
     }
-    return _cache.putIfAbsent(url, () => _extract(url));
+    late final Future<Color?> future;
+    future = _extract(url, thumbnailPixels).then((color) {
+      if (color == null && identical(_cache[url], future)) {
+        // 瞬时网络/解码失败不永久缓存 null，允许后续重试。
+        _cache.remove(url);
+      }
+      return color;
+    });
+    _cache[url] = future;
+    while (_cache.length > _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    return future;
   }
 
-  static Future<Color?> _extract(String url) {
+  static ImageProvider _baseProvider(String url) {
+    if (!kIsWeb && url.startsWith('file://')) {
+      return FileImage(File.fromUri(Uri.parse(url)));
+    }
+    final resolved = CoverService.sized(url, 64) ?? url;
+    if (CoverService.isNeteaseImage(resolved)) {
+      return NeteaseImageProvider(resolved);
+    }
+    return NetworkImage(resolved);
+  }
+
+  static Future<Color?> _extract(String url, int? thumbnailPixels) {
     final completer = Completer<Color?>();
     // 只取 64px 缩略图做取色：避免为了一张卡片的主色解码整张原图，
     // 否则封面较大时会占满图片缓存并造成掉帧。
-    final provider = ResizeImage(
-      NetworkImage(url),
-      width: 64,
-      height: 64,
-      policy: ResizeImagePolicy.fit,
-    );
-    final stream = provider.resolve(const ImageConfiguration());
+    final ImageStream stream;
+    try {
+      final provider = thumbnailPixels != null
+          ? Artwork.provider(url, thumbnailPixels, thumbnailPixels)
+          : ResizeImage(
+              _baseProvider(url),
+              width: 64,
+              height: 64,
+              policy: ResizeImagePolicy.fit,
+            );
+      stream = provider.resolve(const ImageConfiguration());
+    } catch (_) {
+      return Future<Color?>.value(null);
+    }
     late final ImageStreamListener listener;
 
     listener = ImageStreamListener(
       (info, _) async {
+        // ImageStreamCompleter 已为每个监听器提供独立克隆的 ImageInfo 句柄，
+        // 直接接管并在读取完成后释放，避免重复 clone() 造成句柄泄漏。
         stream.removeListener(listener);
-        if (completer.isCompleted) return;
+        if (completer.isCompleted) {
+          info.dispose();
+          return;
+        }
         try {
           final image = info.image;
           final width = image.width;
@@ -92,6 +138,8 @@ class CoverPalette {
           );
         } catch (_) {
           if (!completer.isCompleted) completer.complete(null);
+        } finally {
+          info.dispose();
         }
       },
       onError: (_, _) {

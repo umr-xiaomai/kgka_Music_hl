@@ -15,8 +15,7 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:minWidth="200dp"
-        android:maxWidth="320dp">
+        android:minWidth="200dp">
 
         <LinearLayout
             android:id="@+id/lyrics_container"
@@ -29,13 +28,13 @@
             <com.hoilai.mm.music.KaraokeTextView
                 android:id="@+id/tv_current_lyric"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:maxLines="2" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/tv_next_lyric"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:maxWidth="280dp"
                 android:layout_marginTop="3dp"
                 android:text=""
                 android:textColor="#99FFFFFF"

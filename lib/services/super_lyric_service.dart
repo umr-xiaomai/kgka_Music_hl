@@ -30,21 +30,54 @@ class SuperLyricWordData {
 /// 仅在 Android 平台生效，非 Android 平台的所有操作均为安全的 no-op。
 class SuperLyricService {
   static const _channel = MethodChannel('kgka_music_hl/super_lyric');
+  static const List<Duration> _retryDelays = <Duration>[
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+    Duration(seconds: 60),
+    Duration(minutes: 5),
+    Duration(minutes: 15),
+  ];
 
   bool _registered = false;
+  bool _pluginMissing = false;
+  int _failedRegisterAttempts = 0;
+  DateTime? _nextRegisterAttemptAt;
+  Future<bool>? _registering;
 
   /// 是否为支持的平台（仅 Android）。
   static bool get isSupportedPlatform {
     return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   }
 
+  /// 重置注册失败退避（如应用重新回到前台时），允许模块后来启用后自愈。
+  void resetRetryBackoff() {
+    if (_registered || _pluginMissing) return;
+    _failedRegisterAttempts = 0;
+    _nextRegisterAttemptAt = null;
+  }
+
+  bool _canAttemptRegister() {
+    if (_pluginMissing) return false;
+    final next = _nextRegisterAttemptAt;
+    return next == null || !DateTime.now().isBefore(next);
+  }
+
+  void _recordRegisterFailure() {
+    final index = _failedRegisterAttempts.clamp(0, _retryDelays.length - 1);
+    _nextRegisterAttemptAt = DateTime.now().add(_retryDelays[index]);
+    if (_failedRegisterAttempts < _retryDelays.length) {
+      _failedRegisterAttempts++;
+    }
+  }
+
   /// 检查 SuperLyric 系统服务是否可用（即 SuperLyric Xposed 模块是否安装并激活）。
   Future<bool> isAvailable() async {
-    if (!isSupportedPlatform) return false;
+    if (!isSupportedPlatform || _pluginMissing) return false;
     try {
       final result = await _channel.invokeMethod<bool>('isAvailable');
       return result ?? false;
     } on MissingPluginException {
+      _pluginMissing = true;
       return false;
     } catch (_) {
       return false;
@@ -54,20 +87,40 @@ class SuperLyricService {
   /// 注册为 SuperLyric 发布者（应用启动时调用一次即可）。
   ///
   /// 返回是否注册成功。未安装 SuperLyric 模块时返回 false，不会抛错。
-  /// 失败不会缓存结果——之后每次调用都会重新尝试（启动时系统服务可能未就绪）。
-  Future<bool> registerPublisher() async {
-    if (!isSupportedPlatform) return false;
-    if (_registered) return true;
+  /// 失败后按指数退避冷却，避免普通设备每句歌词高频发无效通道调用，
+  /// 同时仍保留启动阶段服务晚就绪或回前台后的自愈能力。
+  Future<bool> registerPublisher() {
+    if (!isSupportedPlatform || _pluginMissing) return Future.value(false);
+    if (_registered) return Future.value(true);
+    final inflight = _registering;
+    if (inflight != null) return inflight;
+    final future = _doRegisterPublisher();
+    _registering = future;
+    future.whenComplete(() {
+      if (identical(_registering, future)) _registering = null;
+    });
+    return future;
+  }
+
+  Future<bool> _doRegisterPublisher() async {
     try {
       final result = await _channel.invokeMethod<bool>('registerPublisher');
       final ok = result ?? false;
       _registered = ok;
+      if (ok) {
+        _failedRegisterAttempts = 0;
+        _nextRegisterAttemptAt = null;
+      } else {
+        _recordRegisterFailure();
+      }
       debugPrint('[SuperLyric] registerPublisher -> $ok');
       return ok;
     } on MissingPluginException {
+      _pluginMissing = true;
       debugPrint('[SuperLyric] registerPublisher: MissingPluginException');
       return false;
     } catch (e) {
+      _recordRegisterFailure();
       debugPrint('[SuperLyric] registerPublisher failed: $e');
       return false;
     }
@@ -80,7 +133,7 @@ class SuperLyricService {
       await _channel.invokeMethod<void>('unregisterPublisher');
       _registered = false;
     } on MissingPluginException {
-      // ignore
+      _pluginMissing = true;
     } catch (_) {
       // ignore
     }
@@ -97,10 +150,17 @@ class SuperLyricService {
     required LyricLine line,
     Duration? lineEndTime,
   }) async {
-    // 只按平台门控；注册状态交给下方自愈块处理。
-    // ⚠️ 不能在这里写 `|| !_registered` 提前返回，否则下方自愈注册
-    // 变成不可达死代码，注册失败过的会话将永远发不出歌词。
     if (!isSupportedPlatform) return;
+    if (!_registered) {
+      // 冷却期内直接短路，避免未安装 SuperLyric 的设备每句歌词都构造逐字表并发起 IPC。
+      if (!_canAttemptRegister()) return;
+      // 自愈：启动时注册可能因系统服务未就绪而失败，冷却到期后补注册一次。
+      final ok = await registerPublisher();
+      if (!ok) {
+        debugPrint('[SuperLyric] sendLyric skipped: not registered');
+        return;
+      }
+    }
     final int endMs;
     if (lineEndTime != null) {
       endMs = lineEndTime.inMilliseconds;
@@ -123,18 +183,9 @@ class SuperLyricService {
           startTime: Duration(milliseconds: start),
           endTime: Duration(milliseconds: start + w.duration.inMilliseconds),
         ).toMap();
-      }).toList();
+      }).toList(growable: false);
     } else {
       words = const [];
-    }
-
-    if (!_registered) {
-      // 自愈：启动时注册可能因系统服务未就绪而失败，这里补注册一次。
-      final ok = await registerPublisher();
-      if (!ok) {
-        debugPrint('[SuperLyric] sendLyric skipped: not registered');
-        return;
-      }
     }
 
     try {
@@ -150,6 +201,7 @@ class SuperLyricService {
         'words': words,
       });
     } on MissingPluginException {
+      _pluginMissing = true;
       debugPrint('[SuperLyric] sendLyric: MissingPluginException');
     } catch (e) {
       // 失败不影响正常播放，但打印日志方便排查
@@ -159,14 +211,12 @@ class SuperLyricService {
 
   /// 发送播放停止/暂停事件。
   Future<void> sendStop() async {
-    if (!isSupportedPlatform) return;
-    if (!_registered) {
-      final ok = await registerPublisher();
-      if (!ok) return;
-    }
+    // 从未成功注册为发布者时没有需要清除的状态栏歌词，不触发补注册 IPC。
+    if (!isSupportedPlatform || !_registered) return;
     try {
       await _channel.invokeMethod<void>('sendStop');
     } on MissingPluginException {
+      _pluginMissing = true;
       debugPrint('[SuperLyric] sendStop: MissingPluginException');
     } catch (e) {
       debugPrint('[SuperLyric] sendStop failed: $e');

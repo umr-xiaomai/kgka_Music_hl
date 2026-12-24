@@ -11,15 +11,18 @@ import 'package:kgka_music_hl/services/cover_service.dart';
 /// 覆盖的是「网络问题要重试、歌曲没封面不重试」这条区分——早期实现把两者
 /// 混为一谈并写负缓存，导致网络抖动一次后该歌曲永久没有封面。
 
-Song _song({String id = '111', String? coverUrl, SongSource source = SongSource.netease}) =>
-    Song(
-      id: id,
-      title: '测试',
-      artist: '测试',
-      hash: 'HASH$id',
-      coverUrl: coverUrl,
-      source: source,
-    );
+Song _song({
+  String id = '111',
+  String? coverUrl,
+  SongSource source = SongSource.netease,
+}) => Song(
+  id: id,
+  title: '测试',
+  artist: '测试',
+  hash: 'HASH$id',
+  coverUrl: coverUrl,
+  source: source,
+);
 
 http.Response _json(Object body, {int status = 200}) => http.Response(
   jsonEncode(body),
@@ -38,7 +41,9 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      final url = await service.resolve(_song(coverUrl: 'https://x/a.jpg'));
+      final url = await service.resolveForPlayback(
+        _song(coverUrl: 'https://x/a.jpg'),
+      );
       expect(url, 'https://x/a.jpg');
       expect(calls, 0);
     });
@@ -52,7 +57,9 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      final url = await service.resolve(_song(source: SongSource.kugou));
+      final url = await service.resolveForPlayback(
+        _song(source: SongSource.kugou),
+      );
       expect(url, isNull);
       expect(calls, 0);
     });
@@ -74,7 +81,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      final url = await service.resolve(_song());
+      final url = await service.resolveForPlayback(_song());
       expect(url, 'https://p1.music.126.net/cover.jpg');
       expect(calls, 1);
     });
@@ -95,8 +102,8 @@ void main() {
         retryBaseDelay: Duration.zero,
       );
       final song = _song();
-      await service.resolve(song);
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
+      await service.resolveForPlayback(song);
       expect(calls, 1);
       expect(service.resolveSync(song), 'https://p1.music.126.net/cover.jpg');
     });
@@ -112,7 +119,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      final url = await service.resolve(_song());
+      final url = await service.resolveForPlayback(_song());
       expect(url, isNull);
       expect(calls, 1, reason: '歌曲没封面重试多少次都一样');
     });
@@ -132,7 +139,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      expect(await service.resolve(_song()), isNull);
+      expect(await service.resolveForPlayback(_song()), isNull);
       expect(calls, 1);
     });
 
@@ -146,8 +153,8 @@ void main() {
         retryBaseDelay: Duration.zero,
       );
       final song = _song();
-      await service.resolve(song);
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
+      await service.resolveForPlayback(song);
       expect(calls, 1);
       expect(service.isKnownMissingCover(song), isTrue);
     });
@@ -160,7 +167,7 @@ void main() {
       final song = _song();
       // 补取之前：不认为已确认缺封面。
       expect(service.isKnownMissingCover(song), isFalse);
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
       expect(service.isKnownMissingCover(song), isTrue);
       expect(service.resolveSync(song), isNull);
     });
@@ -176,7 +183,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      expect(await service.resolve(_song()), isNull);
+      expect(await service.resolveForPlayback(_song()), isNull);
       expect(calls, CoverService.maxAttempts);
     });
 
@@ -189,7 +196,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      expect(await service.resolve(_song()), isNull);
+      expect(await service.resolveForPlayback(_song()), isNull);
       expect(calls, CoverService.maxAttempts);
     });
 
@@ -202,7 +209,7 @@ void main() {
         }),
         retryBaseDelay: Duration.zero,
       );
-      expect(await service.resolve(_song()), isNull);
+      expect(await service.resolveForPlayback(_song()), isNull);
       expect(calls, CoverService.maxAttempts);
     });
 
@@ -216,9 +223,9 @@ void main() {
         retryBaseDelay: Duration.zero,
       );
       final song = _song();
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
       final first = calls;
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
       expect(calls, greaterThan(first), reason: '网络失败必须能再试');
       expect(service.isKnownMissingCover(song), isFalse);
     });
@@ -240,13 +247,67 @@ void main() {
         retryBaseDelay: Duration.zero,
       );
       final song = _song();
-      expect(await service.resolve(song), 'https://p1.music.126.net/ok.jpg');
+      expect(
+        await service.resolveForPlayback(song),
+        'https://p1.music.126.net/ok.jpg',
+      );
       expect(calls, 3);
       // 已缓存：不再请求。
       final before = calls;
-      await service.resolve(song);
+      await service.resolveForPlayback(song);
       expect(calls, before);
     });
+  });
+
+  test('业务拒绝和限流不会自动重试或记作缺图', () async {
+    var calls = 0;
+    final service = CoverService(
+      client: MockClient((_) async {
+        calls++;
+        if (calls == 1) return _json({'code': -460});
+        if (calls == 2) return _json({}, status: 429);
+        return _json({
+          'songs': [
+            {
+              'al': {'picUrl': 'https://x/ok'},
+            },
+          ],
+        });
+      }),
+      retryBaseDelay: Duration.zero,
+    );
+    final song = _song();
+    expect(await service.resolveForPlayback(song), isNull);
+    expect(await service.resolveForPlayback(song), isNull);
+    expect(service.isKnownMissingCover(song), isFalse);
+    expect(await service.resolveForPlayback(song), 'https://x/ok');
+    expect(calls, 3);
+  });
+
+  test('列表不启动退避，和播放页同时补图时复用首个请求', () async {
+    var calls = 0;
+    final service = CoverService(
+      client: MockClient((_) async {
+        calls++;
+        if (calls == 1) return _json({}, status: 503);
+        return _json({
+          'songs': [
+            {
+              'al': {'picUrl': 'https://x/ok'},
+            },
+          ],
+        });
+      }),
+      retryBaseDelay: Duration.zero,
+    );
+    final song = _song();
+    final list = service.resolve(song);
+    final foreground = service.resolveForPlayback(song);
+    final background = service.resolveForPlayback(song);
+    expect(await list, isNull);
+    expect(await foreground, 'https://x/ok');
+    expect(await background, 'https://x/ok');
+    expect(calls, 2);
   });
 
   group('isKnownMissingCover', () {

@@ -58,7 +58,11 @@ class RetryableNetworkImage extends StatelessWidget {
 
     if (CoverService.isNeteaseImage(resolvedUrl)) {
       return Image(
-        image: NeteaseImageProvider(resolvedUrl),
+        image: ResizeImage.resizeIfNeeded(
+          cacheWidth,
+          cacheHeight,
+          NeteaseImageProvider(resolvedUrl),
+        ),
         fit: fit,
         width: width,
         height: height,

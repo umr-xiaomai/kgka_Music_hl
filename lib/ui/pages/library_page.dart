@@ -10,7 +10,9 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../../services/playback_history_service.dart';
 import '../widgets/artwork.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import '../widgets/import_playlist_sheet.dart';
 import 'cloud_drive_page.dart';
@@ -25,7 +27,7 @@ import '../../controllers/local_music_controller.dart';
 import '../../core/pinyin_utils.dart';
 
 /// 歌单排序模式。
-enum _PlaylistSortMode { defaultOrder, byName, bySongCount, byCreatedTime }
+enum _PlaylistSortMode { defaultOrder, byName, bySongCount }
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({
@@ -59,34 +61,43 @@ class _LibraryPageState extends State<LibraryPage> {
   // 歌单排序模式
   _PlaylistSortMode _sortMode = _PlaylistSortMode.defaultOrder;
 
-  // 多选管理状态
+  // 多选管理状态（按稳定歌单标识而非可变列表下标追踪选中项）
   bool _multiSelectMode = false;
   bool _deletingPlaylists = false;
-  final Set<int> _selectedIndices = {};
+  final Set<String> _selectedPlaylistKeys = {};
   String _selectedSection = 'created'; // 'created' | 'collected' | 'albums'
 
-  // 「最近」卡片探出的封面：取播放历史第一首歌。
+  String _playlistKey(PlaylistSummary playlist) {
+    final listId = playlist.listId?.trim();
+    if (listId != null && listId.isNotEmpty) return 'list:$listId';
+    return 'id:${playlist.id.trim()}';
+  }
+
+  // 「最近」卡片探出的封面：取播放历史第一首歌，由历史落盘/清空事件驱动刷新。
   String? _recentCoverUrl;
-  String? _lastPlayerHash;
 
   @override
   void initState() {
     super.initState();
-    _lastPlayerHash = widget.player.currentSong?.hash;
-    widget.player.addListener(_onPlayerChanged);
+    PlaybackHistoryService.revision.addListener(_onHistoryChanged);
     _loadRecentCover();
   }
 
   @override
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      _loadRecentCover();
+    }
+  }
+
+  @override
   void dispose() {
-    widget.player.removeListener(_onPlayerChanged);
+    PlaybackHistoryService.revision.removeListener(_onHistoryChanged);
     super.dispose();
   }
 
-  void _onPlayerChanged() {
-    final hash = widget.player.currentSong?.hash;
-    if (hash == _lastPlayerHash) return;
-    _lastPlayerHash = hash;
+  void _onHistoryChanged() {
     _loadRecentCover();
   }
 
@@ -162,7 +173,6 @@ class _LibraryPageState extends State<LibraryPage> {
         final sorted = List<PlaylistSummary>.of(playlists);
         sorted.sort((a, b) => (b.songCount ?? 0).compareTo(a.songCount ?? 0));
         return sorted;
-      case _PlaylistSortMode.byCreatedTime:
       case _PlaylistSortMode.defaultOrder:
         return playlists;
     }
@@ -173,7 +183,6 @@ class _LibraryPageState extends State<LibraryPage> {
       _PlaylistSortMode.defaultOrder => '默认排序',
       _PlaylistSortMode.byName => '按名称',
       _PlaylistSortMode.bySongCount => '按歌曲数',
-      _PlaylistSortMode.byCreatedTime => '按创建时间',
     };
   }
 
@@ -188,7 +197,6 @@ class _LibraryPageState extends State<LibraryPage> {
           (_PlaylistSortMode.defaultOrder, '默认排序'),
           (_PlaylistSortMode.byName, '按名称'),
           (_PlaylistSortMode.bySongCount, '按歌曲数'),
-          (_PlaylistSortMode.byCreatedTime, '按创建时间'),
         ];
         return SafeArea(
           child: Padding(
@@ -240,49 +248,67 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
-  void _enterMultiSelect(String section, int index) {
+  void _enterMultiSelect(String section, PlaylistSummary playlist) {
+    if (_deletingPlaylists) return;
+    if (playlist.isLikedPlaylist) {
+      Toast.info('「我喜欢」歌单不支持删除');
+      return;
+    }
     setState(() {
       _selectedSection = section;
       _multiSelectMode = true;
-      _selectedIndices
+      _selectedPlaylistKeys
         ..clear()
-        ..add(index);
+        ..add(_playlistKey(playlist));
     });
   }
 
-  void _toggleSelected(int index) {
+  void _toggleSelected(PlaylistSummary playlist) {
+    if (_deletingPlaylists) return;
+    if (playlist.isLikedPlaylist) {
+      Toast.info('「我喜欢」歌单不支持删除');
+      return;
+    }
+    final key = _playlistKey(playlist);
     setState(() {
-      if (_selectedIndices.contains(index)) {
-        _selectedIndices.remove(index);
-        if (_selectedIndices.isEmpty) {
+      if (_selectedPlaylistKeys.contains(key)) {
+        _selectedPlaylistKeys.remove(key);
+        if (_selectedPlaylistKeys.isEmpty) {
           _multiSelectMode = false;
         }
       } else {
-        _selectedIndices.add(index);
+        _selectedPlaylistKeys.add(key);
       }
     });
   }
 
   void _exitMultiSelect() {
+    if (_deletingPlaylists) return;
     setState(() {
       _multiSelectMode = false;
-      _selectedIndices.clear();
+      _selectedPlaylistKeys.clear();
     });
   }
 
   Future<void> _deleteSelected(List<PlaylistSummary> currentList) async {
     if (_deletingPlaylists) return;
-    final targets = _selectedIndices
-        .where((i) => i >= 0 && i < currentList.length)
-        .map((i) => currentList[i])
+    final account = widget.auth.accountGeneration;
+    final targets = currentList
+        .where(
+          (playlist) =>
+              !playlist.isLikedPlaylist &&
+              _selectedPlaylistKeys.contains(_playlistKey(playlist)),
+        )
         .toList();
     if (targets.isEmpty) return;
 
+    final previewTitles = targets.take(5).map((p) => '「${p.title}」').join('、');
+    final suffix = targets.length > 5 ? ' 等 ${targets.length} 个歌单' : '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除歌单'),
-        content: Text('确定要删除选中的 ${targets.length} 个歌单吗？'),
+        content: Text('确定要删除以下 ${targets.length} 个歌单吗？\n$previewTitles$suffix'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -298,19 +324,29 @@ class _LibraryPageState extends State<LibraryPage> {
     if (confirmed != true) return;
 
     if (!mounted || _deletingPlaylists) return;
-    _deletingPlaylists = true;
+    setState(() => _deletingPlaylists = true);
     var removed = 0;
     try {
       for (final playlist in targets) {
+        if (!mounted ||
+            widget.auth.accountGeneration != account ||
+            !widget.auth.isLoggedIn) {
+          break;
+        }
         try {
           await widget.auth.deleteOrUncollectPlaylist(playlist);
+          if (widget.auth.accountGeneration != account) break;
           if (widget.auth.errorMessage == null) removed++;
         } catch (_) {
           // 此项未确认，继续处理其他已选歌单。
         }
       }
     } finally {
-      _deletingPlaylists = false;
+      if (mounted) {
+        setState(() => _deletingPlaylists = false);
+      } else {
+        _deletingPlaylists = false;
+      }
     }
     if (!mounted) return;
     if (removed < targets.length) {
@@ -321,18 +357,48 @@ class _LibraryPageState extends State<LibraryPage> {
     _exitMultiSelect();
   }
 
+  Object _authLibrarySignature() {
+    final auth = widget.auth;
+    return (
+      auth.isLoggedIn,
+      auth.isRestoring,
+      auth.isLoading,
+      auth.profile?.nickname,
+      auth.profile?.avatarUrl,
+      auth.vipInfo?.hasActiveVip,
+      auth.vipInfo?.displayLabel,
+      auth.vipInfo?.primaryEndTime,
+      auth.likedCount,
+      auth.playlists.length,
+      Object.hashAll(
+        auth.playlists.map(
+          (p) => Object.hash(
+            p.id,
+            p.title,
+            p.songCount,
+            p.coverUrl,
+            p.isCreatedPlaylist,
+            p.isCollectedAlbum,
+            p.isLikedPlaylist,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
         SafeArea(
           bottom: false,
-          child: AnimatedBuilder(
+          child: ListenableSelector<Object>(
             // downloads / localMusic 仅在快捷卡片内使用（那里各自有局部
-            // AnimatedBuilder），不再整页监听：批量下载或扫描本地音乐时
-            // 避免整个歌单列表跟着频繁重建。
-            animation: widget.auth,
-            builder: (context, _) {
+            // 选择器），auth 也仅在资料/歌单/收藏数变化时刷新，避免单曲
+            // 乐观收藏态或下载进度触发整个歌单列表频繁重建。
+            listenable: widget.auth,
+            selector: _authLibrarySignature,
+            builder: (context, _, _) {
               final created = widget.auth.createdPlaylists;
               final collected = widget.auth.collectedPlaylists;
               final albums = widget.auth.collectedAlbums;
@@ -340,7 +406,8 @@ class _LibraryPageState extends State<LibraryPage> {
               final sortedCollected = _sortedPlaylists(collected);
               final sortedAlbums = _sortedPlaylists(albums);
 
-              return CustomScrollView(
+              final scrollView = CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
                   // 1. 顶部 Header
                   SliverToBoxAdapter(
@@ -470,42 +537,62 @@ class _LibraryPageState extends State<LibraryPage> {
                             icon: const Icon(Icons.add_rounded, size: 20),
                             visualDensity: VisualDensity.compact,
                             tooltip: '新建歌单',
-                            onPressed: _showCreatePlaylistDialog,
+                            onPressed: _multiSelectMode || _deletingPlaylists
+                                ? null
+                                : _showCreatePlaylistDialog,
                           ),
                           if (created.isNotEmpty)
                             IconButton(
                               icon: const Icon(Icons.sort_rounded, size: 19),
                               visualDensity: VisualDensity.compact,
                               tooltip: _sortModeLabel,
-                              onPressed: () => _showSortSheet(context),
+                              onPressed: _multiSelectMode || _deletingPlaylists
+                                  ? null
+                                  : () => _showSortSheet(context),
                             ),
                         ],
                         child: _multiSelectMode && _selectedSection == 'created'
-                            ? Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _MultiSelectBar(
-                                    selectedCount: _selectedIndices.length,
-                                    onCancel: _exitMultiSelect,
-                                    onDelete: () =>
-                                        _deleteSelected(sortedCreated),
-                                  ),
-                                  _PlaylistGroup(
-                                    playlists: sortedCreated,
-                                    multiSelectMode: true,
-                                    selectedIndices: _selectedIndices,
-                                    onOpen: _openPlaylist,
-                                    onTapInMultiSelect: _toggleSelected,
-                                  ),
-                                ],
+                            ? Builder(
+                                builder: (context) {
+                                  final activeSelectedCount = sortedCreated
+                                      .where(
+                                        (p) =>
+                                            !p.isLikedPlaylist &&
+                                            _selectedPlaylistKeys.contains(
+                                              _playlistKey(p),
+                                            ),
+                                      )
+                                      .length;
+                                  return Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _MultiSelectBar(
+                                        selectedCount: activeSelectedCount,
+                                        deleting: _deletingPlaylists,
+                                        onCancel: _exitMultiSelect,
+                                        onDelete: () =>
+                                            _deleteSelected(sortedCreated),
+                                      ),
+                                      _PlaylistGroup(
+                                        playlists: sortedCreated,
+                                        multiSelectMode: true,
+                                        selectedKeys: _selectedPlaylistKeys,
+                                        keyFor: _playlistKey,
+                                        onOpen: _openPlaylist,
+                                        onTapInMultiSelect: _toggleSelected,
+                                      ),
+                                    ],
+                                  );
+                                },
                               )
                             : (sortedCreated.isEmpty
                                   ? const _EmptyGroup()
                                   : _PlaylistGroup(
                                       playlists: sortedCreated,
+                                      keyFor: _playlistKey,
                                       onOpen: _openPlaylist,
-                                      onLongPress: (i) =>
-                                          _enterMultiSelect('created', i),
+                                      onLongPress: (playlist) =>
+                                          _enterMultiSelect('created', playlist),
                                     )),
                       ),
                     ),
@@ -589,6 +676,10 @@ class _LibraryPageState extends State<LibraryPage> {
                     child: SizedBox(height: AppLayout.mobileChromeHeight + 14),
                   ),
                 ],
+              );
+              return RefreshIndicator(
+                onRefresh: widget.auth.refreshLibrary,
+                child: scrollView,
               );
             },
           ),
@@ -745,7 +836,7 @@ class _UserProfileHeader extends StatelessWidget {
           if (auth.isLoggedIn)
             IconButton(
               tooltip: '同步个人信息',
-              onPressed: auth.isLoading ? null : () => auth.refreshProfile(),
+              onPressed: auth.isLoading ? null : auth.refreshUserInfo,
               icon: auth.isLoading
                   ? const SizedBox.square(
                       dimension: 20,
@@ -817,15 +908,19 @@ class _LibraryQuickGrid extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: AnimatedBuilder(
-                  animation: localMusic,
-                  builder: (context, _) => _QuickHubTile(
-                    icon: Icons.computer_rounded,
-                    title: '本地',
-                    subtitle: '${localMusic.songs.length} 首',
+                child: ListenableSelector<({int count, String? coverUrl})>(
+                  listenable: localMusic,
+                  selector: () => (
+                    count: localMusic.songs.length,
                     coverUrl: localMusic.songs.isEmpty
                         ? null
                         : localMusic.songs.first.coverUrl,
+                  ),
+                  builder: (context, summary, _) => _QuickHubTile(
+                    icon: Icons.computer_rounded,
+                    title: '本地',
+                    subtitle: '${summary.count} 首',
+                    coverUrl: summary.coverUrl,
                     accent: const Color(0xFF00B8A9),
                     onTap: onOpenLocal,
                   ),
@@ -833,15 +928,24 @@ class _LibraryQuickGrid extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: AnimatedBuilder(
-                  animation: downloads,
-                  builder: (context, _) => _QuickHubTile(
+                child: ListenableSelector<({int count, String? coverUrl})>(
+                  listenable: downloads,
+                  selector: () {
+                    var count = 0;
+                    String? firstCover;
+                    for (final entry in downloads.downloadEntries) {
+                      if (entry.status == DownloadStatus.downloaded) {
+                        if (count == 0) firstCover = entry.song.coverUrl;
+                        count++;
+                      }
+                    }
+                    return (count: count, coverUrl: firstCover);
+                  },
+                  builder: (context, summary, _) => _QuickHubTile(
                     icon: Icons.download_done_rounded,
                     title: '已下载',
-                    subtitle: '${downloads.downloadedSongs.length} 首',
-                    coverUrl: downloads.downloadedSongs.isEmpty
-                        ? null
-                        : downloads.downloadedSongs.first.coverUrl,
+                    subtitle: '${summary.count} 首',
+                    coverUrl: summary.coverUrl,
                     accent: const Color(0xFF2E86FF),
                     onTap: onOpenDownloads,
                   ),
@@ -1240,11 +1344,13 @@ class _MultiSelectBar extends StatelessWidget {
     required this.selectedCount,
     required this.onCancel,
     required this.onDelete,
+    this.deleting = false,
   });
 
   final int selectedCount;
   final VoidCallback onCancel;
   final VoidCallback onDelete;
+  final bool deleting;
 
   @override
   Widget build(BuildContext context) {
@@ -1255,21 +1361,27 @@ class _MultiSelectBar extends StatelessWidget {
         children: [
           IconButton(
             tooltip: '取消',
-            onPressed: onCancel,
+            onPressed: deleting ? null : onCancel,
             icon: const Icon(Icons.close_rounded),
           ),
           Expanded(
             child: Text(
-              '已选中 $selectedCount 项',
+              deleting ? '正在删除...' : '已选中 $selectedCount 项',
               style: Theme.of(
                 context,
               ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
             ),
           ),
           FilledButton.tonalIcon(
-            onPressed: selectedCount > 0 ? onDelete : null,
-            icon: const Icon(Icons.delete_outline_rounded, size: 18),
-            label: const Text('删除'),
+            onPressed: !deleting && selectedCount > 0 ? onDelete : null,
+            icon: deleting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.delete_outline_rounded, size: 18),
+            label: Text(deleting ? '删除中' : '删除'),
             style: FilledButton.styleFrom(foregroundColor: colorScheme.error),
           ),
         ],
@@ -1318,7 +1430,8 @@ class _PlaylistGroup extends StatelessWidget {
     required this.playlists,
     required this.onOpen,
     this.multiSelectMode = false,
-    this.selectedIndices = const {},
+    this.selectedKeys = const {},
+    this.keyFor,
     this.onLongPress,
     this.onTapInMultiSelect,
   });
@@ -1326,9 +1439,16 @@ class _PlaylistGroup extends StatelessWidget {
   final List<PlaylistSummary> playlists;
   final void Function(PlaylistSummary) onOpen;
   final bool multiSelectMode;
-  final Set<int> selectedIndices;
-  final void Function(int index)? onLongPress;
-  final void Function(int index)? onTapInMultiSelect;
+  final Set<String> selectedKeys;
+  final String Function(PlaylistSummary)? keyFor;
+  final void Function(PlaylistSummary playlist)? onLongPress;
+  final void Function(PlaylistSummary playlist)? onTapInMultiSelect;
+
+  bool _isSelected(PlaylistSummary playlist) {
+    if (!multiSelectMode || playlist.isLikedPlaylist) return false;
+    final key = keyFor?.call(playlist) ?? playlist.id;
+    return selectedKeys.contains(key);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1349,16 +1469,19 @@ class _PlaylistGroup extends StatelessWidget {
         ),
         itemCount: playlists.length,
         itemBuilder: (context, i) {
+          final playlist = playlists[i];
           return AppPanel(
             padding: EdgeInsets.zero,
             child: _PlaylistRow(
-              playlist: playlists[i],
-              selected: multiSelectMode && selectedIndices.contains(i),
+              playlist: playlist,
+              selected: _isSelected(playlist),
               multiSelectMode: multiSelectMode,
               onTap: multiSelectMode
-                  ? () => onTapInMultiSelect?.call(i)
-                  : () => onOpen(playlists[i]),
-              onLongPress: () => onLongPress?.call(i),
+                  ? () => onTapInMultiSelect?.call(playlist)
+                  : () => onOpen(playlist),
+              onLongPress: onLongPress == null
+                  ? null
+                  : () => onLongPress!(playlist),
             ),
           );
         },
@@ -1372,12 +1495,14 @@ class _PlaylistGroup extends StatelessWidget {
           for (var i = 0; i < playlists.length; i++) ...[
             _PlaylistRow(
               playlist: playlists[i],
-              selected: multiSelectMode && selectedIndices.contains(i),
+              selected: _isSelected(playlists[i]),
               multiSelectMode: multiSelectMode,
               onTap: multiSelectMode
-                  ? () => onTapInMultiSelect?.call(i)
+                  ? () => onTapInMultiSelect?.call(playlists[i])
                   : () => onOpen(playlists[i]),
-              onLongPress: () => onLongPress?.call(i),
+              onLongPress: onLongPress == null
+                  ? null
+                  : () => onLongPress!(playlists[i]),
             ),
             if (i < playlists.length - 1)
               Divider(
@@ -1412,6 +1537,7 @@ class _PlaylistRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final selectable = !playlist.isLikedPlaylist;
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
@@ -1422,22 +1548,28 @@ class _PlaylistRow extends StatelessWidget {
             if (multiSelectMode)
               Padding(
                 padding: const EdgeInsets.only(right: 12),
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 150),
-                  child: selected
-                      ? Icon(
-                          Icons.check_circle_rounded,
-                          key: const ValueKey('checked'),
-                          size: 26,
-                          color: colorScheme.primary,
-                        )
-                      : Icon(
-                          Icons.radio_button_unchecked_rounded,
-                          key: const ValueKey('unchecked'),
-                          size: 26,
-                          color: colorScheme.outline,
-                        ),
-                ),
+                child: !selectable
+                    ? Icon(
+                        Icons.lock_outline_rounded,
+                        size: 22,
+                        color: colorScheme.outline.withValues(alpha: .6),
+                      )
+                    : AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 150),
+                        child: selected
+                            ? Icon(
+                                Icons.check_circle_rounded,
+                                key: const ValueKey('checked'),
+                                size: 26,
+                                color: colorScheme.primary,
+                              )
+                            : Icon(
+                                Icons.radio_button_unchecked_rounded,
+                                key: const ValueKey('unchecked'),
+                                size: 26,
+                                color: colorScheme.outline,
+                              ),
+                      ),
               )
             else
               Artwork(url: playlist.coverUrl, size: 44, borderRadius: 8),

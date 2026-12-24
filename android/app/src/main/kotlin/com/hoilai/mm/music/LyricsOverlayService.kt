@@ -28,13 +28,16 @@ class LyricsOverlayService : Service() {
         const val CHANNEL_ID = "kgka_music_hl.lyrics_overlay"
         const val NOTIFICATION_ID = 9001
 
+        const val ACTION_SHOW = "com.hoilai.mm.music.SHOW_LYRICS"
         const val ACTION_UPDATE_LYRICS = "com.hoilai.mm.music.UPDATE_LYRICS"
         const val ACTION_UPDATE_PLAY_STATE = "com.hoilai.mm.music.UPDATE_PLAY_STATE"
         const val ACTION_HIDE = "com.hoilai.mm.music.HIDE_LYRICS"
         const val ACTION_UPDATE_KARAOKE = "com.hoilai.mm.music.UPDATE_KARAOKE"
         const val ACTION_UPDATE_SETTINGS = "com.hoilai.mm.music.UPDATE_SETTINGS"
         const val ACTION_SET_APP_FOREGROUND = "com.hoilai.mm.music.SET_APP_FOREGROUND"
+        const val ACTION_UNLOCK = "com.hoilai.mm.music.UNLOCK_LYRICS"
         const val ACTION_VISIBILITY_CHANGED = "com.hoilai.mm.music.LYRICS_VISIBILITY_CHANGED"
+        const val ACTION_SETTINGS_CHANGED = "com.hoilai.mm.music.LYRICS_SETTINGS_CHANGED"
 
         const val EXTRA_CURRENT_LYRIC = "current_lyric"
         const val EXTRA_NEXT_LYRIC = "next_lyric"
@@ -63,15 +66,35 @@ class LyricsOverlayService : Service() {
         private const val KEY_BACKGROUND_COLOR = "background_color"
         private const val KEY_FONT_SIZE = "font_size"
 
-        fun isRunning(context: Context): Boolean {
-            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            @Suppress("DEPRECATION")
-            for (service in manager.getRunningServices(Int.MAX_VALUE)) {
-                if (LyricsOverlayService::class.java.name == service.service.className) {
-                    return true
-                }
-            }
-            return false
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isOverlayShowing: Boolean = false
+            private set
+
+        fun isRunning(context: Context): Boolean = isServiceRunning
+
+        fun saveSettingsToPrefs(
+            context: Context,
+            opacity: Float,
+            locked: Boolean,
+            passthrough: Boolean,
+            textColor: Int,
+            backgroundColor: Int,
+            fontSizeSp: Float,
+        ) {
+            val effectivePassthrough = if (locked) true else passthrough
+            context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putFloat(KEY_OPACITY, opacity)
+                .putBoolean(KEY_LOCKED, locked)
+                .putBoolean(KEY_PASSTHROUGH, effectivePassthrough)
+                .putInt(KEY_TEXT_COLOR, textColor)
+                .putInt(KEY_BACKGROUND_COLOR, backgroundColor)
+                .putFloat(KEY_FONT_SIZE, fontSizeSp)
+                .apply()
         }
     }
 
@@ -90,6 +113,10 @@ class LyricsOverlayService : Service() {
     private var karaokeAnchorUptimeMs = 0L
     private var karaokeLineDurationMs = 0
     private var karaokePlaying = false
+    private var lastKaraokeFrameNanos = 0L
+    private var lastAppliedLocked: Boolean? = null
+    private var lastAppliedWindowFlags: Int? = null
+    private val minKaraokeFrameIntervalNanos = 33_000_000L // ~30fps 上限，兼顾流畅度与后台功耗
 
     // Settings
     private var bgOpacity: Float = 0.8f
@@ -103,22 +130,37 @@ class LyricsOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         loadSettings()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_UPDATE_LYRICS -> {
+        if (intent == null) {
+            hideOverlay()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
+            ACTION_SHOW -> {
                 val current = intent.getStringExtra(EXTRA_CURRENT_LYRIC) ?: ""
                 val next = intent.getStringExtra(EXTRA_NEXT_LYRIC) ?: ""
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
                 val artist = intent.getStringExtra(EXTRA_ARTIST) ?: ""
-                if (!isShowing && !isAppForeground) {
+                isAppForeground = false
+                if (!isShowing) {
                     showOverlay(title, artist)
                 }
                 updateLyrics(current, next)
+                updatePlayState(intent.getBooleanExtra(EXTRA_IS_PLAYING, false))
+            }
+            ACTION_UPDATE_LYRICS -> {
+                val current = intent.getStringExtra(EXTRA_CURRENT_LYRIC) ?: ""
+                val next = intent.getStringExtra(EXTRA_NEXT_LYRIC) ?: ""
+                if (isShowing) {
+                    updateLyrics(current, next)
+                }
             }
             ACTION_UPDATE_PLAY_STATE -> {
                 val isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
@@ -135,6 +177,7 @@ class LyricsOverlayService : Service() {
                 updateKaraokeProgress(progress, lineDurationMs, isPlaying)
             }
             ACTION_UPDATE_SETTINGS -> {
+                val previousLocked = isLocked
                 bgOpacity = intent.getFloatExtra(EXTRA_OPACITY, bgOpacity)
                 isLocked = intent.getBooleanExtra(EXTRA_LOCKED, isLocked)
                 // Lock auto-enables passthrough
@@ -145,17 +188,30 @@ class LyricsOverlayService : Service() {
                 textColor = colorInt
                 backgroundColor = bgColorInt
                 fontSizeSp = sizeSp
+                // MainActivity 在派发 ACTION_UPDATE_SETTINGS 前已调用 saveSettingsToPrefs，
+                // 避免滑块拖动时双写 SharedPreferences；通知仅在锁定态变化时更新。
+                applySettings()
+                if (previousLocked != isLocked) {
+                    updateForegroundNotification()
+                }
+            }
+            ACTION_UNLOCK -> {
+                isLocked = false
+                isPassthrough = false
                 saveSettings()
                 applySettings()
+                updateForegroundNotification()
+                notifySettingsChanged()
             }
             ACTION_SET_APP_FOREGROUND -> {
                 isAppForeground = intent.getBooleanExtra(EXTRA_IS_FOREGROUND, false)
                 if (isAppForeground) {
                     hideOverlay()
+                    stopSelf()
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun showOverlay(title: String, artist: String) {
@@ -182,10 +238,13 @@ class LyricsOverlayService : Service() {
             isPassthrough = isLocked // Lock auto-enables passthrough
             saveSettings()
             applySettings()
+            updateForegroundNotification()
             // Notify Flutter side
             notifySettingsChanged()
         }
 
+        lastAppliedLocked = null
+        lastAppliedWindowFlags = null
         applySettings()
 
         layoutParams = WindowManager.LayoutParams(
@@ -210,9 +269,11 @@ class LyricsOverlayService : Service() {
         try {
             windowManager?.addView(overlayView, layoutParams)
             isShowing = true
+            isOverlayShowing = true
             notifyVisibilityChanged(visible = true, userClosed = false)
         } catch (e: Exception) {
             e.printStackTrace()
+            stopSelf()
         }
     }
 
@@ -307,6 +368,9 @@ class LyricsOverlayService : Service() {
 
     private fun updateLyrics(current: String, next: String) {
         stopKaraokeTicker()
+        karaokeAnchorProgress = 0f
+        karaokeAnchorUptimeMs = SystemClock.uptimeMillis()
+        karaokeLineDurationMs = 0
         karaokeView?.post {
             karaokeView?.text = if (current.isEmpty()) "暂无歌词" else current
             karaokeView?.progress = 0f
@@ -335,6 +399,14 @@ class LyricsOverlayService : Service() {
     }
 
     private fun updatePlayState(isPlaying: Boolean) {
+        if (!isPlaying && karaokePlaying && karaokeLineDurationMs > 0) {
+            val elapsed = (SystemClock.uptimeMillis() - karaokeAnchorUptimeMs).coerceAtLeast(0L)
+            val computed = (karaokeAnchorProgress + elapsed.toFloat() / karaokeLineDurationMs)
+                .coerceIn(0f, 1f)
+            val rendered = karaokeView?.progress ?: computed
+            karaokeAnchorProgress = maxOf(computed, rendered).coerceIn(0f, 1f)
+            karaokeAnchorUptimeMs = SystemClock.uptimeMillis()
+        }
         karaokePlaying = isPlaying
         if (isPlaying && karaokeLineDurationMs > 0 && karaokeAnchorProgress < 1f) {
             karaokeAnchorUptimeMs = SystemClock.uptimeMillis()
@@ -348,6 +420,7 @@ class LyricsOverlayService : Service() {
         if (karaokeFrameCallback != null) {
             return
         }
+        lastKaraokeFrameNanos = 0L
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 val duration = karaokeLineDurationMs
@@ -360,6 +433,16 @@ class LyricsOverlayService : Service() {
                 val elapsed = (frameTimeMs - karaokeAnchorUptimeMs).coerceAtLeast(0L)
                 val nextProgress = (karaokeAnchorProgress + elapsed.toFloat() / duration)
                     .coerceIn(0f, 1f)
+
+                if (nextProgress < 1f &&
+                    lastKaraokeFrameNanos != 0L &&
+                    frameTimeNanos - lastKaraokeFrameNanos < minKaraokeFrameIntervalNanos
+                ) {
+                    choreographer.postFrameCallback(this)
+                    return
+                }
+                lastKaraokeFrameNanos = frameTimeNanos
+
                 karaokeView?.progress = nextProgress
                 if (nextProgress < 1f) {
                     choreographer.postFrameCallback(this)
@@ -378,9 +461,11 @@ class LyricsOverlayService : Service() {
     }
 
     private fun applySettings() {
-        overlayView?.post {
+        val targetView = overlayView ?: return
+        targetView.post {
+            if (overlayView !== targetView) return@post
             // Background color & opacity
-            overlayView?.background?.let { bg ->
+            targetView.background?.let { bg ->
                 if (bg is android.graphics.drawable.GradientDrawable) {
                     bg.setColor(backgroundColor)
                 }
@@ -406,27 +491,32 @@ class LyricsOverlayService : Service() {
                 Color.blue(textColor)
             ))
 
-            // Lock state: hide buttons when locked (compact mode)
-            if (isLocked) {
-                btnClose?.visibility = View.GONE
-                btnLock?.visibility = View.VISIBLE
-                btnLock?.setImageResource(android.R.drawable.ic_lock_idle_lock)
-                btnLock?.alpha = 0.4f
-            } else {
-                btnClose?.visibility = View.VISIBLE
-                btnLock?.visibility = View.VISIBLE
-                btnLock?.setImageResource(android.R.drawable.ic_lock_lock)
-
-                btnLock?.alpha = 0.7f
+            // 锁定后窗口启用 FLAG_NOT_TOUCHABLE 触摸穿透，悬浮窗内按钮不可点击，
+            // 同时隐藏关闭与锁定按钮，由前台通知中的「解锁悬浮窗」动作或设置页解除锁定。
+            if (lastAppliedLocked != isLocked) {
+                lastAppliedLocked = isLocked
+                if (isLocked) {
+                    btnClose?.visibility = View.GONE
+                    btnLock?.visibility = View.GONE
+                } else {
+                    btnClose?.visibility = View.VISIBLE
+                    btnLock?.visibility = View.VISIBLE
+                    btnLock?.setImageResource(android.R.drawable.ic_lock_lock)
+                    btnLock?.alpha = 0.7f
+                }
             }
 
-            // Touch flags
-            if (isShowing) {
+            // Touch flags（仅标志位真正变化时才通知 WindowManager 重建窗口布局）
+            if (isShowing && overlayView === targetView) {
                 layoutParams?.let { lp ->
-                    lp.flags = buildWindowFlags()
-                    try {
-                        windowManager?.updateViewLayout(overlayView, lp)
-                    } catch (_: Exception) {}
+                    val newFlags = buildWindowFlags()
+                    if (lastAppliedWindowFlags != newFlags || lp.flags != newFlags) {
+                        lp.flags = newFlags
+                        lastAppliedWindowFlags = newFlags
+                        try {
+                            windowManager?.updateViewLayout(targetView, lp)
+                        } catch (_: Exception) {}
+                    }
                 }
             }
         }
@@ -434,7 +524,7 @@ class LyricsOverlayService : Service() {
 
     private fun notifySettingsChanged() {
         // Broadcast settings change so Flutter side can update its state
-        val intent = Intent("com.hoilai.mm.music.LYRICS_SETTINGS_CHANGED")
+        val intent = Intent(ACTION_SETTINGS_CHANGED)
         intent.putExtra(EXTRA_LOCKED, isLocked)
         intent.putExtra(EXTRA_PASSTHROUGH, isPassthrough)
         intent.setPackage(packageName)
@@ -475,7 +565,10 @@ class LyricsOverlayService : Service() {
         btnClose = null
         btnLock = null
         layoutParams = null
+        lastAppliedLocked = null
+        lastAppliedWindowFlags = null
         isShowing = false
+        isOverlayShowing = false
         notifyVisibilityChanged(visible = false, userClosed = userClosed)
     }
 
@@ -523,15 +616,43 @@ class LyricsOverlayService : Service() {
         }
 
         builder.setContentTitle("KA Music 桌面歌词")
-        builder.setContentText("桌面歌词显示中")
+        builder.setContentText(
+            if (isLocked) "桌面歌词已锁定，点击下方按钮可解锁" else "桌面歌词显示中"
+        )
         builder.setSmallIcon(android.R.drawable.ic_dialog_info)
         builder.setContentIntent(pendingIntent)
         builder.setOngoing(true)
+        if (isLocked) {
+            val unlockIntent = Intent(this, LyricsOverlayService::class.java).apply {
+                action = ACTION_UNLOCK
+            }
+            val unlockPendingIntent = PendingIntent.getService(
+                this,
+                1,
+                unlockIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val action = Notification.Action.Builder(
+                null,
+                "解锁悬浮窗",
+                unlockPendingIntent
+            ).build()
+            builder.addAction(action)
+        }
         return builder.build()
+    }
+
+    private fun updateForegroundNotification() {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
         hideOverlay()
+        isServiceRunning = false
+        isOverlayShowing = false
         super.onDestroy()
     }
 }

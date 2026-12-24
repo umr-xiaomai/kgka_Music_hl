@@ -1,6 +1,9 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:permission_handler/permission_handler.dart';
+import '../../services/platform_file_dialog.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
 import '../widgets/status_bar_overlay.dart';
@@ -124,26 +127,28 @@ class SettingsPage extends StatelessWidget {
                         SettingsSwitchTile(
                           icon: Icons.auto_awesome_rounded,
                           title: '智能音质',
-                          subtitle: '播放失败时自动降级音质重试',
+                          subtitle: '所选音质不可用时尝试较低档位',
                           value: player.smartQualityEnabled,
                           onChanged: player.setSmartQualityEnabled,
                         ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.network_check_rounded,
-                          title: '按网络自动降档',
-                          subtitle: '移动网络或蓝牙输出时，无损自动降到 320K',
-                          value: player.adaptiveQualityEnabled,
-                          onChanged: player.setAdaptiveQualityEnabled,
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.bluetooth_rounded,
-                          title: '蓝牙也播放无损',
-                          subtitle: '关闭时蓝牙耳机最高 320K（A2DP 链路本身有损，收益有限）',
-                          value: player.allowLosslessOnBluetooth,
-                          onChanged: player.setAllowLosslessOnBluetooth,
-                        ),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.network_check_rounded,
+                            title: '移动网络节省流量',
+                            subtitle: '使用移动网络时，在线音质最高 320K',
+                            value: player.adaptiveQualityEnabled,
+                            onChanged: player.setAdaptiveQualityEnabled,
+                          ),
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.bluetooth_rounded,
+                            title: '限制蓝牙音质',
+                            subtitle: '使用蓝牙输出时，在线音质最高 320K',
+                            value: !player.allowLosslessOnBluetooth,
+                            onChanged: (limit) => player.setAllowLosslessOnBluetooth(!limit),
+                          ),
+                        ],
                         const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.power_settings_new_rounded,
@@ -151,14 +156,16 @@ class SettingsPage extends StatelessWidget {
                           subtitle: _startupBehaviorLabel(player),
                           onTap: () => _selectStartupBehavior(context),
                         ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.bluetooth_audio_rounded,
-                          title: '连接新音频设备自动播放',
-                          subtitle: '连接蓝牙或耳机时自动恢复播放',
-                          value: player.autoPlayOnDeviceConnected,
-                          onChanged: player.setAutoPlayOnDeviceConnected,
-                        ),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.bluetooth_audio_rounded,
+                            title: '连接新音频设备自动播放',
+                            subtitle: '连接蓝牙或耳机时自动恢复播放',
+                            value: player.autoPlayOnDeviceConnected,
+                            onChanged: player.setAutoPlayOnDeviceConnected,
+                          ),
+                        ],
                         if (player.isBluetoothLyricsSupported) ...[
                           const SettingsDivider(),
                           SettingsSwitchTile(
@@ -180,32 +187,47 @@ class SettingsPage extends StatelessWidget {
                             ),
                           ],
                         ],
-                        const SettingsDivider(),
-                        SettingsTile(
-                          icon: Icons.graphic_eq_rounded,
-                          title: '音效',
-                          subtitle: player.audioEffectsLabel,
-                          onTap: () => showAudioEffectsSheet(
-                            context: context,
-                            player: player,
+                        if (player.isAudioEffectsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsTile(
+                            icon: Icons.graphic_eq_rounded,
+                            title: '音效',
+                            subtitle: player.audioEffectsLabel,
+                            onTap: () => showAudioEffectsSheet(
+                              context: context,
+                              player: player,
+                            ),
                           ),
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.volume_up_rounded,
-                          title: '音量均衡',
-                          subtitle: '降低各首歌曲音量差异，自动控制音量',
-                          value: player.volumeNormalizationEnabled,
-                          onChanged: player.setVolumeNormalizationEnabled,
-                        ),
-                        const SettingsDivider(),
-                        SettingsSwitchTile(
-                          icon: Icons.stay_current_portrait_rounded,
-                          title: '播放页面保持屏幕常亮',
-                          subtitle: '开启后全屏播放页保持常亮，关闭后跟随系统自动休眠',
-                          value: player.keepScreenOnEnabled,
-                          onChanged: player.setKeepScreenOnEnabled,
-                        ),
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.volume_up_rounded,
+                            title: '音量均衡',
+                            subtitle: '降低各首歌曲音量差异，自动控制音量',
+                            value: player.volumeNormalizationEnabled,
+                            onChanged: (value) async {
+                              final ok = await player
+                                  .setVolumeNormalizationEnabled(value);
+                              if (!ok && value && context.mounted) {
+                                Toast.info('当前设备或系统版本暂不支持音量均衡');
+                              }
+                            },
+                          ),
+                        ],
+                        if (player.isKeepScreenOnSupported) ...[
+                          const SettingsDivider(),
+                          SettingsSwitchTile(
+                            icon: Icons.stay_current_portrait_rounded,
+                            title: defaultTargetPlatform == TargetPlatform.macOS
+                                ? '播放页面阻止屏幕休眠'
+                                : '播放页面保持屏幕常亮',
+                            subtitle:
+                                defaultTargetPlatform == TargetPlatform.macOS
+                                ? '开启后打开全屏播放页时阻止显示器自动休眠'
+                                : '开启后全屏播放页保持常亮，关闭后跟随系统自动休眠',
+                            value: player.keepScreenOnEnabled,
+                            onChanged: player.setKeepScreenOnEnabled,
+                          ),
+                        ],
                         const SettingsDivider(),
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
@@ -214,18 +236,20 @@ class SettingsPage extends StatelessWidget {
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
-                        const SettingsDivider(),
-                        SettingsTile(
-                          icon: Icons.block_rounded,
-                          title: '与其他应用同时播放',
-                          subtitle: _audioInterruptionSummary(player),
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  AudioInterruptionSettingsPage(player: player),
+                        if (player.isAudioSessionControlsSupported) ...[
+                          const SettingsDivider(),
+                          SettingsTile(
+                            icon: Icons.block_rounded,
+                            title: '与其他应用同时播放',
+                            subtitle: _audioInterruptionSummary(player),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    AudioInterruptionSettingsPage(player: player),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                         const SettingsDivider(),
                         SettingsSwitchTile(
                           icon: Icons.sports_esports_rounded,
@@ -245,17 +269,33 @@ class SettingsPage extends StatelessWidget {
                         if (player.isDesktopLyricsSupported) ...[
                           SettingsSwitchTile(
                             icon: Icons.lyrics_rounded,
-                            title: '桌面歌词',
-                            subtitle: '在其他应用上方显示歌词悬浮窗',
+                            title: defaultTargetPlatform == TargetPlatform.macOS
+                                ? '状态栏歌词'
+                                : '桌面歌词',
+                            subtitle:
+                                defaultTargetPlatform == TargetPlatform.macOS
+                                ? '在系统顶部菜单栏实时显示当前歌词与快捷播控'
+                                : '在其他应用上方显示歌词悬浮窗',
                             value: player.desktopLyricsEnabled,
                             onChanged: (value) async {
                               await player.setDesktopLyricsEnabled(value);
-                              if (!player.desktopLyricsEnabled && value) {
+                              if (!value || !context.mounted) return;
+                              if (!player.desktopLyricsEnabled) {
                                 Toast.error('需要悬浮窗权限才能使用桌面歌词');
+                                return;
+                              }
+                              // 仅在用户主动开启悬浮歌词后申请解锁通知。拒绝也可从设置解锁。
+                              if (defaultTargetPlatform == TargetPlatform.android) {
+                                try {
+                                  await Permission.notification.request();
+                                } on PlatformException catch (error) {
+                                  debugPrint('桌面歌词通知授权未完成: ${error.code}');
+                                }
                               }
                             },
                           ),
-                          if (player.desktopLyricsEnabled) ...[
+                          if (player.desktopLyricsEnabled &&
+                              player.isDesktopLyricsStyleSupported) ...[
                             const SettingsDivider(),
                             SettingsTile(
                               icon: Icons.tune_rounded,
@@ -480,7 +520,7 @@ class SettingsPage extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '歌词比声音慢时调大（延后），比声音快时调小（提前）。',
+                      '歌词比声音慢时向左调（提前），比声音快时向右调（延后）。',
                       style: Theme.of(sheetContext).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
@@ -545,74 +585,98 @@ class SettingsPage extends StatelessWidget {
     final controller = TextEditingController(
       text: AppConfig.customBaseUrl ?? '',
     );
+    String? errorText;
 
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('API 服务器地址'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '仅用于酷狗主站，留空使用默认地址。网易云使用独立代理。',
-                style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: const Text('API 服务器地址'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '仅用于酷狗主站，留空使用默认地址，保存后立即生效。网易云使用独立代理。',
+                  style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                  ),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  '默认：${AppConfig.defaultApiBaseUrl}',
+                  style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) {
+                    if (errorText != null) {
+                      setDialogState(() => errorText = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'https://example.com/api',
+                    labelText: 'Base URL',
+                    errorText: errorText,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
               ),
-              const SizedBox(height: 8),
-              Text(
-                '默认：${AppConfig.defaultApiBaseUrl}',
-                style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+              if (AppConfig.hasCustomBaseUrl)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(''),
+                  child: Text(
+                    '恢复默认',
+                    style: TextStyle(
+                      color: Theme.of(dialogContext).colorScheme.error,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  hintText: 'https://example.com/api',
-                  labelText: 'Base URL',
-                ),
+              FilledButton(
+                onPressed: () {
+                  final validationError = AppConfig.validateCustomBaseUrl(
+                    controller.text,
+                  );
+                  if (validationError != null) {
+                    setDialogState(() => errorText = validationError);
+                    return;
+                  }
+                  Navigator.of(dialogContext).pop(controller.text);
+                },
+                child: const Text('保存'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            if (AppConfig.hasCustomBaseUrl)
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(''),
-                child: Text(
-                  '恢复默认',
-                  style: TextStyle(
-                    color: Theme.of(dialogContext).colorScheme.error,
-                  ),
-                ),
-              ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-              child: const Text('保存'),
-            ),
-          ],
         );
       },
     );
+    controller.dispose();
 
     if (result == null || !context.mounted) return;
 
-    await AppConfig.saveCustomBaseUrl(result);
+    try {
+      await AppConfig.saveCustomBaseUrl(result);
+    } on FormatException catch (error) {
+      if (context.mounted) Toast.error(error.message);
+      return;
+    }
     if (!context.mounted) return;
 
     Toast.success(
       AppConfig.hasCustomBaseUrl
-          ? '已切换到 ${AppConfig.customBaseUrl}，重启后生效'
-          : '已恢复默认 API 地址，重启后生效',
+          ? '已切换到 ${AppConfig.customBaseUrl}，已立即生效'
+          : '已恢复默认 API 地址，已立即生效',
     );
   }
 
@@ -1002,7 +1066,9 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         ),
                       TextButton(
                         onPressed: () async {
-                          final selected = await FilePicker.getDirectoryPath();
+                          final selected = await PlatformFileDialog.pickDirectory(
+                            dialogTitle: '选择下载目录',
+                          );
                           if (selected != null && selected.isNotEmpty) {
                             await _changeDownloadDir(selected);
                           }

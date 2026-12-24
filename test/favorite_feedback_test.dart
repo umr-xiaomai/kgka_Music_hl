@@ -13,6 +13,8 @@ import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/ui/widgets/favorite_button.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/no_disk_store.dart';
+
 const _favoriteHashesKey = 'ka_music_liked_hashes';
 const _song = Song(id: '987', title: '测试歌曲', artist: '测试歌手', hash: 'ABCDEF');
 const _playlist = PlaylistSummary(
@@ -44,7 +46,10 @@ void main() {
       }),
     );
     addTearDown(client.close);
-    final auth = AuthController(MusicApi(client), CacheService())
+    final auth = AuthController(
+      MusicApi(client),
+      CacheService(store: NoDiskStore()),
+    )
       ..session = _session
       ..playlists = [_playlist];
     addTearDown(auth.dispose);
