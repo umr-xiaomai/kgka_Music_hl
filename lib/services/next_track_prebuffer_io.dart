@@ -6,13 +6,14 @@ import 'package:flutter/foundation.dart';
 
 import '../models/music_models.dart';
 import 'next_track_prebuffer_types.dart';
+import 'playback_capture.dart';
 import 'quality_policy.dart';
 
 /// 轻量级下一首音频首段预缓冲 + 本地回环 Range 续传代理。
 ///
 /// 核心原则：
 /// 1. 同一时间最多保留 1 个待消费预缓冲任务（[_prepared]）与 1 个在播会话（[_active]），
-///    内存严格 O(1) 上限（单曲首段 128 KiB ~ 1 MiB）。
+///    单曲前缀 128 KiB ~ 1 MiB，顺播副本另有受背压限制的少量在途块。
 /// 2. 预缓冲仅通过 HTTP `Range: bytes=0-(N-1)` 拉取首段字节；若服务器忽略 Range 返回
 ///    大文件 200，立即在响应头阶段强关底层 socket（0 字节正文浪费）并回退原播放链路。
 /// 3. 正式切歌认领后，通过仅监听 `127.0.0.1` 且带随机令牌的本地代理提供服务：
@@ -45,6 +46,7 @@ class NextTrackPrebuffer {
     'opus',
     'mp4',
   };
+  static final _strongTag = RegExp(r'^"[!#-~]*"$');
   static final RegExp _contentRangePattern = RegExp(
     r'^bytes\s+(\d+)-(\d+)/(\d+)$',
     caseSensitive: false,
@@ -283,6 +285,23 @@ class NextTrackPrebuffer {
     );
   }
 
+  /// 分段合并必须能用强 ETag 确认前缀与续传属于同一版本。
+  PlaybackCapture? capturePlayback(
+    int sessionId,
+    PlaybackCapture? Function(int length) create,
+  ) {
+    final entry = _active;
+    if (entry == null ||
+        entry.sessionId != sessionId ||
+        entry.released ||
+        entry.capture != null ||
+        !entry.cacheablePrefix ||
+        (!entry.completeInMemory && !_strongTag.hasMatch(entry.etag ?? ''))) {
+      return null;
+    }
+    return entry.capture = create(entry.totalLength!);
+  }
+
   /// 立即取消待消费的预缓冲任务并关闭底层连接、释放内存。
   void cancelPrepared() {
     final entry = _prepared;
@@ -419,6 +438,11 @@ class NextTrackPrebuffer {
           _failAndDiscardPrepared(entry);
           return;
         }
+        entry.cacheablePrefix =
+            response.contentLength == parsed.end + 1 &&
+            parsed.end < parsed.total &&
+            !mimeType.startsWith('text/') &&
+            mimeType != 'application/json';
         entry.totalLength = parsed.total;
         entry.expectedPrefixEnd = math.min(parsed.end + 1, entry.targetBytes);
         entry.completeInMemory =
@@ -431,6 +455,8 @@ class NextTrackPrebuffer {
         final contentLength = response.contentLength;
         if (contentLength > 0 && contentLength <= entry.targetBytes) {
           // 整首小于预算：允许直接完整装入内存，无需二次请求。
+          entry.cacheablePrefix =
+              !mimeType.startsWith('text/') && mimeType != 'application/json';
           entry.totalLength = contentLength;
           entry.expectedPrefixEnd = contentLength;
           entry.completeInMemory = true;
@@ -603,6 +629,7 @@ class NextTrackPrebuffer {
     entry.released = true;
     entry.prefixDone = true;
     entry.markReleased();
+    unawaited(entry.capture?.discard());
     _closePrefixResources(entry, forceClient: true);
     final upstreams = List<HttpClient>.of(entry.activeUpstreamClients);
     entry.activeUpstreamClients.clear();
@@ -676,6 +703,7 @@ class NextTrackPrebuffer {
 
   Future<void> _handleRequest(HttpRequest request) async {
     final response = request.response;
+    PlaybackCapture? capture;
     try {
       if (request.method != 'GET' && request.method != 'HEAD') {
         response.statusCode = HttpStatus.methodNotAllowed;
@@ -771,6 +799,13 @@ class NextTrackPrebuffer {
         ),
       );
 
+      final candidate = entry.capture;
+      if (start == 0 &&
+          end == total - 1 &&
+          candidate != null &&
+          candidate.start()) {
+        capture = candidate;
+      }
       var cursor = start;
       var servedAnyPrefix = false;
 
@@ -779,7 +814,12 @@ class NextTrackPrebuffer {
         final available = entry.bufferedLength;
         if (cursor < available) {
           final sliceEnd = math.min(available, end + 1);
-          final written = entry.writeSliceTo(response, cursor, sliceEnd);
+          final written = entry.writeSliceTo(
+            response,
+            cursor,
+            sliceEnd,
+            capture,
+          );
           cursor += written;
           servedAnyPrefix = servedAnyPrefix || written > 0;
           _totalBytesServedFromBuffer += written;
@@ -803,6 +843,7 @@ class NextTrackPrebuffer {
         }
         if (!clientClosed && !entry.released) {
           await _streamUpstreamRange(
+            capture: capture,
             entry: entry,
             response: response,
             start: cursor,
@@ -821,13 +862,17 @@ class NextTrackPrebuffer {
         }
       }
     } catch (_) {
+      unawaited(capture?.discard());
       try {
         await response.close();
       } catch (_) {}
+    } finally {
+      capture?.finish();
     }
   }
 
   Future<void> _streamUpstreamRange({
+    required PlaybackCapture? capture,
     required _PrebufferEntry entry,
     required HttpResponse response,
     required int start,
@@ -882,11 +927,32 @@ class NextTrackPrebuffer {
         if (status == HttpStatus.partialContent) {
           final crRaw = upstream.headers.value(HttpHeaders.contentRangeHeader);
           final cr = crRaw == null ? null : _parseContentRange(crRaw);
+          final responseTag = upstream.headers.value(HttpHeaders.etagHeader);
+          // 源站忽略 If-Range 时，同长度的另一版本也可能返回 206。
+          // 已发出的前缀无法撤回，结束本次响应，避免把两版内容拼给播放器。
+          if (_strongTag.hasMatch(entry.etag ?? '') &&
+              responseTag != null &&
+              responseTag != entry.etag) {
+            unawaited(capture?.discard());
+            forceClose = true;
+            return;
+          }
+          if (capture != null &&
+              (cr?.end != end ||
+                  upstream.contentLength != end - start + 1 ||
+                  !_strongTag.hasMatch(entry.etag ?? '') ||
+                  responseTag != entry.etag ||
+                  upstream.headers.contentType?.primaryType == 'text' ||
+                  upstream.headers.contentType?.mimeType ==
+                      'application/json')) {
+            unawaited(capture.discard());
+          }
           if (cr == null || cr.start != start || cr.total != total) {
             forceClose = true;
             return;
           }
         } else if (status == HttpStatus.ok) {
+          unawaited(capture?.discard());
           final fullOk =
               start == 0 &&
               end == total - 1 &&
@@ -910,6 +976,7 @@ class NextTrackPrebuffer {
           if (chunk.isEmpty) continue;
           final toWrite = chunk.length <= remaining ? chunk : chunk.sublist(0, remaining);
           response.add(toWrite);
+          capture?.add(toWrite);
           wroteAny = true;
           remaining -= toWrite.length;
           pendingFlush += toWrite.length;
@@ -921,6 +988,7 @@ class NextTrackPrebuffer {
               onError: (_) {},
             );
             await Future.any<void>([flushFuture, entry.releasedFuture]);
+            if (capture?.backpressure case final drain?) await drain;
             if (isClosed()) {
               forceClose = true;
               break;
@@ -1073,6 +1141,8 @@ class _PrebufferEntry {
   bool prefixDone = false;
   bool ready = false;
   bool completeInMemory = false;
+  bool cacheablePrefix = false;
+  PlaybackCapture? capture;
   bool claimed = false;
   bool cancelled = false;
   bool failed = false;
@@ -1116,7 +1186,12 @@ class _PrebufferEntry {
   }
 
   /// 将内存前缀中的 `[start, exclusiveEnd)` 零拷贝写入 [response]。
-  int writeSliceTo(HttpResponse response, int start, int exclusiveEnd) {
+  int writeSliceTo(
+    HttpResponse response,
+    int start,
+    int exclusiveEnd,
+    PlaybackCapture? capture,
+  ) {
     if (start >= exclusiveEnd || _chunks.isEmpty) return 0;
     var offset = 0;
     var written = 0;
@@ -1134,6 +1209,7 @@ class _PrebufferEntry {
             ? chunk
             : Uint8List.sublistView(chunk, localStart, localEnd);
         response.add(view);
+        capture?.add(view);
         written += localEnd - localStart;
       }
       offset = chunkEnd;

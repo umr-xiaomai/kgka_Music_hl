@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'download_metadata_writer.dart';
 import 'download_recovery.dart';
 import 'audio_file_format.dart';
+import 'playback_capture.dart';
 import 'device_info_service.dart';
 
 import '../config/app_config.dart';
@@ -29,8 +30,10 @@ class _PendingTask {
     required this.url,
     required this.completer,
     this.onProgress,
+    this.capture,
   });
 
+  final PlaybackCapture? capture;
   final cancelToken = CancelToken();
   final DownloadTaskKind kind;
   final Song song;
@@ -415,6 +418,20 @@ class DownloadService {
     return completer.future;
   }
 
+  /// 已收齐的播放副本也要排在手动下载之后，共用格式检查和独占发布。
+  Future<String> publishCapture(PlaybackCapture capture) {
+    final task = _PendingTask(
+      kind: DownloadTaskKind.playCache,
+      song: capture.song,
+      quality: capture.quality,
+      url: '',
+      capture: capture,
+      completer: Completer<String>(),
+    );
+    _enqueue(task);
+    return task.completer.future;
+  }
+
   void _enqueue(_PendingTask task) {
     // 用户下载优先：插入队列头部之后（在其它下载任务之后、播放缓存之前）
     if (task.kind == DownloadTaskKind.download) {
@@ -466,16 +483,21 @@ class DownloadService {
         ? await downloadDir()
         : await playCacheDir();
     if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
-    final target = _joinPath(
-      dir.path,
-      fileNameFor(task.song, task.quality),
-    );
-    final part = File('$target.part');
+    final target = _joinPath(dir.path, fileNameFor(task.song, task.quality));
+    final capture = task.capture;
+    final part = capture == null
+        ? File('$target.part')
+        : await capture.completed;
+    if (part == null) throw StateError('顺播未完整接收');
     final writingKey = _pathKey(part.path);
     if (!_writing.add(writingKey)) throw StateError('同名文件正在下载');
     final validator = File('${part.path}.etag');
     try {
-      await _receive(task, part, validator);
+      if (capture == null) {
+        await _receive(task, part, validator);
+      } else if (await part.length() != capture.length) {
+        throw const FormatException('播放副本长度不符');
+      }
       final ext = await audioExtension(part);
       if (ext == null) {
         await part.delete();

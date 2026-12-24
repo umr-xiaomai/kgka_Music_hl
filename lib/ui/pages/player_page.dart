@@ -766,7 +766,7 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
   @override
   void initState() {
     super.initState();
-    _coverUrl = widget.song.coverUrl;
+    _coverUrl = CoverService.instance.resolveSync(widget.song);
     unawaited(_resolveCover());
   }
 
@@ -775,17 +775,25 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
     final song = widget.song;
     final url = await CoverService.instance.resolve(song);
     if (!mounted || url == null || url.isEmpty) return;
-    if (widget.song.hash != song.hash || widget.song.id != song.id) return;
+    if (widget.song.source != song.source ||
+        widget.song.albumAudioId != song.albumAudioId ||
+        widget.song.hash != song.hash ||
+        widget.song.id != song.id ||
+        widget.song.coverUrl != song.coverUrl) {
+      return;
+    }
     setState(() => _coverUrl = url);
   }
 
   @override
   void didUpdateWidget(covariant _ArtworkBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.song.hash != widget.song.hash ||
+    if (oldWidget.song.source != widget.song.source ||
+        oldWidget.song.albumAudioId != widget.song.albumAudioId ||
+        oldWidget.song.hash != widget.song.hash ||
         oldWidget.song.id != widget.song.id ||
         oldWidget.song.coverUrl != widget.song.coverUrl) {
-      _coverUrl = widget.song.coverUrl;
+      _coverUrl = CoverService.instance.resolveSync(widget.song);
       unawaited(_resolveCover());
     }
   }
@@ -801,7 +809,7 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
           children: [
             // 始终显示渐变兜底背景，避免封面加载期间出现纯黑背景
             const _FallbackBackground(),
-            if (coverUrl != null)
+            if (coverUrl != null && coverUrl.isNotEmpty)
               ClipRect(
                 child: Builder(
                   builder: (context) {
@@ -823,10 +831,16 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
                       decodeWidth: decodeSize,
                       decodeHeight: decodeSize,
                       blurSigma: bakeSigma,
-                      colorFilter: const ColorFilter.mode(
-                        Color(0xFF73777D),
-                        BlendMode.saturation,
-                      ),
+                      // 一次烘焙逐像素压缩亮度。抬起暗部，白底压到中间调，
+                      // 保留 76% 色差，灰阶保持中性，无需再次取图和回读像素。
+                      // dart format off
+                      colorFilter: const ColorFilter.matrix([
+                        .70, -.20, -.02, 0, 46,
+                        -.06, .56, -.02, 0, 46,
+                        -.06, -.20, .74, 0, 46,
+                        0, 0, 0, 1, 0,
+                      ]),
+                      // dart format on
                       filterQuality: liquidGlass
                           ? FilterQuality.low
                           : FilterQuality.medium,
@@ -834,20 +848,22 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
                   },
                 ),
               ),
-            DecoratedBox(
+            const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
+                  stops: [0, .16, .4, .72, 1],
                   colors: [
-                    Colors.black.withValues(alpha: .24),
-                    Colors.black.withValues(alpha: .46),
-                    const Color(0xCC07080A),
+                    Color(0x55090C12),
+                    Color(0x4D090C12),
+                    Color(0x29090C12),
+                    Color(0x51090C12),
+                    Color(0x6B090C12),
                   ],
                 ),
               ),
             ),
-            ColoredBox(color: Colors.black.withValues(alpha: .06)),
           ],
         ),
       ),
@@ -860,12 +876,17 @@ class _FallbackBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const DecoratedBox(
+    final accent = Theme.of(context).colorScheme.primary;
+    return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF18191C), Color(0xFF090A0C), Color(0xFF111216)],
+          colors: [
+            Color.lerp(const Color(0xFF414852), accent, .26)!,
+            Color.lerp(const Color(0xFF293440), accent, .16)!,
+            const Color(0xFF222832),
+          ],
         ),
       ),
     );
@@ -1276,9 +1297,9 @@ class _LandscapeArtworkShowcaseState extends State<_LandscapeArtworkShowcase> {
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: .42),
-                        blurRadius: 44,
-                        offset: const Offset(0, 20),
+                        color: const Color(0x38070C16),
+                        blurRadius: 36,
+                        offset: const Offset(0, 14),
                       ),
                     ],
                   ),
@@ -1793,7 +1814,13 @@ class _TopBar extends StatelessWidget {
                 onPressed: onClose,
                 icon: Icons.keyboard_arrow_down_rounded,
               ),
-              SizedBox(width: compact ? 6 : 12),
+              SizedBox(
+                width: compact
+                    ? 6
+                    : (!isDesktop && MediaQuery.sizeOf(context).width >= 350
+                          ? 46
+                          : 12),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.center,
@@ -1817,7 +1844,7 @@ class _TopBar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.white.withValues(alpha: .58),
+                          color: Colors.white.withValues(alpha: .82),
                           fontWeight: FontWeight.w500,
                           fontSize: compact ? 10 : 12,
                         ),
@@ -2102,9 +2129,9 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
                   borderRadius: BorderRadius.circular(artworkRadius),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: .38),
-                      blurRadius: 36,
-                      offset: const Offset(0, 18),
+                      color: const Color(0x38070C16),
+                      blurRadius: 30,
+                      offset: const Offset(0, 12),
                     ),
                   ],
                 ),
@@ -2380,7 +2407,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview>
       fontWeight: FontWeight.w700,
     );
     final nextStyle = Theme.of(context).textTheme.titleMedium!.copyWith(
-      color: Colors.white.withValues(alpha: .52),
+      color: Colors.white.withValues(alpha: .76),
       fontSize: compact ? 12 : 14,
       height: 1.24,
       fontWeight: FontWeight.w500,
@@ -3427,6 +3454,34 @@ class _KaraokeLinePainter extends CustomPainter {
   }
 }
 
+/// 只改变手指下面的白点，轨道、命中范围和高潮标记的坐标保持不变。
+class _SeekThumb extends RoundSliderThumbShape {
+  const _SeekThumb({required super.enabledThumbRadius});
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final radius = enabledThumbRadius - .5 + 3 * activationAnimation.value;
+    context.canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = sliderTheme.thumbColor!,
+    );
+  }
+}
+
 class _Progress extends StatefulWidget {
   const _Progress({
     required this.player,
@@ -3497,7 +3552,7 @@ class _ProgressState extends State<_Progress> {
     final bright = widget.bright;
     final compact = widget.compact;
     final textColor = bright
-        ? Colors.white.withValues(alpha: .64)
+        ? Colors.white.withValues(alpha: .82)
         : Theme.of(context).colorScheme.onSurfaceVariant;
     final timeStyle = TextStyle(
       color: textColor,
@@ -3507,7 +3562,7 @@ class _ProgressState extends State<_Progress> {
     );
     final sliderThemeData = SliderTheme.of(context).copyWith(
       trackHeight: compact ? 2 : 3,
-      thumbShape: RoundSliderThumbShape(enabledThumbRadius: compact ? 3 : 4),
+      thumbShape: _SeekThumb(enabledThumbRadius: compact ? 3 : 4),
       overlayShape: RoundSliderOverlayShape(overlayRadius: compact ? 9 : 12),
       activeTrackColor: bright
           ? Colors.white.withValues(alpha: .92)

@@ -1,5 +1,6 @@
 import '../models/music_models.dart';
 import 'next_track_prebuffer_types.dart';
+import 'playback_capture.dart';
 import 'quality_policy.dart';
 
 /// Web 等不支持本地回环代理的平台空实现：保持原有直接起播链路不变。
@@ -37,6 +38,11 @@ class NextTrackPrebuffer {
     required AudioQuality effectiveQuality,
     required bool smartQualityEnabled,
   }) async => null;
+
+  PlaybackCapture? capturePlayback(
+    int sessionId,
+    PlaybackCapture? Function(int length) create,
+  ) => null;
 
   void cancelPrepared() {}
 

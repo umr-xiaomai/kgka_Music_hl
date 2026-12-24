@@ -236,6 +236,18 @@ Song _song(String hash) => Song(
   source: SongSource.kugou,
 );
 
+class _CountingSong extends Song {
+  _CountingSong() : super(id: 'a', hash: 'a', title: 'A', artist: 'B');
+
+  int encodes = 0;
+
+  @override
+  Map<String, dynamic> toCache() {
+    encodes++;
+    return super.toCache();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -497,6 +509,97 @@ void main() {
       }
       expect(restored.queue.map((s) => s.hash), ['a', 'b', 'c']);
     });
+  });
+
+  test('仅切换当前曲时复用来源编码，换序后重新编码', () async {
+    await isolatedPlaybackFiles();
+    final store = PlaybackStateStore();
+    final song = _CountingSong();
+    final songs = [song, _song('b'), _song('c')];
+    Future<bool> save(Song current) => store.writeQueue(
+      mode: PlaybackMode.playlistLoop,
+      song: current,
+      queue: songs,
+      origin: null,
+    );
+
+    await save(songs[1]);
+    await save(songs[2]);
+    expect(song.encodes, 1);
+    songs.insert(1, songs.removeAt(0));
+    await save(songs[2]);
+    expect(song.encodes, 2);
+  });
+
+  test('大队列连续切歌、同 hash 替换元数据、调序和清空保留快照格式', () async {
+    await isolatedPlaybackFiles();
+    final store = PlaybackStateStore();
+    final files = FileCacheStore(namespace: 'playback_state');
+    final songs = List.generate(1000, (i) => _song('q$i'));
+    const origin = QueueOrigin.playlist(id: 'p', title: '专辑 "\\"');
+    Future<void> verify(Song? current) async {
+      final nav = {
+        'cursor': 1,
+        'pending': [_song('next').toCache()],
+      };
+      expect(
+        await store.writeQueue(
+          mode: PlaybackMode.shuffle,
+          song: current,
+          queue: songs,
+          origin: origin,
+          navigation: nav,
+        ),
+        isTrue,
+      );
+      expect(
+        await files.readString('playback.state_snapshot'),
+        jsonEncode({
+          'mode': 'shuffle',
+          'navigation': nav,
+          'currentSong': current?.toCache(),
+          'queue': songs.map((s) => s.toCache()).toList(),
+          'origin': origin.toJson(),
+        }),
+      );
+      final restored = await store.readQueue();
+      expect(restored.song?.hash, current?.hash);
+      expect(restored.navigation, nav);
+      expect(restored.queue.map((s) => s.title), songs.map((s) => s.title));
+    }
+
+    await verify(songs.first);
+    await verify(songs.last);
+    songs[0] = const Song(id: 'q0', hash: 'q0', title: '更新后的曲名', artist: '歌手');
+    await verify(songs.last);
+    songs.insert(3, songs.removeAt(0));
+    await verify(songs.last);
+    songs.clear();
+    await verify(null);
+  });
+
+  test('大来源首次编码和随后换歌并发时，较晚的空队列不会被覆盖', () async {
+    await isolatedPlaybackFiles();
+    final store = PlaybackStateStore();
+    final songs = List.generate(1000, (i) => _song('q$i'));
+    final first = store.writeQueue(
+      mode: PlaybackMode.playlistLoop,
+      song: songs.first,
+      queue: songs,
+      origin: null,
+    );
+    songs.clear();
+    final last = store.writeQueue(
+      mode: PlaybackMode.singleLoop,
+      song: null,
+      queue: songs,
+      origin: null,
+    );
+    expect(await Future.wait([first, last]), [true, true]);
+    final restored = await store.readQueue();
+    expect(restored.mode, PlaybackMode.singleLoop);
+    expect(restored.queue, isEmpty);
+    expect(restored.song, isNull);
   });
 
   test('存储恢复后优先使用较新的备用队列，再次保存后不回退', () async {

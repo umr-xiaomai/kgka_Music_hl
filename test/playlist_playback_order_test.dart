@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
@@ -14,6 +16,9 @@ import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/playlist_detail_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/json_response.dart';
+import 'support/no_disk_store.dart';
 
 const _playlist = PlaylistSummary(
   id: 'G',
@@ -38,6 +43,7 @@ class _Api extends Fake implements MusicApi {
     int page = 1,
     int pageSize = 80,
     bool fetchAll = false,
+    void Function(List<Song>)? onFirstBatch,
   }) {
     fetches++;
     return refresh.future;
@@ -52,6 +58,22 @@ class _Api extends Fake implements MusicApi {
   }) async => [_playlist];
   @override
   Future<List<PlaylistSummary>> similarPlaylists(String id) async => [];
+}
+
+class _Downloads extends Fake with ChangeNotifier implements DownloadController {
+  final submitted = <List<Song>>[];
+
+  @override
+  bool isDownloaded(Song song) => false;
+
+  @override
+  Future<BatchDownloadResult> enqueueBatch(
+    List<Song> songs,
+    AudioQuality quality,
+  ) async {
+    submitted.add(songs);
+    return BatchDownloadResult(enqueued: songs.length, skipped: 0, failed: 0);
+  }
 }
 
 // 观察页面交给播放器的列表和来源，不依赖真实账号、磁盘或音频引擎。
@@ -69,7 +91,9 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
   String? get errorMessage => null;
   @override
-  DownloadController? get downloadController => null;
+  DownloadController? downloadController;
+  @override
+  AudioQuality get downloadQuality => AudioQuality.standard;
   @override
   Future<void> playSong(
     Song song, {
@@ -156,6 +180,118 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Bravo'), findsNothing);
+  }
+
+  for (final outcome in ['leave', 'repeat', 'complete']) {
+    testWidgets('无缓存首批可点播，后续分页 $outcome', (tester) async {
+      tester.view.physicalSize = const Size(420, 940);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final second = Completer<void>();
+      final detail = Completer<void>();
+      final pages = <int>[];
+      final client = ApiClient(
+        client: MockClient((request) async {
+          switch (request.url.path) {
+            case '/playlist/detail':
+              await detail.future;
+              return jsonResponse({
+                'status': 1,
+                'data': {
+                  'global_collection_id': 'G',
+                  'name': '测试歌单',
+                  'count': 2,
+                },
+              });
+            case '/playlist/similar':
+              return jsonResponse({'status': 1, 'data': []});
+            case '/playlist/track/all':
+              final page = int.parse(request.url.queryParameters['page']!);
+              pages.add(page);
+              if (page == 2) await second.future;
+              final song = page == 1 || outcome == 'repeat' && pages.length == 2
+                  ? _a
+                  : _b;
+              return jsonResponse({
+                'status': 1,
+                'data': {
+                  'count': 2,
+                  'begin_idx': page - 1,
+                  'songs': [
+                    {'name': song.title, 'hash': song.hash, 'fileid': song.id},
+                  ],
+                },
+              });
+            default:
+              fail('意外请求 ${request.url.path}');
+          }
+        }),
+      );
+      addTearDown(client.close);
+      final service = MusicApi(client);
+      final cache = CacheService(store: NoDiskStore());
+      final auth = AuthController(service, cache);
+      final theme = ThemeController();
+      player = _Player();
+      addTearDown(theme.dispose);
+      addTearDown(auth.dispose);
+      addTearDown(player.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaylistDetailPage(
+            api: service,
+            auth: auth,
+            player: player,
+            playlist: _playlist,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(pages, [1, 2]);
+      expect(find.text('Alpha'), findsOneWidget);
+      await tester.tap(find.text('Alpha'));
+      expect(player.requested.map((s) => s.hash), ['a']);
+      if (outcome == 'leave') await tester.pumpWidget(const SizedBox());
+      final downloads = _Downloads();
+      addTearDown(downloads.dispose);
+      if (outcome == 'complete') {
+        player.downloadController = downloads;
+        await tester.tap(find.byIcon(Icons.download_rounded).hitTestable());
+        await tester.pump();
+        expect(downloads.submitted, isEmpty);
+      }
+      second.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        player.requested.map((s) => s.hash),
+        outcome == 'repeat' ? ['a'] : ['a', 'b'],
+      );
+      if (outcome == 'complete') {
+        expect(find.text('Bravo'), findsOneWidget);
+        expect(downloads.submitted.single.map((song) => song.hash), ['a', 'b']);
+      }
+      detail.complete();
+      await tester.pumpAndSettle();
+      expect(pages, [1, 2]);
+      Future<bool> cached() async =>
+          (await cache.read(
+            'cache_playlist_G',
+            decode: (json) => json['complete'],
+          ))?.data ==
+          true;
+      if (outcome == 'repeat') {
+        expect(find.text('Alpha'), findsOneWidget);
+        expect(await cached(), isFalse);
+        await tester.tap(find.text('加载失败，点击重试'));
+        await tester.pumpAndSettle();
+        expect(pages, [1, 2, 1, 2]);
+        expect(find.text('Bravo'), findsOneWidget);
+      }
+      if (outcome != 'leave') expect(await cached(), isTrue);
+    });
   }
 
   testWidgets('完整且未过期的歌单直接用于播放，下拉时仍可刷新', (tester) async {

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lyric/flutter_lyric.dart' as fl;
+import 'package:flutter_lyric/render/lyric_painter.dart' show LyricPainter;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1353,6 +1354,115 @@ void main() {
       await tester.pump();
       expect(find.text('pos=21'), findsOneWidget);
       expect(find.text('sel=21'), findsOneWidget);
+    });
+
+    testWidgets('长双语歌词跳到末段只遍历视口附近，逐字高亮和选句仍跟随', (tester) async {
+      final controller = fl.LyricController();
+      addTearDown(controller.dispose);
+      final lines = List.generate(360, (i) {
+        final time = Duration(seconds: i * 4);
+        final text = i.isEven ? '第 $i 句歌词需要换行并且包含双语翻译' : '短句 $i';
+        return LyricLine(
+          time: time,
+          text: text,
+          translation: i % 3 == 0 ? 'Line $i' : null,
+          words: [
+            LyricWord(
+              text: text,
+              time: time,
+              duration: const Duration(seconds: 4),
+            ),
+          ],
+        );
+      });
+      controller.loadLyricModel(
+        convertToFlutterLyricModel(lines, showTranslation: true),
+      );
+      var first = 0;
+      var activePaints = 0;
+      BlurredLyricView.debugOnFirstLayoutLine = (i) => first = i;
+      BlurredLyricView.debugOnActivePaint = () => activePaints++;
+      addTearDown(() {
+        BlurredLyricView.debugOnFirstLayoutLine = null;
+        BlurredLyricView.debugOnActivePaint = null;
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: BlurredLyricView(
+              controller: controller,
+              width: 320,
+              height: 560,
+              playing: false,
+              style: fl.LyricStyles.default1.copyWith(
+                textStyle: const TextStyle(fontSize: 19, color: Colors.white),
+                activeStyle: const TextStyle(fontSize: 28, color: Colors.white),
+                enableSwitchAnimation: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      LyricPainter currentPainter() => tester
+          .widgetList<CustomPaint>(
+            find.descendant(
+              of: find.byType(BlurredLyricView),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .map((w) => w.painter)
+          .whereType<LyricPainter>()
+          .single;
+
+      final initial = currentPainter().layout;
+      // 首屏只需要附近几行的放大排版。末段的普通行高仍须含换行和译文。
+      final distant = initial.metrics[348];
+      final originalHeight = initial.getLineHeight(false, 348);
+      expect(distant.translationHeight, greaterThan(0));
+      expect(originalHeight, greaterThan(distant.height));
+      expect(
+        initial.metrics.where((m) => m.activeMetrics.isNotEmpty).length,
+        lessThan(20),
+      );
+      controller.setProgress(const Duration(seconds: 1393));
+      await tester.pumpAndSettle();
+      expect(controller.activeIndexNotifiter.value, 348);
+      final painted = currentPainter();
+      final active = painted.layout.metrics[348];
+      expect(painted.layout.getLineHeight(false, 348), originalHeight);
+      expect(active.activeMetrics.length, greaterThan(1));
+      expect(
+        painted.activeHighlightWidth,
+        closeTo(active.words!.single.highlightWidth / 4, .01),
+      );
+      expect(first, inInclusiveRange(320, 348));
+      final before = activePaints;
+      controller.setProgress(const Duration(seconds: 1394));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(activePaints, greaterThan(before));
+      await tester.drag(find.byType(BlurredLyricView), const Offset(0, -155));
+      await tester.pumpAndSettle();
+      final selected = controller.selectedIndexNotifier.value;
+      expect(selected, greaterThan(348));
+      await tester.binding.handleSystemMessage({'type': 'fontsChange'});
+      await tester.pumpAndSettle();
+      expect(controller.selectedIndexNotifier.value, selected);
+      expect(controller.activeIndexNotifiter.value, 348);
+      final refreshed = currentPainter();
+      expect(refreshed.layout.metrics.first.activeMetrics, isEmpty);
+      expect(
+        refreshed.activeHighlightWidth,
+        closeTo(
+          refreshed.layout.metrics[348].words!.single.highlightWidth / 2,
+          .01,
+        ),
+      );
+      controller.notifyEvent(fl.LyricEvent.stopSelection);
+      controller.setProgress(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(first, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets(

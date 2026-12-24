@@ -11,9 +11,12 @@ import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/download_recovery.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/network_probe.dart';
 import 'package:kgka_music_hl/services/next_track_prebuffer.dart';
+import 'package:kgka_music_hl/services/playback_capture.dart';
 import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:kgka_music_hl/services/quality_policy.dart';
@@ -576,6 +579,18 @@ class _HttpReadingFakePlayer extends Fake implements AudioPlayer {
   }
 }
 
+class _IsolatedStorage extends DownloadService {
+  _IsolatedStorage(this.root);
+  final Directory root;
+
+  @override
+  Future<Directory> playCacheDir() async => root;
+
+  @override
+  Future<DownloadScan> discover(Set<String> known) async =>
+      (songs: <Song>[], partial: false);
+}
+
 class _StubDownloadController extends Fake implements DownloadController {
   final Map<String, String> localPaths = {};
 
@@ -829,6 +844,209 @@ void main() {
         api: api,
         prebuffer: prebuffer,
       );
+    }
+
+    for (final complete in [false, true]) {
+      test('顺播写盘停滞时${complete ? '收齐的末块异步落盘' : '未收齐的副本停止积压'}', () async {
+        final root = await Directory.systemTemp.createTemp('ka-slow-cache-');
+        final directory = Completer<Directory>();
+        final bytes = _deterministicBytes(1024 * 1024);
+        final capture = PlaybackCapture(
+          _song('B'),
+          AudioQuality.standard,
+          bytes.length + (complete ? 0 : 1),
+          () => directory.future,
+        );
+        addTearDown(() async {
+          if (!directory.isCompleted) directory.complete(root);
+          await capture.discard();
+          await root.delete(recursive: true);
+        });
+        expect(capture.start(), isTrue);
+        capture.add(bytes);
+        // 目录尚未就绪。只有后面还会收到数据时才需要限制积压。
+        await capture.backpressure;
+        if (!complete) capture.add([1]);
+        capture.finish();
+        directory.complete(root);
+        final file = await capture.completed;
+        if (complete) {
+          expect(file, isNotNull);
+          expect(listEquals(await file!.readAsBytes(), bytes), isTrue);
+        } else {
+          expect(file, isNull);
+        }
+        await capture.discard();
+        expect(root.listSync(), isEmpty);
+      });
+    }
+
+    test('顺播预缓冲命中，稳定播放后缓存成品复用同一份上游字节', () async {
+      final bytes = _deterministicBytes(4 * 1024 * 1024)
+        ..setAll(0, [0xff, 0xfb, 0x90, 0x64]);
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(65536),
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: bytes,
+        etag: '"version1"',
+      );
+      final rig = await createRig(simulateHeadAndInitialProbe: true);
+      final root = await Directory.systemTemp.createTemp('ka-capture-');
+      final service = _IsolatedStorage(root);
+      final downloads = DownloadController(service, rig.api);
+      rig.player.downloadController = downloads;
+      addTearDown(() async {
+        rig.player.dispose();
+        await downloads.cancelActivePlayCache();
+        downloads.dispose();
+        service.dispose();
+        await root.delete(recursive: true);
+      });
+      await downloads.initialize();
+      final a = _song('A');
+      final b = _song('B');
+      await rig.player.playSong(a, queue: [a, b]);
+      await _waitFor(() => rig.api.resolveCalls['H_B'] == 1);
+      rig.fakeAudio.emitPosition(const Duration(seconds: 48));
+      await _waitFor(() => rig.prebuffer.stats.readyCount == 1);
+      await rig.player.next();
+      expect(rig.prebuffer.stats.hits, 1);
+      expect(downloads.playCacheEntries, isEmpty);
+      await _waitFor(
+        () => downloads.playCacheEntries.isNotEmpty,
+        timeout: const Duration(seconds: 20),
+      );
+      final path = await downloads.localPathFor(b, AudioQuality.standard);
+      expect(path, isNotNull);
+      expect(listEquals(await File(path!).readAsBytes(), bytes), isTrue);
+      expect(
+        listEquals(
+          rig.fakeAudio.downloadedPayloads[rig.fakeAudio.loadedUrls.last],
+          bytes,
+        ),
+        isTrue,
+      );
+      expect(origin.totalBytesSentFor('H_B.mp3'), bytes.length);
+      expect(origin.requestsFor('H_B.mp3'), hasLength(2));
+      await _waitFor(() => root.listSync().length == 1);
+    });
+
+    for (final scenario in [
+      'seek',
+      'version',
+      'clear',
+      'disabled',
+      'switch',
+      'lossless',
+      'disconnect',
+    ]) {
+      test('顺播副本 $scenario 不发布缺失、错版、错音质或已撤销的内容', () async {
+        final bytes = _deterministicBytes(1400 * 1024)
+          ..setAll(0, [0xff, 0xfb, 0x90, 0x64]);
+        final song = _song('B');
+        final quality = scenario == 'lossless'
+            ? AudioQuality.lossless
+            : AudioQuality.standard;
+        const name = 'H_B.mp3';
+        origin.tracks[name] = _OriginTrackConfig(bytes: bytes, etag: '"v1"');
+        final buffer = NextTrackPrebuffer(enabledOverride: true);
+        final root = await Directory.systemTemp.createTemp('ka-stream-check-');
+        final service = _IsolatedStorage(root);
+        final downloads = DownloadController(
+          service,
+          _FakeOriginMusicApi(origin),
+        );
+        final client = HttpClient();
+        addTearDown(() async {
+          client.close(force: true);
+          await buffer.dispose();
+          await downloads.cancelActivePlayCache();
+          downloads.dispose();
+          service.dispose();
+          await root.delete(recursive: true);
+        });
+        await downloads.initialize();
+        await downloads.setPlayLosslessCacheLimit(8 * 1024 * 1024);
+        buffer.start(
+          NextTrackPrebufferTarget(
+            trackKey: song.hash,
+            requestedQuality: quality,
+            plannedQuality: quality,
+            effectiveQuality: quality,
+            smartQualityEnabled: false,
+            playUrl: PlayUrl(url: origin.urlFor(name), hash: song.hash),
+            expiresAt: DateTime.now().add(const Duration(minutes: 1)),
+          ),
+          network: QualityNetworkKind.wifi,
+        );
+        await _waitFor(() => buffer.stats.readyCount == 1);
+        final claim = (await buffer.claim(
+          trackKey: song.hash,
+          requestedQuality: quality,
+          plannedQuality: quality,
+          effectiveQuality: quality,
+          smartQualityEnabled: false,
+        ))!;
+        final capture = buffer.capturePlayback(
+          claim.sessionId,
+          (size) => downloads.beginPlaybackCapture(song, quality, size),
+        )!;
+        if (scenario == 'version') {
+          origin.tracks[name] = _OriginTrackConfig(
+            bytes: _deterministicBytes(bytes.length, seed: 97),
+            etag: '"v2"',
+          );
+        }
+        if (scenario == 'disconnect') {
+          origin.tracks[name] = _OriginTrackConfig(
+            bytes: bytes,
+            etag: '"v1"',
+            chunkDelay: const Duration(milliseconds: 15),
+          );
+        }
+        final request = await client.getUrl(Uri.parse(claim.proxyUrl));
+        if (scenario == 'seek') {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=950000-');
+        }
+        final response = await request.close();
+        if (scenario == 'disconnect') {
+          final subscription = response.listen(null);
+          client.close(force: true);
+          await subscription.cancel();
+        } else if (scenario == 'version') {
+          // 模拟源站忽略 If-Range，仍返回长度相同、版本不同的后段。
+          var received = 0;
+          await expectLater(
+            response.forEach((chunk) => received += chunk.length),
+            throwsA(isA<HttpException>()),
+          );
+          expect(received, lessThanOrEqualTo(claim.prebufferedBytes));
+        } else {
+          final received = await response.fold<int>(
+            0,
+            (n, chunk) => n + chunk.length,
+          );
+          expect(received, bytes.length - (scenario == 'seek' ? 950000 : 0));
+        }
+        if (scenario == 'clear') await downloads.clearPlayCache();
+        if (scenario == 'disabled') {
+          await downloads.setPlayCacheLimit(0);
+          expect(
+            downloads.beginPlaybackCapture(song, quality, bytes.length),
+            isNull,
+          );
+        }
+        if (scenario == 'switch') buffer.releaseActive();
+        await downloads
+            .publishPlaybackCapture(capture)
+            .timeout(const Duration(seconds: 4));
+        expect(downloads.playCacheEntries, isEmpty);
+        if (scenario == 'disconnect') {
+          expect(origin.totalBytesSentFor(name), lessThan(bytes.length));
+        }
+        expect(root.listSync(), isEmpty);
+      });
     }
 
     test('1-3. 正确触发、同曲去重、且正式播放逐字节复用（零重复下载）', () async {

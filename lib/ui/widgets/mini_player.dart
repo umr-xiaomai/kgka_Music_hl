@@ -6,15 +6,18 @@ import 'package:flutter/services.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
+import '../../services/cover_service.dart';
 import '../design_tokens.dart';
 import '../pages/player_page.dart';
 import 'favorite_button.dart';
+import 'cover_palette.dart';
 import 'song_artwork.dart';
 import 'state_selector.dart';
 
 /// 全局紧凑迷你播放器。
 ///
-/// 视觉保持中性黑白胶囊，主要入口和原有手势不变：
+/// 用封面缩略图给胶囊背景着色，主要入口和原有手势不变：
 /// 点击打开播放器，长按切换播放状态。
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({
@@ -54,7 +57,7 @@ class MiniPlayer extends StatelessWidget {
         if (song == null) return null;
         return (
           songKey:
-              '${song.source.name}|${song.id}|${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+              '${song.source.name}|${song.id}|${song.albumAudioId}|${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
           isPlaying: player.isPlaying,
           isBuffering: player.isBuffering,
           isPreparing: player.isPreparing,
@@ -72,6 +75,15 @@ class MiniPlayer extends StatelessWidget {
         final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
         final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
         final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
+        final cover = CoverService.instance.resolveSync(song);
+        // SongArtwork 补取封面时只会重建自身，底色也要等同一个请求返回。
+        Future<Color?> tint(String? url) =>
+            CoverPalette.colorFor(url, thumbnailPixels: 100);
+        final tintFuture = cover != null
+            ? tint(cover)
+            : song.source == SongSource.netease
+            ? CoverService.instance.resolve(song).then(tint)
+            : null;
 
         return Align(
           alignment: Alignment.bottomCenter,
@@ -102,6 +114,33 @@ class MiniPlayer extends StatelessWidget {
                         height: 68,
                         child: Stack(
                           children: [
+                            if (tintFuture != null)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: FutureBuilder<Color?>(
+                                    key: ValueKey(cover ?? song),
+                                    future: tintFuture,
+                                    builder: (_, snapshot) {
+                                      final color = snapshot.data;
+                                      if (color == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            colors: [
+                                              color.withValues(
+                                                alpha: isDark ? .24 : .16,
+                                              ),
+                                              color.withValues(alpha: .04),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
                               child: Row(

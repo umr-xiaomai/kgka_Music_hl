@@ -1,0 +1,20 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center_vertical" android:orientation="horizontal">
+    <ImageView android:id="@+id/shade_previous" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="match_parent" android:scaleType="centerInside"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="上一首" android:tint="@color/shade_transport"
+        android:src="@drawable/audio_service_skip_previous"/>
+    <FrameLayout android:layout_width="48dp" android:layout_height="match_parent">
+        <ImageView android:id="@+id/shade_disc" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:importantForAccessibility="no" android:src="@drawable/shade_disc" android:padding="5dp"/>
+        <ImageView android:id="@+id/shade_toggle" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:background="?android:attr/selectableItemBackgroundBorderless" android:padding="11dp"/>
+    </FrameLayout>
+    <ImageView android:id="@+id/shade_next" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="match_parent" android:scaleType="centerInside"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="下一首" android:tint="@color/shade_transport"
+        android:src="@drawable/audio_service_skip_next"/>
+</LinearLayout>

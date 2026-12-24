@@ -135,6 +135,7 @@ void main() {
       expect(handler.mediaItem.value!.artUri, Uri.parse(enriched.coverUrl!));
       handler.updateLyricMetadata(lyricText: '第二句歌词');
       expect(handler.mediaItem.value!.title, '第二句歌词');
+      expect(handler.mediaItem.value!.extras!['kaTrackTitle'], '歌名');
       expect(handler.mediaItem.value!.extras!['currentLyric'], '第二句歌词');
 
       handler.setBluetoothLyricsTitleSync(false);
@@ -150,6 +151,7 @@ void main() {
         currentSong: next,
       );
       expect(handler.mediaItem.value!.title, '下一首');
+      expect(handler.mediaItem.value!.extras!['kaTrackTitle'], '下一首');
       expect(handler.mediaItem.value!.extras!['currentLyric'], isNull);
     },
   );

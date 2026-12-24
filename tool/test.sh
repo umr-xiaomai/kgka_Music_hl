@@ -26,7 +26,7 @@ for scope in "$@"; do
                test/{folder_filter,song_models,song_from_search,release_date}_test.dart) ;;
     playback)
       suites+=(test/{audio_*,playback_*,player_*,source_*,*lyrics,lyric_timeline}_test.dart
-               test/{completion_double_switch,deep_link,listen_time_api,playlist_playback_order}_test.dart
+               test/{completion_double_switch,deep_link,listen_time_api,mini_player_cover,playlist_playback_order}_test.dart
                test/{quality_policy,shuffle_cycle,song_url,netease_song_url,url_warm_cache,next_track_prebuffer,rhythm_hold,performance_hotpath}_test.dart
                test/flows/{playback,lyrics,downloads}_test.dart) ;;
     downloads)
