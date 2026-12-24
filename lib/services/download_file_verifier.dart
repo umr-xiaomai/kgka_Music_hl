@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 
@@ -32,7 +33,11 @@ class DownloadFileVerifier {
       if (ownership == null && playbackDigest == null) {
         return (matches: previous == null || previous == before, stamp: before);
       }
-      if (previous == before && identical(_index.downloads[key], entry)) {
+      // Windows 上原地改写再还原修改时间时，FileStat.changed 也可能不变。
+      // 这时即使大小和时间都吻合，也要核对下载或重新关联时保存的摘要。
+      if ((kIsWeb || !Platform.isWindows) &&
+          previous == before &&
+          identical(_index.downloads[key], entry)) {
         return (matches: true, stamp: before);
       }
       final matches = ownership != null

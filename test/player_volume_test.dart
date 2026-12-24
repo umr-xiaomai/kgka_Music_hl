@@ -623,6 +623,18 @@ void main() {
           expect(handler.seeks.last, const Duration(seconds: 87));
           expect(p.position, const Duration(seconds: 87));
           expect(p.isPlaying, isFalse);
+          if (restore) {
+            // 暂停时的定位会异步覆盖旧进度，等新进度可读再清理目录。
+            final store = PlaybackStateStore();
+            final deadline = Stopwatch()..start();
+            var saved = await store.readPosition(a.hash);
+            while (saved != p.position &&
+                deadline.elapsed < const Duration(seconds: 3)) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              saved = await store.readPosition(a.hash);
+            }
+            expect(saved, const Duration(seconds: 87));
+          }
         });
       }
 
@@ -932,15 +944,22 @@ void main() {
         if (action == 'pending') expect(p.pendingSongs, [missing]);
         // 失联提示后立即退到后台。通过另一个读取方观察真实落盘结果。
         // 上面的直接点歌用例另行覆盖留在前台时的自动保存。
+        // 保存队列后还要写进度。两者均能读回后才允许清理临时目录。
+        const position = Duration(seconds: 17);
+        handler.audioPlayer.position = position;
         p.setAppForeground(false);
         final store = PlaybackStateStore();
         final deadline = Stopwatch()..start();
         var saved = await store.readQueue();
-        while (!saved.fromFile && deadline.elapsed < const Duration(seconds: 3)) {
+        var progress = await store.readPosition(a.hash);
+        while ((!saved.fromFile || progress != position) &&
+            deadline.elapsed < const Duration(seconds: 3)) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
           saved = await store.readQueue();
+          progress = await store.readPosition(a.hash);
         }
         expect(saved.fromFile, isTrue);
+        expect(progress, position);
         expect(saved.song?.hash, a.hash);
         if (action == 'pending') expect(saved.navigation['pending'], isNotEmpty);
       });

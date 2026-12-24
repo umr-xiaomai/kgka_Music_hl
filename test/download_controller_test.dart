@@ -541,19 +541,20 @@ void main() {
       expect(await user.readAsString(), '用户歌词');
       expect(await File('${dir.path}${Platform.pathSeparator}a.mp3').exists(), isFalse);
     });
-    test('点播和批量去重各只读一次未变文件状态，异常复核通过后复用新状态', () async {
+    test('点播和批量去重在 Windows 复核内容，其他平台复用未变文件状态', () async {
       const quality = AudioQuality.standard;
       await controller.download(a, quality);
       final path = controller.entryFor(a)!.filePath!;
       service.stampReads = 0;
       expect(await controller.localPathFor(a, quality), path);
       expect((await controller.enqueueBatch([a], quality)).skipped, 1);
-      expect(service.stampReads, 2);
+      final readsPerCheck = Platform.isWindows ? 2 : 1;
+      expect(service.stampReads, 2 * readsPerCheck);
       await File(path).setLastModified(DateTime(2020));
       expect(await controller.localPathFor(a, quality), path);
-      expect(service.stampReads, 4);
+      expect(service.stampReads, 2 * readsPerCheck + 2);
       expect((await controller.enqueueBatch([a], quality)).skipped, 1);
-      expect(service.stampReads, 5);
+      expect(service.stampReads, 3 * readsPerCheck + 2);
       expect(service.transferCount, 1);
     });
     test('同长度同修改时间换歌后，播放与重扫均不能重绑，原件恢复后可用', () async {
