@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
-import '../widgets/song_artwork.dart';
+import '../widgets/crossfade_artwork.dart';
 import '../widgets/status_bar_overlay.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -18,7 +18,6 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../core/lyric_timeline.dart';
 import '../../models/music_models.dart';
-import '../../services/cover_service.dart';
 import '../../services/lyric_converter.dart';
 import '../../services/macos_system_service.dart';
 import '../widgets/audio_effects_sheet.dart';
@@ -78,6 +77,8 @@ class PlayerPage extends StatefulWidget {
     this.onClose,
     this.transition,
   });
+
+  static const Key landscapeCoverKey = ValueKey('player_landscape_cover');
 
   final PlayerController player;
   final AuthController auth;
@@ -551,7 +552,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
         backgroundColor: Colors.black,
         body: Stack(
           children: [
-            _ArtworkBackground(song: widget.song),
+            ArtworkBackground(song: widget.song),
             if (isSplitLayout &&
                 !kIsWeb &&
                 defaultTargetPlatform == TargetPlatform.macOS)
@@ -769,106 +770,31 @@ String _lyricDisplayModeLabel(_LyricDisplayMode mode) {
 
 // 专辑大图等候高清帧时，复用背景正在解码的同一张未模糊封面。
 int get _coverPreviewPixels =>
-    ThemeController.instance.liquidGlassEnabled ? 360 : 720;
+    ((ThemeController.maybeInstance?.playerBackgroundBlur ??
+                ThemeController.defaultPlayerBackgroundBlur) >
+            0)
+        ? 360
+        : 720;
 
-class _ArtworkBackground extends StatefulWidget {
-  const _ArtworkBackground({required this.song});
+/// 新旧封面各自保留烘焙结果，背景和前景使用相同的过渡规则。
+class ArtworkBackground extends StatelessWidget {
+  const ArtworkBackground({super.key, required this.song});
 
   final Song song;
 
   @override
-  State<_ArtworkBackground> createState() => _ArtworkBackgroundState();
-}
-
-class _ArtworkBackgroundState extends State<_ArtworkBackground> {
-  /// 缺封面时由 CoverService 补取后刷新。
-  String? _coverUrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _coverUrl = CoverService.instance.resolveSync(widget.song);
-    unawaited(_resolveCover());
-  }
-
-  Future<void> _resolveCover() async {
-    if (_coverUrl != null && _coverUrl!.isNotEmpty) return;
-    final song = widget.song;
-    final url = await CoverService.instance.resolve(song);
-    if (!mounted || url == null || url.isEmpty) return;
-    if (widget.song.source != song.source ||
-        widget.song.albumAudioId != song.albumAudioId ||
-        widget.song.hash != song.hash ||
-        widget.song.id != song.id ||
-        widget.song.coverUrl != song.coverUrl) {
-      return;
-    }
-    setState(() => _coverUrl = url);
-  }
-
-  @override
-  void didUpdateWidget(covariant _ArtworkBackground oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.song.source != widget.song.source ||
-        oldWidget.song.albumAudioId != widget.song.albumAudioId ||
-        oldWidget.song.hash != widget.song.hash ||
-        oldWidget.song.id != widget.song.id ||
-        oldWidget.song.coverUrl != widget.song.coverUrl) {
-      _coverUrl = CoverService.instance.resolveSync(widget.song);
-      unawaited(_resolveCover());
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final coverUrl = _coverUrl;
-
     return RepaintBoundary(
       child: ExcludeSemantics(
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 始终显示渐变兜底背景，避免封面加载期间出现纯黑背景
             const _FallbackBackground(),
-            if (coverUrl != null && coverUrl.isNotEmpty)
-              ClipRect(
-                child: Builder(
-                  builder: (context) {
-                    final liquidGlass =
-                        ThemeController.instance.liquidGlassEnabled;
-                    // 模糊半径换算到烘焙图尺寸：原 ImageFiltered 的 sigma 26
-                    // 是逻辑像素，封面按长边铺满屏幕，对应到烘焙图上的半径
-                    // 约为 26 * 烘焙尺寸 / 屏幕长边（手机竖屏约 11.7）。
-                    final maxDimension = MediaQuery.sizeOf(context).longestSide;
-                    final decodeSize = _coverPreviewPixels;
-                    // 对烘焙模糊半径取整量化，避免桌面窗口拖拽缩放时每变化 1px 就重建全屏烘焙图。
-                    final bakeSigma = liquidGlass && maxDimension > 0
-                        ? (26 * decodeSize / maxDimension)
-                              .roundToDouble()
-                              .clamp(4.0, 24.0)
-                        : 0.0;
-                    return BakedCoverImage(
-                      url: coverUrl,
-                      decodeWidth: decodeSize,
-                      decodeHeight: decodeSize,
-                      blurSigma: bakeSigma,
-                      // 一次烘焙逐像素压缩亮度。抬起暗部，白底压到中间调，
-                      // 保留 76% 色差，灰阶保持中性，无需再次取图和回读像素。
-                      // dart format off
-                      colorFilter: const ColorFilter.matrix([
-                        .70, -.20, -.02, 0, 46,
-                        -.06, .56, -.02, 0, 46,
-                        -.06, -.20, .74, 0, 46,
-                        0, 0, 0, 1, 0,
-                      ]),
-                      // dart format on
-                      filterQuality: liquidGlass
-                          ? FilterQuality.low
-                          : FilterQuality.medium,
-                    );
-                  },
-                ),
-              ),
+            ArtworkTransition(
+              song: song,
+              fit: StackFit.expand,
+              builder: (url) => _BakedBackgroundLayer(url: url),
+            ),
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -887,6 +813,47 @@ class _ArtworkBackgroundState extends State<_ArtworkBackground> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _BakedBackgroundLayer extends StatelessWidget {
+  const _BakedBackgroundLayer({required this.url});
+
+  final String? url;
+
+  @override
+  Widget build(BuildContext context) {
+    final coverUrl = url;
+    if (coverUrl == null || coverUrl.isEmpty) return const SizedBox.shrink();
+    final blur =
+        ThemeController.maybeInstance?.playerBackgroundBlur ??
+        ThemeController.defaultPlayerBackgroundBlur;
+    final maxDimension = MediaQuery.sizeOf(context).longestSide;
+    final decodeSize = blur > 0 ? 360 : 720;
+    // 屏幕上的逻辑像素换算为烘焙图像的像素。
+    final sigma = maxDimension > 0 ? blur * decodeSize / maxDimension : 0.0;
+    // 桌面连续拖动窗口时，半像素内的变化复用同一张背景。
+    final bakeSigma = AdaptiveLayout.isDesktop && sigma > 0
+        ? math.max(0.5, (sigma * 2).round() / 2)
+        : sigma;
+    return ClipRect(
+      child: BakedCoverImage(
+        url: coverUrl,
+        decodeWidth: decodeSize,
+        decodeHeight: decodeSize,
+        blurSigma: bakeSigma,
+        // 保留封面色彩，并抬高暗部亮度。
+        // dart format off
+        colorFilter: const ColorFilter.matrix([
+          .70, -.20, -.02, 0, 46,
+          -.06, .56, -.02, 0, 46,
+          -.06, -.20, .74, 0, 46,
+          0, 0, 0, 1, 0,
+        ]),
+        // dart format on
+        filterQuality: blur > 0 ? FilterQuality.low : FilterQuality.medium,
       ),
     );
   }
@@ -1432,7 +1399,8 @@ class _LandscapeArtworkShowcaseState extends State<_LandscapeArtworkShowcase> {
                     borderRadius: BorderRadius.circular(
                       widget.compact ? 15 : 21,
                     ),
-                    child: SongArtwork(
+                    child: CrossfadeArtwork(
+                      key: PlayerPage.landscapeCoverKey,
                       song: widget.song,
                       size: double.infinity,
                       previewPixels: _coverPreviewPixels,
@@ -2286,7 +2254,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
                   borderRadius: BorderRadius.circular(artworkRadius),
                   child: Hero(
                     tag: 'player_cover',
-                    child: SongArtwork(
+                    child: CrossfadeArtwork(
                       song: widget.song,
                       size: double.infinity,
                       previewPixels: _coverPreviewPixels,
@@ -2370,7 +2338,7 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
               borderRadius: BorderRadius.circular(12),
               child: Hero(
                 tag: 'player_cover',
-                child: SongArtwork(
+                child: CrossfadeArtwork(
                   song: widget.song,
                   size: double.infinity,
                   previewPixels: _coverPreviewPixels,

@@ -281,6 +281,18 @@ void main() {
     return root;
   }
 
+  // 暂停和定位会异步保存进度。另一个读取方能读到目标值后才可清理隔离目录。
+  Future<void> expectSavedPosition(Song song, Duration expected) async {
+    final reader = PlaybackStateStore();
+    final elapsed = Stopwatch()..start();
+    var saved = await reader.readPosition(song.hash);
+    while (saved != expected && elapsed.elapsed < const Duration(seconds: 3)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      saved = await reader.readPosition(song.hash);
+    }
+    expect(saved, expected, reason: '暂停进度应属于 ${song.hash}');
+  }
+
   test(
     'PlayerController adjusts, mutes, persists, and restores volume',
     () async {
@@ -625,17 +637,7 @@ void main() {
           expect(handler.seeks.last, target);
           expect(p.position, target);
           expect(p.isPlaying, isFalse);
-
-          // 暂停时定位异步保存进度，读回最后一次定位后才能清理隔离目录。
-          final store = PlaybackStateStore();
-          final deadline = Stopwatch()..start();
-          var saved = await store.readPosition(a.hash);
-          while (saved != target &&
-              deadline.elapsed < const Duration(seconds: 3)) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-            saved = await store.readPosition(a.hash);
-          }
-          expect(saved, target);
+          await expectSavedPosition(a, target);
         });
       }
 
@@ -982,6 +984,8 @@ void main() {
         await p.playSong(a, queue: const [a, b]);
         final preview = p.playClimaxPreview();
         if (changeSong) await p.next();
+        const pausedAt = Duration(seconds: 17);
+        handler.audioPlayer.position = pausedAt;
         await p.pause();
         p.duration = const Duration(minutes: 4);
         api.delayedClimax!.complete(
@@ -996,6 +1000,7 @@ void main() {
         expect(p.currentSong, same(changeSong ? b : a));
         expect(p.isPlaying, isFalse);
         if (changeSong) expect(p.climax, isNull);
+        await expectSavedPosition(changeSong ? b : a, pausedAt);
       });
     }
 
@@ -1023,6 +1028,7 @@ void main() {
       handler.seekGate!.complete();
       expect(await preview, isFalse);
       expect(p.isPlaying, isFalse);
+      await expectSavedPosition(a, const Duration(seconds: 67));
     });
 
     test('$platform 手动下载优先，标明下载音质，本地曲不伪报无损', () async {

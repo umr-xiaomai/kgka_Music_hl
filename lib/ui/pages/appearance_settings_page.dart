@@ -301,6 +301,28 @@ class AppearanceSettingsPage extends StatelessWidget {
                           value: theme.liquidGlassEnabled,
                           onChanged: _setVisualEffects,
                         ),
+                        const SettingsDivider(),
+                        SettingsSwitchTile(
+                          icon: Icons.gradient_rounded,
+                          title: '切歌封面过渡动画',
+                          subtitle: '切歌时封面与背景淡入淡出，可独立开启',
+                          value: theme.coverCrossfadeEnabled,
+                          onChanged: (value) =>
+                              theme.setCoverCrossfadeEnabled(value),
+                        ),
+                        const SettingsDivider(),
+                        SettingsSliderTile(
+                          icon: Icons.blur_on_rounded,
+                          title: '播放器背景模糊',
+                          subtitle: '独立调节播放页背景，0 表示关闭模糊',
+                          value: theme.playerBackgroundBlur,
+                          min: 0,
+                          max: ThemeController.maxPlayerBackgroundBlur,
+                          step: ThemeController.playerBackgroundBlurStep,
+                          unit: 'px',
+                          onChanged: (value) =>
+                              theme.setPlayerBackgroundBlur(value),
+                        ),
                       ],
                     ),
                   ],

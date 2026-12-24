@@ -123,7 +123,7 @@
 | 网易云搜歌 | GET `/search` → GET `/song/detail` | `/search`: `keywords`, `limit`, `offset`, `type=1`；`/song/detail`: `ids` | `/song/detail` 不在 `api.json` 中；按正整数 ID 批量补全曲目详情 | [SearchPage](../../lib/ui/pages/search_page.dart) |
 | 网易云取链 | GET `/song/url`（Envelope） | `id`, `br`（`128000`/`320000`/`999000`） | 强校验外层/内层 `code == 200`、返回 `id` 一致、URL 在 `*.music.126.net`/`127.net` 白名单（强制转 HTTPS）、`freeTrialInfo` 命中则判 `vipOrTrial` 拒播 | [PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
 | 网易云歌词 | GET `/lyric` | `id` | 失败静默降级为酷狗关键词搜词 | [MusicApi.lyrics](../../lib/services/music_api.dart) |
-| 补查网易云封面 | GET `/song/detail` | `ids`（单曲） | 10s 超时、无重试；进程内按 ID 缓存（含负缓存）并合并并发请求 | [CoverService](../../lib/services/cover_service.dart) |
+| 补查网易云封面 | GET `/song/detail` | `ids`（单曲） | 单次超时 10 秒。普通列表不主动重试，播放控件遇网络故障按 1、2、4、8 秒退避，每轮最多请求 5 次。限流和业务拒绝停止本轮请求。按 ID 合并并发请求，最多缓存 2,000 条地址或明确无图的结果 | [CoverService](../../lib/services/cover_service.dart) |
 
 ### 3.2 第三方直连服务与媒体下载
 

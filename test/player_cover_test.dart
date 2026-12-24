@@ -14,7 +14,6 @@ import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/artwork.dart';
 import 'package:kgka_music_hl/ui/widgets/baked_cover_image.dart';
 import 'package:kgka_music_hl/ui/widgets/desktop_player_bar.dart';
-import 'package:kgka_music_hl/ui/widgets/song_artwork.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/json_response.dart';
@@ -81,7 +80,7 @@ Song _song(String id) => Song(
 );
 
 final _raw = find.descendant(
-  of: find.byType(SongArtwork),
+  of: find.byType(Artwork),
   matching: find.byType(RawImage),
 );
 
@@ -117,7 +116,9 @@ void main() {
       Future<void> next(int index) async {
         await tester.tap(find.byTooltip('下一首'));
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
         expect(find.text(songs[index].title), findsOneWidget);
         expect(
           tester.widget<BakedCoverImage>(find.byType(BakedCoverImage)).url,
@@ -149,8 +150,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       _expectCover(tester, coverC, '当前曲目的大图到达就替换预览');
 
-      // 歌曲标识未变，后来取得新的封面地址。两种尺寸均未到达时不沿用原图。
-      await theme.setLiquidGlassEnabled(false);
+      // 歌曲标识未变，后来取得新的封面地址。关闭过渡且两种尺寸均未到达时不沿用原图。
+      await theme.setPlayerBackgroundBlur(0);
+      await theme.setCoverCrossfadeEnabled(false);
       const updated = Song(
         id: 'C',
         hash: 'C',
@@ -166,7 +168,7 @@ void main() {
       _expectCover(tester, null, '新封面未到时不保留旧图');
       expect(
         find.descendant(
-          of: find.byType(SongArtwork),
+          of: find.byType(Artwork),
           matching: find.byIcon(Icons.music_note_rounded),
         ),
         findsOneWidget,

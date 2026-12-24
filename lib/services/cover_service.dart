@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,23 +7,21 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import '../models/music_models.dart';
 
-/// 封面获取服务：补取缺失的封面，并给网易云图片补上必要的请求头 / 尺寸。
-///
-/// 三件事：
-/// 1. **缺封面时补取**：歌曲自身没有 `coverUrl` 时，按来源拉一次封面并缓存。
-///    目前实现网易云：`/song/detail` → `songs[0].al.picUrl`。
-/// 2. **请求头**：网易云图片 CDN 会把 `Dart/<版本> (dart:io)` 直接 403 掉
-///    （实测：无 UA / 浏览器 UA 返回 200，`Dart/3.5 (dart:io)` 返回 403），
-///    而 Flutter 的 `Image.network` 用的正是 dart:io 默认 UA，
-///    所以网易云图片必须带上浏览器 UA。
-/// 3. **尺寸**：网易云图片支持 `?param=宽y高`，原图动辄 1.5~2MB，
-///    按显示尺寸取图能省一大截。酷狗靠 URL 里的 `{size}` 占位符，
-///    由模型层的 [normalizeImageUrl] 处理。
-///
-/// 注意：`resolve()` 返回的是**原始地址**，尺寸拼接只发生在渲染层
-/// （[sized]），避免同一张图被拼两次 `?param=` 变成非法 URL。
+/// 网络故障允许有限重试，服务端拒绝请求时留给下次主动加载。
+enum CoverFetchFailure { noCover, network, rejected }
+
+class CoverFetchResult {
+  const CoverFetchResult._(this.url, this.failure);
+
+  final String? url;
+  final CoverFetchFailure? failure;
+}
+
+/// 补取网易云详情中的原始封面地址。图片尺寸与请求头由渲染层按需选择。
 class CoverService {
-  CoverService({http.Client? client}) : _client = client ?? http.Client();
+  CoverService({http.Client? client, Duration? retryBaseDelay})
+    : _client = client ?? http.Client(),
+      _retryBaseDelay = retryBaseDelay ?? defaultRetryBaseDelay;
 
   /// 全局单例：封面地址在内存里复用，列表滚动不会反复请求。
   static final CoverService instance = CoverService();
@@ -32,20 +29,26 @@ class CoverService {
   final http.Client _client;
 
   static const _maxCacheEntries = 2000;
-
-  /// songId → 补取到的封面地址（null 表示服务端明确返回无封面，LRU 上限防无限增长）。
-  final LinkedHashMap<String, String?> _cache = LinkedHashMap();
-  final _inflight = <String, Future<({String? url, bool cacheable})>>{};
+  final _cache = <String, String?>{};
+  final _inflight = <String, Future<CoverFetchResult>>{};
+  final _playbackRequests = <String, Future<String?>>{};
 
   void _writeCache(String key, String? value) {
     _cache.remove(key);
     _cache[key] = value;
-    while (_cache.length > _maxCacheEntries) {
-      _cache.remove(_cache.keys.first);
-    }
+    if (_cache.length > _maxCacheEntries) _cache.remove(_cache.keys.first);
   }
 
   static const _timeout = Duration(seconds: 10);
+
+  /// 单次补取的最大尝试次数（含首次）。
+  static const int maxAttempts = 5;
+
+  /// 指数退避的默认基数：第 n 次失败后等待 `base * 2^(n-1)`。
+  static const Duration defaultRetryBaseDelay = Duration(seconds: 1);
+
+  /// 本实例实际使用的退避基数。测试可注入 0 以免真的等 15 秒。
+  final Duration _retryBaseDelay;
 
   /// 网易云接口请求用的浏览器 UA。
   ///
@@ -109,50 +112,73 @@ class CoverService {
     return '$base?param=${pixels.toInt()}y${pixels.toInt()}';
   }
 
-  /// 解析某首歌应显示的封面地址（缺封面时会发起补取）。
-  ///
-  /// 返回的是**原始地址**（未拼尺寸），尺寸交给渲染层。
-  Future<String?> resolve(Song song) async {
+  static String _songId(Song song) => (song.albumAudioId ?? song.id).trim();
+
+  /// 普通列表保持单次请求。与播放器并发时复用同一个详情请求。
+  Future<String?> resolve(Song song) => _resolve(song, retry: false);
+
+  /// 前景、背景和迷你播放器取色共享整轮退避，最多请求五次。
+  Future<String?> resolveForPlayback(Song song) => _resolve(song, retry: true);
+
+  Future<String?> _resolve(Song song, {required bool retry}) async {
     final own = song.coverUrl;
     if (own != null && own.isNotEmpty) return own;
-    if (song.source != SongSource.netease) return own;
-
-    final songId = (song.albumAudioId ?? song.id).trim();
-    if (songId.isEmpty) return null;
-
-    // 命中缓存就直接返回，包含服务端明确返回无封面的负缓存。
-    if (_cache.containsKey(songId)) {
-      final hit = _cache.remove(songId);
-      _cache[songId] = hit;
+    if (song.source != SongSource.netease) return null;
+    final id = _songId(song);
+    if (id.isEmpty) return null;
+    if (_cache.containsKey(id)) {
+      final hit = _cache.remove(id);
+      _cache[id] = hit;
       return hit;
     }
-
-    final future = _inflight[songId] ??= _fetchNeteaseCover(songId)
-        .whenComplete(() {
-          // remove 返回本次 Future。不能将它返回给 whenComplete，否则会等待自身。
-          _inflight.remove(songId);
-        });
-    final fetched = await future;
-    if (fetched.cacheable) {
-      _writeCache(songId, fetched.url);
-    }
-    return fetched.url;
+    final pending = _playbackRequests[id];
+    if (pending != null) return pending;
+    if (!retry) return (await _requestOnce(id)).url;
+    return _playbackRequests[id] = _resolveWithRetry(id).whenComplete(() {
+      _playbackRequests.remove(id);
+    });
   }
 
-  /// 同步解析：只有"自带封面"或"已经补取过"时才有值。
-  ///
-  /// 列表里先用它渲染，避免出现一帧占位再跳成封面。
+  Future<CoverFetchResult> _requestOnce(String id) {
+    return _inflight[id] ??= _requestNeteaseCover(id)
+        .then((result) {
+          if (result.url != null ||
+              result.failure == CoverFetchFailure.noCover) {
+            _writeCache(id, result.url);
+          }
+          return result;
+        })
+        .whenComplete(() {
+          _inflight.remove(id);
+        });
+  }
+
+  Future<String?> _resolveWithRetry(String id) async {
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(_retryBaseDelay * (1 << (attempt - 1)));
+      }
+      final result = await _requestOnce(id);
+      if (result.failure != CoverFetchFailure.network) return result.url;
+    }
+    return null;
+  }
+
+  bool isKnownMissingCover(Song song) {
+    if (song.coverUrl?.isNotEmpty == true) return false;
+    if (song.source != SongSource.netease) return true;
+    final id = _songId(song);
+    return id.isEmpty || (_cache.containsKey(id) && _cache[id] == null);
+  }
+
   String? resolveSync(Song song) {
     final own = song.coverUrl;
     if (own != null && own.isNotEmpty) return own;
     if (song.source != SongSource.netease) return null;
-    final songId = (song.albumAudioId ?? song.id).trim();
-    return _cache[songId];
+    return _cache[_songId(song)];
   }
 
-  Future<({String? url, bool cacheable})> _fetchNeteaseCover(
-    String songId,
-  ) async {
+  Future<CoverFetchResult> _requestNeteaseCover(String songId) async {
     try {
       final uri = AppConfig.neteaseApi.replace(
         path: '/song/detail',
@@ -167,27 +193,56 @@ class CoverService {
             },
           )
           .timeout(_timeout);
-      if (response.statusCode != 200) return (url: null, cacheable: false);
+      // 限流、权限和请求参数错误等待下次主动加载。
+      if (response.statusCode >= 400 &&
+          response.statusCode < 500 &&
+          response.statusCode != 408) {
+        return const CoverFetchResult._(null, CoverFetchFailure.rejected);
+      }
+      if (response.statusCode != 200) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
+      }
       final decoded = jsonDecode(
         utf8.decode(response.bodyBytes, allowMalformed: true),
       );
-      if (decoded is! Map) return (url: null, cacheable: false);
-      final code = decoded['code'];
-      if (code is num && code != 200) return (url: null, cacheable: false);
-      final songs = decoded['songs'];
-      if (songs is! List || songs.isEmpty) return (url: null, cacheable: true);
-      final first = songs.first;
-      if (first is! Map) return (url: null, cacheable: true);
-      final album = first['al'];
-      if (album is! Map) return (url: null, cacheable: true);
-      final picUrl = album['picUrl'];
-      if (picUrl is String && picUrl.isNotEmpty) {
-        return (url: picUrl, cacheable: true);
+      // 响应体不是预期结构：服务端返回了别的东西，按网络问题处理。
+      if (decoded is! Map) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
       }
-      return (url: null, cacheable: true);
+      final code = decoded['code'];
+      if (code != null && code.toString() != '200') {
+        return const CoverFetchResult._(null, CoverFetchFailure.rejected);
+      }
+      final songs = decoded['songs'];
+      // 缺少 songs 和明确返回空列表的处理不同。
+      if (songs is! List) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
+      }
+      if (songs.isEmpty) {
+        return const CoverFetchResult._(null, CoverFetchFailure.noCover);
+      }
+      final first = songs.first;
+      if (first is! Map) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
+      }
+      final album = first['al'];
+      if (album != null && album is! Map) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
+      }
+      if (album is! Map) {
+        return const CoverFetchResult._(null, CoverFetchFailure.noCover);
+      }
+      final picUrl = album['picUrl'];
+      if (picUrl != null && picUrl is! String) {
+        return const CoverFetchResult._(null, CoverFetchFailure.network);
+      }
+      if (picUrl is String && picUrl.isNotEmpty) {
+        return CoverFetchResult._(picUrl, null);
+      }
+      return const CoverFetchResult._(null, CoverFetchFailure.noCover);
     } catch (_) {
-      // 网络波动或超时不写入永久负缓存，避免整次会话缺失封面。
-      return (url: null, cacheable: false);
+      // 超时、连接失败、JSON 解析异常：都是暂时性问题。
+      return const CoverFetchResult._(null, CoverFetchFailure.network);
     }
   }
 }

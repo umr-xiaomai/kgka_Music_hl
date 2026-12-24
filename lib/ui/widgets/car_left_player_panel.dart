@@ -7,7 +7,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
-import 'artwork.dart';
+import 'crossfade_artwork.dart';
 import 'favorite_button.dart';
 import 'marquee_text.dart';
 import 'player_queue_view.dart';
@@ -179,8 +179,8 @@ class CarLeftPlayerPanel extends StatelessWidget {
                                         borderRadius: BorderRadius.circular(
                                           AppRadius.xl,
                                         ),
-                                        child: Artwork(
-                                          url: song.coverUrl,
+                                        child: CrossfadeArtwork(
+                                          song: song,
                                           size: artworkSize,
                                           borderRadius: AppRadius.xl,
                                         ),

@@ -12,7 +12,7 @@ import '../design_tokens.dart';
 import '../pages/player_page.dart';
 import 'favorite_button.dart';
 import 'cover_palette.dart';
-import 'song_artwork.dart';
+import 'crossfade_artwork.dart';
 import 'state_selector.dart';
 
 /// 全局紧凑迷你播放器。
@@ -75,16 +75,6 @@ class MiniPlayer extends StatelessWidget {
         final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
         final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
         final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
-        final cover = CoverService.instance.resolveSync(song);
-        // SongArtwork 补取封面时只会重建自身，底色也要等同一个请求返回。
-        Future<Color?> tint(String? url) =>
-            CoverPalette.colorFor(url, thumbnailPixels: 100);
-        final tintFuture = cover != null
-            ? tint(cover)
-            : song.source == SongSource.netease
-            ? CoverService.instance.resolve(song).then(tint)
-            : null;
-
         return Align(
           alignment: Alignment.bottomCenter,
           // 作为 Scaffold 底栏时只占播放器本身的高度，避免列表为整屏留白。
@@ -116,38 +106,25 @@ class MiniPlayer extends StatelessWidget {
                         height: 68,
                         child: Stack(
                           children: [
-                            if (tintFuture != null)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: FutureBuilder<Color?>(
-                                    key: ValueKey(cover ?? song),
-                                    future: tintFuture,
-                                    builder: (_, snapshot) {
-                                      final color = snapshot.data;
-                                      if (color == null) {
-                                        return const SizedBox.shrink();
-                                      }
-                                      return DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              color.withValues(
-                                                alpha: isDark ? .24 : .16,
-                                              ),
-                                              color.withValues(alpha: .04),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: _MiniPlayerTint(
+                                  key: ValueKey((
+                                    song.source,
+                                    song.id,
+                                    song.albumAudioId,
+                                    song.hash,
+                                    song.coverUrl,
+                                  )),
+                                  song: song,
                                 ),
                               ),
+                            ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
                               child: Row(
                                 children: [
-                                  SongArtwork(
+                                  CrossfadeArtwork(
                                     song: song,
                                     size: 50,
                                     borderRadius: 12,
@@ -298,6 +275,44 @@ class MiniPlayer extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 同一封面只在首次展示时补取和取色。播放状态改变不会重新启动网络重试。
+class _MiniPlayerTint extends StatefulWidget {
+  const _MiniPlayerTint({required super.key, required this.song});
+
+  final Song song;
+
+  @override
+  State<_MiniPlayerTint> createState() => _MiniPlayerTintState();
+}
+
+class _MiniPlayerTintState extends State<_MiniPlayerTint> {
+  late final Future<Color?> _tint = CoverService.instance
+      .resolveForPlayback(widget.song)
+      .then((url) => CoverPalette.colorFor(url, thumbnailPixels: 100));
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return FutureBuilder<Color?>(
+      future: _tint,
+      builder: (_, snapshot) {
+        final color = snapshot.data;
+        if (color == null) return const SizedBox.shrink();
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                color.withValues(alpha: isDark ? .24 : .16),
+                color.withValues(alpha: .04),
+              ],
             ),
           ),
         );

@@ -18,9 +18,9 @@ import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
+import 'package:kgka_music_hl/ui/widgets/crossfade_artwork.dart';
 import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
-import 'package:kgka_music_hl/ui/widgets/song_artwork.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioHandler extends MusicAudioHandler {
@@ -124,6 +124,30 @@ void main() {
     });
     return player;
   }
+
+  testWidgets('播放页同曲更新资源和封面时，前景和背景同步收到新地址', (tester) async {
+    final player = await openPlayer(tester);
+    const updated = Song(
+      id: 'song',
+      title: '测试',
+      artist: '歌手',
+      hash: 'test',
+      albumAudioId: 'new-audio',
+      coverUrl: 'https://example.invalid/new.png',
+    );
+    player.currentSong = updated;
+    player.notifyListeners();
+    await tester.pump();
+    expect(
+      tester.widget<ArtworkBackground>(find.byType(ArtworkBackground)).song,
+      same(updated),
+    );
+    expect(
+      tester.widget<CrossfadeArtwork>(find.byType(CrossfadeArtwork)).song,
+      same(updated),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   Future<void> swipe(WidgetTester tester, double dx) async {
     await tester.drag(find.byType(PageView).first, Offset(dx, 0));
@@ -805,7 +829,7 @@ void main() {
         size: const Size(840, 580),
         macFrame: true,
       );
-      final cover = find.byType(SongArtwork).first;
+      final cover = find.byKey(PlayerPage.landscapeCoverKey);
       final play = find.byTooltip('播放');
       final initialArt = tester.getRect(cover);
       final initialPlay = tester.getRect(play);
@@ -871,7 +895,7 @@ void main() {
       ]) {
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
-        final art = tester.getRect(find.byType(SongArtwork).first);
+        final art = tester.getRect(find.byKey(PlayerPage.landscapeCoverKey));
         final lyric = tester.getRect(panel);
         final back = tester.getRect(find.byTooltip('返回'));
         final title = tester.getRect(find.text('测试'));
@@ -1294,7 +1318,7 @@ void main() {
     );
     expect(find.byType(PageView), findsNothing);
     expect(panel, findsOneWidget);
-    final artwork = tester.getRect(find.byType(SongArtwork).first);
+    final artwork = tester.getRect(find.byKey(PlayerPage.landscapeCoverKey));
     final lyric = tester.getRect(panel);
     expect(artwork.center.dx, lessThan(422));
     expect(lyric.center.dx, greaterThan(422));
