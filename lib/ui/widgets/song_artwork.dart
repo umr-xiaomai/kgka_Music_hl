@@ -74,6 +74,8 @@ class _SongArtworkState extends State<SongArtwork> {
   @override
   Widget build(BuildContext context) {
     return Artwork(
+      // 换封面时立即弃用旧 Image 的保帧状态。同一专辑仍可直接复用。
+      key: ValueKey(_url),
       url: _url,
       size: widget.size,
       borderRadius: widget.borderRadius,

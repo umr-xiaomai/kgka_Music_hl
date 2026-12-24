@@ -21,26 +21,38 @@ class MusicApi {
   static const _registerHint = '若没有账号请先在酷狗音乐概念版App注册';
 
   final ApiClient _client;
+  final _userId = ValueNotifier<String?>(null);
+
+  /// 只在账号归属变化时通知。凭证续期不会切断同账号的听歌计时。
+  ValueListenable<String?> get userId => _userId;
 
   /// 暴露 ApiClient 当前持有的后端 session key（由响应 header 自动保存）。
   String? get clientSessionId => _client.sessionId;
 
-  void setSession(LoginSession? session) {
+  void setSession(LoginSession? session, {bool isRenewal = false}) {
     if (session == null) {
       _client.clearSession();
+      _userId.value = null;
       return;
     }
-    _client.token = session.token;
-    _client.t1 = session.t1;
-    // 扫码/手机号登录返回的 session 不携带 sessionId，
-    // 此时 _client.sessionId 已由 ApiClient._processResponse 从
-    // 登录请求的响应 header (X-Kg-Session-Id) 中保存。
-    // 不能用 null 覆盖，否则后续请求无法关联到后端 session，
-    // 导致 /user/detail、/user/playlist 等接口拿不到登录态。
-    final sid = session.sessionId;
-    if (sid != null && sid.isNotEmpty) {
-      _client.sessionId = sid;
+    if (isRenewal) {
+      _client.token = session.token;
+      _client.t1 = session.t1;
+      final sid = session.sessionId;
+      if (sid != null && sid.isNotEmpty) {
+        _client.sessionId = sid;
+      }
+    } else {
+      _client.replaceSession(
+        token: session.token,
+        t1: session.t1,
+        sessionId: session.sessionId,
+      );
     }
+    final id = session.userId?.trim();
+    _userId.value = session.isValid && id != null && id.isNotEmpty && id != '0'
+        ? id
+        : null;
   }
 
   Future<void> sendLoginCode(String mobile) async {
@@ -57,16 +69,15 @@ class MusicApi {
     required String code,
     String? userId,
   }) async {
-    final json = asMap(
-      await _client.post(
-        '/login/cellphone',
-        body: {
-          'mobile': mobile,
-          'code': code,
-          if (userId != null && userId.isNotEmpty) 'userId': userId,
-        },
-      ),
+    final response = await _client.postCandidate(
+      '/login/cellphone',
+      body: {
+        'mobile': mobile,
+        'code': code,
+        if (userId != null && userId.isNotEmpty) 'userId': userId,
+      },
     );
+    final json = asMap(response.data);
     if (_requiresUserSelection(json)) {
       final accounts = asList(json['accounts'])
           .whereType<Map>()
@@ -89,14 +100,18 @@ class MusicApi {
         userId: session.userId,
         token: session.token,
         t1: session.t1,
-        sessionId: _client.sessionId,
+        sessionId: response.sessionId,
       ),
     );
   }
 
   Future<LoginSession> refreshToken({LoginSession? current}) async {
     final query = <String, Object?>{};
-    final token = current?.token ?? _client.token;
+    final useCandidate = current != null;
+    final token = useCandidate ? current.token : _client.token;
+    final t1 = useCandidate ? current.t1 : _client.t1;
+    final currentSessionId =
+        useCandidate ? current.sessionId : _client.sessionId;
     final userId = current?.userId;
     if (token != null && token.isNotEmpty) {
       query['token'] = token;
@@ -104,7 +119,14 @@ class MusicApi {
     if (userId != null && userId.isNotEmpty && userId != '0') {
       query['userid'] = userId;
     }
-    final json = asMap(await _client.post('/login/token', query: query));
+    final response = await _client.postCandidate(
+      '/login/token',
+      query: query,
+      token: token,
+      t1: t1,
+      sessionId: currentSessionId,
+    );
+    final json = asMap(response.data);
     final session = LoginSession.fromJson(json);
     if (session.token == null || session.token!.isEmpty) {
       throw ApiException('刷新登录凭证失败${_failureSuffix(json)}');
@@ -116,8 +138,8 @@ class MusicApi {
       token: session.token,
       t1: (session.t1 != null && session.t1!.isNotEmpty)
           ? session.t1
-          : current?.t1 ?? _client.t1,
-      sessionId: _client.sessionId,
+          : t1,
+      sessionId: response.sessionId ?? currentSessionId,
       nickname: current?.nickname,
       avatarUrl: current?.avatarUrl,
     );
@@ -128,13 +150,26 @@ class MusicApi {
   }
 
   Future<QrCodeInfo> getQrCode() async {
-    final json = asMap(await _client.get('/login/qr/key'));
-    return QrCodeInfo.fromJson(json);
+    final response = await _client.getCandidate('/login/qr/key');
+    return QrCodeInfo.fromJson(
+      asMap(response.data),
+      sessionId: response.sessionId,
+    );
   }
 
-  Future<QrCheckResult> checkQrStatus(String key) async {
-    final json = asMap(await _client.get('/login/qr/check', {'key': key}));
-    return QrCheckResult.fromJson(json);
+  Future<QrCheckResult> checkQrStatus(
+    String key, {
+    String? sessionId,
+  }) async {
+    final response = await _client.getCandidate(
+      '/login/qr/check',
+      query: {'key': key},
+      sessionId: sessionId,
+    );
+    return QrCheckResult.fromJson(
+      asMap(response.data),
+      sessionId: response.sessionId ?? sessionId,
+    );
   }
 
   Future<UserProfile> userDetail() async {
@@ -726,6 +761,20 @@ class MusicApi {
     return SongPage(songs: songs, rawItemCount: items.length);
   }
 
+  /// 歌单可能只提供原 Hash。只采用同一首歌明确列出的 320K 资源。
+  String? _relatedHighHash(Map<String, dynamic> item, String hash) {
+    if (asString(item['hash'])?.toLowerCase() != hash.toLowerCase()) {
+      return null;
+    }
+    for (final raw in asList(item['relate_goods'])) {
+      final resource = asMap(raw);
+      if (asString(resource['quality']) != AudioQuality.high.apiValue) continue;
+      final highHash = asString(resource['hash']);
+      if (highHash != null) return highHash;
+    }
+    return null;
+  }
+
   /// 拉取单曲的完整元信息（专辑名、发行日期、时长、封面）。
   ///
   /// 详情页只持有各入口解析出来的 [Song]，而部分入口（私人 FM、排行榜、
@@ -780,7 +829,7 @@ class MusicApi {
       title: song.title,
       artist: asString(item['singername']) ?? song.artist,
       hash: song.hash,
-      highHash: song.highHash,
+      highHash: song.highHash ?? _relatedHighHash(item, song.hash),
       losslessHash: song.losslessHash,
       albumId: albumId,
       albumAudioId:
@@ -1238,11 +1287,21 @@ class MusicApi {
     return ExternalPlaylistParseResult.fromJson(json);
   }
 
-  Future<void> createPlaylist(String name, {bool private = false}) async {
-    await _writePlaylist(
+  Future<String?> createPlaylist(String name, {bool private = false}) async {
+    final result = await _writePlaylist(
       '/playlist/create',
       query: {'name': name, 'type': private ? 1 : 0},
     );
+    // 兼容只确认成功的旧服务。两层明确给出不同标识时不能猜测写入目标。
+    final ids = <String>{};
+    for (final row in [result, asMap(result['data'])]) {
+      for (final key in ['listid', 'listId']) {
+        final id = asString(row[key]);
+        if (id != null) ids.add(id);
+      }
+    }
+    if (ids.length > 1) throw PlaylistWriteUnconfirmed();
+    return ids.firstOrNull;
   }
 
   Future<void> collectPlaylist({
@@ -1272,7 +1331,7 @@ class MusicApi {
   }
 
   // 写入可能已落库，网络中断或 5xx 时不能自动重放。
-  Future<void> _writePlaylist(
+  Future<Map<String, dynamic>> _writePlaylist(
     String path, {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
@@ -1318,6 +1377,7 @@ class MusicApi {
       }
     }
     if (!confirmed) throw PlaylistWriteUnconfirmed();
+    return asMap(result);
   }
 
   Future<void> removeFromPlaylist(String listId, Song song) async {

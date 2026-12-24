@@ -153,6 +153,18 @@ class LocalMusicController extends ChangeNotifier {
   }
 
   static const _channel = MethodChannel('kgka_music_hl/local_music');
+
+  static Future<bool> openAndroidFolder(String path) async {
+    try {
+      return await _channel.invokeMethod<bool>('openFolder', {'path': path}) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   static const _excludedFoldersKey = 'settings.local_music_excluded_folders';
   static const _customFoldersKey = 'settings.local_music_custom_folders';
   static const _desktopInitializedKey =

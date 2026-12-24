@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
@@ -17,6 +20,56 @@ import 'support/no_disk_store.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('删除最后一个歌单后，较早的刷新不能恢复内存或任一份缓存', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final client = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/user/playlist') {
+          entered.complete();
+          await release.future;
+          return jsonResponse({
+            'info': [
+              {
+                'name': '已删除',
+                'listid': '10',
+                'list_create_gid': 'G',
+                'type': 0,
+              },
+            ],
+          });
+        }
+        expect(request.url.path, '/playlist/del');
+        return jsonResponse({'status': 1});
+      }),
+    );
+    addTearDown(client.close);
+    const playlist = PlaylistSummary(id: 'G', title: '已删除', listId: '10');
+    final cache = CacheService(store: NoDiskStore());
+    final auth = AuthController(MusicApi(client), cache)
+      ..session = const LoginSession(token: 'test', userId: '7')
+      ..playlists = [playlist];
+    addTearDown(auth.dispose);
+    final refresh = auth.refreshLibrary();
+    await entered.future;
+    await auth.deleteOrUncollectPlaylist(playlist);
+    expect(auth.playlists, isEmpty);
+    release.complete();
+    await refresh;
+    expect(auth.playlists, isEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      jsonDecode(prefs.getString('ka_music_cached_playlists_7')!),
+      isEmpty,
+    );
+    final saved = await cache.read<List>(
+      'cache_user_playlists_7',
+      decode: (data) => data['playlists'] as List,
+      ttl: const Duration(days: 1),
+    );
+    expect(saved!.data, isEmpty);
+  });
+
   testWidgets('歌单写入成功后列表刷新持续返回 503，四种操作均不重复提交或误报失败', (tester) async {
     var refreshes = 0;
     final writes = <String>[];

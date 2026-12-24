@@ -343,7 +343,9 @@ class _AppShellState extends State<AppShell>
 
   Widget _buildPlayerOverlay() {
     final size = MediaQuery.sizeOf(context);
-    if (!AdaptiveLayout.isWatchSize(size) && size.height >= size.width) {
+    // Mac 的主界面覆盖层与二级页路由统一由 PlayerPage 驱动进出动画。
+    if (MacosSystemService.isMacOS ||
+        (!AdaptiveLayout.isWatchSize(size) && size.height >= size.width)) {
       return PlayerPage(
         player: widget.player,
         auth: widget.auth,

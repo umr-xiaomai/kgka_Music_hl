@@ -248,10 +248,44 @@ void main() {
         if (!cold) {
           await open();
           await tester.pump();
+        }
+        // 首页覆盖层与二级页路由的返回动画都应在中途露出约半个窗口，
+        // 避免大部分位移集中在转场的最后几帧。
+        final back = find.descendant(
+          of: find.byType(PlayerPage),
+          matching: find.byTooltip('返回'),
+        );
+        final origin = tester.getCenter(back).dx;
+        final width = tester.getSize(find.byType(PlayerPage)).width;
+        if (cold) {
+          await tester.tap(back);
+        } else {
           Toast.navigatorKey.currentState!.pop();
+        }
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: cold ? 150 : 120));
+        final fraction = (tester.getCenter(back).dx - origin) / width;
+        expect(fraction, inInclusiveRange(.35, .65));
+        checkOverlayParents();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(find.byType(PlayerPage), findsNothing);
+        expect(find.byType(SearchPage), cold ? findsNothing : findsOneWidget);
+        if (cold) {
+          expect(find.byType(DesktopPlayerBar), findsOneWidget);
+          // 从底栏再次打开，动画中途按 Esc 也要从当前位置连续收回。
+          await tester.tap(find.byTooltip('全屏歌词'));
           await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          final interrupted = tester.getCenter(back).dx;
+          expect(interrupted, greaterThan(origin));
+          AppEvents.requestEscape();
+          await tester.pump();
+          expect(tester.getCenter(back).dx, closeTo(interrupted, 1));
           await tester.pump(const Duration(milliseconds: 500));
-          expect(find.byType(SearchPage), findsOneWidget);
+          await tester.pump();
+          expect(find.byType(PlayerPage), findsNothing);
+          expect(find.byTooltip('全屏歌词').hitTestable(), findsOneWidget);
         }
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 3));

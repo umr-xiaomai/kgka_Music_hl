@@ -429,6 +429,22 @@ void main() {
     },
   );
 
+  test('打开下载文件夹将目录原样交给 Android，无法打开时返回失败', () async {
+    const channel = MethodChannel('kgka_music_hl/local_music');
+    const dir = '/storage/emulated/0/Download/KA Music/歌曲 #1';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'openFolder');
+      expect(call.arguments, {'path': dir});
+      return true;
+    });
+    expect(await LocalMusicController.openAndroidFolder(dir), isTrue);
+    messenger.setMockMethodCallHandler(channel, null);
+    expect(await LocalMusicController.openAndroidFolder(dir), isFalse);
+  });
+
   test('撤权清空媒体库，重新授权后旧扫描不能覆盖新专辑', () async {
     const channel = MethodChannel('kgka_music_hl/local_music');
     final messenger =

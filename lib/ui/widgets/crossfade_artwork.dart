@@ -14,6 +14,7 @@ class CrossfadeArtwork extends StatelessWidget {
     super.key,
     required this.song,
     required this.size,
+    this.previewPixels,
     this.borderRadius = 8,
     this.icon = Icons.music_note_rounded,
     this.outgoingWrapper,
@@ -21,6 +22,10 @@ class CrossfadeArtwork extends StatelessWidget {
 
   final Song song;
   final double size;
+
+  /// 过渡组件监听主题更新，在构建每层时读取当前的背景解码尺寸。
+  final ValueGetter<int>? previewPixels;
+
   final double borderRadius;
   final IconData icon;
 
@@ -32,8 +37,13 @@ class CrossfadeArtwork extends StatelessWidget {
     return ArtworkTransition(
       song: song,
       outgoingWrapper: outgoingWrapper,
-      builder: (url) =>
-          Artwork(url: url, size: size, borderRadius: borderRadius, icon: icon),
+      builder: (url) => Artwork(
+        url: url,
+        size: size,
+        previewPixels: previewPixels?.call(),
+        borderRadius: borderRadius,
+        icon: icon,
+      ),
     );
   }
 }

@@ -73,6 +73,24 @@ class AuthController extends ChangeNotifier {
   int _likeSessionGeneration = 0;
   int get accountGeneration => _likeSessionGeneration;
   int _likedStateRevision = 0;
+  int _playlistRevision = 0;
+  int _authAttemptSerial = 0;
+  int? _pendingLoginAttempt;
+  int _runSerial = 0;
+
+  /// 取消尚未确认提交的候选登录尝试（如离开扫码页、刷新二维码或卸载登录页）。
+  /// 已通过 [_setLoginSession] 提交的会话不受影响。
+  void cancelPendingLogin() {
+    if (_pendingLoginAttempt == null) return;
+    _pendingLoginAttempt = null;
+    _authAttemptSerial++;
+    _runSerial++;
+    if (isLoading || errorMessage != null) {
+      isLoading = false;
+      errorMessage = null;
+      notifyListeners();
+    }
+  }
 
   bool get isLoggedIn => session?.isValid == true;
 
@@ -156,7 +174,9 @@ class AuthController extends ChangeNotifier {
       } else {
         final removed = _likedHashes.remove(hash);
         _likedPlaylistTracks.remove(hash);
-        if (removed || (likedPlaylist?.songCount ?? 0) > 0) {
+        // 刷新可能已同步了本次取消。仅在详情页移除未缓存的曲目时补扣。
+        if (removed ||
+            (playlistTrack != null && likedCount > _likedHashes.length)) {
           countDelta = -1;
         }
       }
@@ -281,9 +301,13 @@ class AuthController extends ChangeNotifier {
     var updated = false;
     final next = playlists.map((item) {
       if (!item.isLikedPlaylist) return item;
-      final nextCount = exactCount ??
+      final nextCount =
+          exactCount ??
           (item.songCount != null
-              ? (item.songCount! + (delta ?? 0)).clamp(0, 1 << 30)
+              ? (item.songCount! + (delta ?? 0)).clamp(
+                  _likedHashes.length,
+                  1 << 30,
+                )
               : _likedHashes.length);
       if (item.songCount == nextCount) return item;
       updated = true;
@@ -294,18 +318,20 @@ class AuthController extends ChangeNotifier {
     }
   }
 
-  Future<void> createPlaylist(String name, {bool private = false}) async {
+  Future<String?> createPlaylist(String name, {bool private = false}) async {
     final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return null;
     final generation = _likeSessionGeneration;
+    String? createdId;
     await _runForAccount(() async {
-      await _api.createPlaylist(trimmed, private: private);
+      createdId = await _api.createPlaylist(trimmed, private: private);
       try {
         await _refreshPlaylistSummaries(generation);
       } catch (error) {
         debugPrint('歌单已创建，列表刷新失败：$error');
       }
     });
+    return createdId;
   }
 
   Future<void> collectPlaylist(PlaylistSummary playlist) async {
@@ -352,6 +378,7 @@ class AuthController extends ChangeNotifier {
     await _runForAccount(() async {
       await _api.deletePlaylist(listId);
       if (generation != _likeSessionGeneration) return;
+      _playlistRevision++;
       // 已确认删除，即使删掉最后一项也不能用空列表保护逻辑恢复旧缓存。
       playlists = playlists.where((p) => _playlistListId(p) != listId).toList();
       try {
@@ -535,25 +562,34 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> refreshSession() async {
-    if (session == null) return;
+    final active = session;
+    if (active == null) return;
     final generation = _likeSessionGeneration;
     final prefs = await SharedPreferences.getInstance();
     if (generation != _likeSessionGeneration) return;
     final storedUserId = prefs.getString(_userIdKey);
+    final candidate = LoginSession(
+      userId: active.userId,
+      token: active.token,
+      t1: active.t1,
+      sessionId: active.sessionId ?? _api.clientSessionId,
+      nickname: active.nickname,
+      avatarUrl: active.avatarUrl,
+    );
     try {
-      final refreshed = await _api.refreshToken(current: session);
+      final refreshed = await _api.refreshToken(current: candidate);
       if (generation != _likeSessionGeneration) return;
       if (_hasMismatchedUserId(storedUserId, refreshed.userId)) {
         await _clearSession();
         return;
       }
       session = refreshed;
-      _api.setSession(refreshed);
+      _api.setSession(refreshed, isRenewal: true);
       await prefs.setString(_tokenKey, refreshed.token ?? '');
       if (generation != _likeSessionGeneration) return;
       await prefs.setString(_t1Key, refreshed.t1 ?? '');
       if (generation != _likeSessionGeneration) return;
-      final effectiveSessionId = refreshed.sessionId ?? _api.clientSessionId;
+      final effectiveSessionId = refreshed.sessionId;
       if (effectiveSessionId != null && effectiveSessionId.isNotEmpty) {
         await prefs.setString(_sessionIdKey, effectiveSessionId);
         if (generation != _likeSessionGeneration) return;
@@ -572,79 +608,82 @@ class AuthController extends ChangeNotifier {
     await _run(() => _api.sendLoginCode(mobile));
   }
 
-  Future<void> loginWithSession(LoginSession session) async {
-    await _run(() async {
-      _setLoginSession(session);
-      final generation = _likeSessionGeneration;
+  Future<void> loginWithSession(
+    LoginSession session, {
+    bool Function()? isCancelled,
+  }) async {
+    final attempt = ++_authAttemptSerial;
+    _pendingLoginAttempt = attempt;
+    bool attemptInvalid() =>
+        attempt != _authAttemptSerial || (isCancelled?.call() ?? false);
 
-      final prefs = await SharedPreferences.getInstance();
-      if (generation != _likeSessionGeneration) return;
-      await prefs.remove(_likedHashesKey);
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_tokenKey, session.token ?? '');
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_t1Key, session.t1 ?? '');
-      if (generation != _likeSessionGeneration) return;
-      // session.sessionId 可能为 null（扫码登录），但 ApiClient 内部
-      // 已从登录响应 header 保存了后端的 session key，这里也持久化一份。
-      await prefs.setString(
-        _sessionIdKey,
-        session.sessionId ?? _api.clientSessionId ?? '',
-      );
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_userIdKey, session.userId ?? '');
-      if (generation != _likeSessionGeneration) return;
-
-      // 扫码登录返回的 QrLoginStatusResponse 只有 token，缺少 t1。
-      // 后续 /user/detail 等接口需要 t1 header 鉴权，否则会失败导致
-      // profile/歌单拉取不到。这里先调 /login/token 刷新拿到 t1。
-      if (session.t1 == null || session.t1!.isEmpty) {
-        try {
-          final refreshed = await _api.refreshToken(current: session);
-          if (generation != _likeSessionGeneration) return;
-          if (refreshed.token != null && refreshed.token!.isNotEmpty) {
-            // 合并：保留扫码返回的 nickname/avatar，用刷新结果的 token/t1
-            session = LoginSession(
-              userId: refreshed.userId ?? session.userId,
+    try {
+      await _run(() async {
+        var candidate = session;
+        // 扫码结果缺少 t1。以独立候选会话刷新核对，确认前不改写全局活跃会话与听歌账号。
+        if (candidate.t1 == null || candidate.t1!.isEmpty) {
+          LoginSession? refreshed;
+          try {
+            refreshed = await _api.refreshToken(current: candidate);
+          } catch (_) {
+            // 服务端暂时不可用，保留扫码凭据。
+          }
+          if (attemptInvalid()) return;
+          if (_hasMismatchedUserId(candidate.userId, refreshed?.userId)) {
+            _pendingLoginAttempt = null;
+            if (!isLoggedIn) {
+              await _clearSession();
+            }
+            throw ApiException('扫码账号与刷新结果不一致，请重新登录');
+          }
+          if (refreshed != null && refreshed.token?.isNotEmpty == true) {
+            candidate = LoginSession(
+              userId: refreshed.userId ?? candidate.userId,
               token: refreshed.token,
               t1: refreshed.t1,
-              sessionId: refreshed.sessionId ?? _api.clientSessionId,
-              nickname: session.nickname,
-              avatarUrl: session.avatarUrl,
+              sessionId: refreshed.sessionId ?? candidate.sessionId,
+              nickname: candidate.nickname,
+              avatarUrl: candidate.avatarUrl,
             );
-            this.session = session;
-            _api.setSession(session);
-            await prefs.setString(_tokenKey, session.token ?? '');
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(_t1Key, session.t1 ?? '');
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(
-              _sessionIdKey,
-              session.sessionId ?? _api.clientSessionId ?? '',
-            );
-            if (generation != _likeSessionGeneration) return;
-            await prefs.setString(_userIdKey, session.userId ?? '');
-            if (generation != _likeSessionGeneration) return;
           }
-        } catch (_) {
-          if (generation != _likeSessionGeneration) return;
-          // 刷新失败，继续用原 token
         }
-      }
 
-      // 用 session 数据构造临时 profile，UI 立即展示用户信息；
-      // refreshProfile 成功后会覆盖为完整数据。
-      if (session.nickname != null && session.nickname!.isNotEmpty) {
-        profile = UserProfile(
-          nickname: session.nickname!,
-          avatarUrl: session.avatarUrl,
-        );
-      }
+        final prefs = await SharedPreferences.getInstance();
+        if (attemptInvalid()) return;
 
-      await refreshProfile(silent: true);
-      if (generation != _likeSessionGeneration) return;
-      _vipBackgroundTask.schedule(this.session);
-    });
+        _pendingLoginAttempt = null;
+        _setLoginSession(candidate);
+        final generation = _likeSessionGeneration;
+
+        await prefs.remove(_likedHashesKey);
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_tokenKey, candidate.token ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_t1Key, candidate.t1 ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_sessionIdKey, candidate.sessionId ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_userIdKey, candidate.userId ?? '');
+        if (generation != _likeSessionGeneration) return;
+
+        // 用 session 数据构造临时 profile，UI 立即展示用户信息；
+        // refreshProfile 成功后会覆盖为完整数据。
+        if (candidate.nickname != null && candidate.nickname!.isNotEmpty) {
+          profile = UserProfile(
+            nickname: candidate.nickname!,
+            avatarUrl: candidate.avatarUrl,
+          );
+        }
+
+        await refreshProfile(silent: true);
+        if (generation != _likeSessionGeneration) return;
+        _vipBackgroundTask.schedule(this.session);
+      });
+    } finally {
+      if (_pendingLoginAttempt == attempt) {
+        _pendingLoginAttempt = null;
+      }
+    }
   }
 
   Future<PhoneLoginResult?> login(
@@ -652,44 +691,53 @@ class AuthController extends ChangeNotifier {
     String code, {
     String? userId,
   }) async {
+    final attempt = ++_authAttemptSerial;
+    _pendingLoginAttempt = attempt;
     PhoneLoginResult? result;
-    await _run(() async {
-      final preLoginGeneration = _likeSessionGeneration;
-      _api.setSession(null);
-      result = await _api.loginWithPhone(
-        mobile: mobile,
-        code: code,
-        userId: userId,
-      );
-      if (preLoginGeneration != _likeSessionGeneration) return;
-      if (result?.requiresUserSelection == true) {
-        return;
+    try {
+      await _run(() async {
+        if (!isLoggedIn) {
+          _api.setSession(null);
+        }
+        final fetched = await _api.loginWithPhone(
+          mobile: mobile,
+          code: code,
+          userId: userId,
+        );
+        if (attempt != _authAttemptSerial) return;
+        result = fetched;
+        if (fetched.requiresUserSelection) {
+          _pendingLoginAttempt = null;
+          return;
+        }
+        final nextSession = fetched.session!;
+        final prefs = await SharedPreferences.getInstance();
+        if (attempt != _authAttemptSerial) return;
+
+        _pendingLoginAttempt = null;
+        _setLoginSession(nextSession);
+        final generation = _likeSessionGeneration;
+
+        await prefs.remove(_likedHashesKey);
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_tokenKey, nextSession.token ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_t1Key, nextSession.t1 ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_sessionIdKey, nextSession.sessionId ?? '');
+        if (generation != _likeSessionGeneration) return;
+        await prefs.setString(_userIdKey, nextSession.userId ?? '');
+        if (generation != _likeSessionGeneration) return;
+
+        await refreshProfile(silent: true);
+        if (generation != _likeSessionGeneration) return;
+        _vipBackgroundTask.schedule(session);
+      });
+    } finally {
+      if (_pendingLoginAttempt == attempt) {
+        _pendingLoginAttempt = null;
       }
-      final nextSession = result!.session!;
-      _setLoginSession(nextSession);
-      final generation = _likeSessionGeneration;
-
-      final prefs = await SharedPreferences.getInstance();
-      if (generation != _likeSessionGeneration) return;
-      await prefs.remove(_likedHashesKey);
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_tokenKey, nextSession.token ?? '');
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_t1Key, nextSession.t1 ?? '');
-      if (generation != _likeSessionGeneration) return;
-      // nextSession.sessionId 可能为 null，用 ApiClient 实际持有的 session key
-      await prefs.setString(
-        _sessionIdKey,
-        nextSession.sessionId ?? _api.clientSessionId ?? '',
-      );
-      if (generation != _likeSessionGeneration) return;
-      await prefs.setString(_userIdKey, nextSession.userId ?? '');
-      if (generation != _likeSessionGeneration) return;
-
-      await refreshProfile(silent: true);
-      if (generation != _likeSessionGeneration) return;
-      _vipBackgroundTask.schedule(session);
-    });
+    }
     return result;
   }
 
@@ -726,6 +774,7 @@ class AuthController extends ChangeNotifier {
           nickname: session?.nickname,
           avatarUrl: session?.avatarUrl,
         );
+        _api.setSession(session, isRenewal: true);
         final prefs = await SharedPreferences.getInstance();
         if (generation != _likeSessionGeneration) return;
         await prefs.setString(_userIdKey, latestVip.userId!);
@@ -770,8 +819,9 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _refreshPlaylistSummaries(int generation) async {
     if (generation != _likeSessionGeneration) return;
-    final fetched = await _loadUserPlaylistsWithCache();
-    if (generation == _likeSessionGeneration) playlists = fetched;
+    final revision = ++_playlistRevision;
+    final fetched = await _loadUserPlaylistsWithCache(revision);
+    if (revision == _playlistRevision) playlists = fetched;
   }
 
   Future<void> logout() async {
@@ -825,8 +875,11 @@ class AuthController extends ChangeNotifier {
     _sessionCheck = null;
     isRestoring = false;
     _markLocalCredentialsReady();
+    _pendingLoginAttempt = null;
+    _authAttemptSerial++;
     _likeSessionGeneration++;
     _likedStateRevision++;
+    _playlistRevision++;
     _likedHashes.clear();
     _likedPlaylistTracks.clear();
     _pendingLikes.clear();
@@ -857,28 +910,27 @@ class AuthController extends ChangeNotifier {
     return false;
   }
 
-  Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache() async {
-    final generation = _likeSessionGeneration;
+  Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache(int revision) async {
     final prefs = await SharedPreferences.getInstance();
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
     // 歌单可能超过单页上限（默认页大小 100）：必须翻页拉全，否则自建/收藏
     // 较多的账号只会同步到第一页（issue #209）。
     final fetched = await _api.userPlaylistsAll();
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
 
     if (fetched.isNotEmpty) {
       await prefs.setInt(_playlistEmptyCountKey, 0);
-      if (generation != _likeSessionGeneration) return const [];
+      if (revision != _playlistRevision) return const [];
       await _saveCachedPlaylists(fetched);
       return fetched;
     }
 
     final emptyCount = (prefs.getInt(_playlistEmptyCountKey) ?? 0) + 1;
     await prefs.setInt(_playlistEmptyCountKey, emptyCount);
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
 
     final cached = (await _loadCachedPlaylists()).data;
-    if (generation != _likeSessionGeneration) return const [];
+    if (revision != _playlistRevision) return const [];
     if (cached.isNotEmpty && emptyCount < 2) {
       return cached;
     }
@@ -886,6 +938,7 @@ class AuthController extends ChangeNotifier {
     // 清理旧 key 与 CacheService 索引
     final cacheKey = _playlistCacheKeyV2;
     await prefs.remove(_playlistCacheKey);
+    if (revision != _playlistRevision) return const [];
     await _cacheService.remove(cacheKey);
     return const [];
   }
@@ -930,11 +983,13 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _saveCachedPlaylists(List<PlaylistSummary> playlists) async {
     // 双写：CacheService（统一管理）+ 旧 key（兼容）
+    final revision = _playlistRevision;
     final legacyKey = _playlistCacheKey;
     await _cacheService.write(_playlistCacheKeyV2, {
       'playlists': playlists.map((p) => p.toCache()).toList(),
     });
     final prefs = await SharedPreferences.getInstance();
+    if (revision != _playlistRevision) return;
     await prefs.setString(
       legacyKey,
       jsonEncode(playlists.map((playlist) => playlist.toCache()).toList()),
@@ -991,6 +1046,7 @@ class AuthController extends ChangeNotifier {
     Future<void> Function() action, {
     bool silent = false,
   }) async {
+    final runId = silent ? null : ++_runSerial;
     if (!silent) {
       isLoading = true;
       errorMessage = null;
@@ -999,12 +1055,20 @@ class AuthController extends ChangeNotifier {
 
     try {
       await action();
-      errorMessage = null;
+      if (silent || runId == _runSerial) {
+        errorMessage = null;
+      }
     } catch (error) {
-      errorMessage = _errorText(error);
+      if (silent || runId == _runSerial) {
+        errorMessage = _errorText(error);
+      }
     } finally {
-      if (!silent) isLoading = false;
-      notifyListeners();
+      if (!silent && runId == _runSerial) {
+        isLoading = false;
+        notifyListeners();
+      } else if (silent) {
+        notifyListeners();
+      }
     }
   }
 

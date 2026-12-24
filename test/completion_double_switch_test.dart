@@ -192,6 +192,8 @@ class _Handler extends Fake implements MusicAudioHandler {
 
 class _Api extends Fake implements MusicApi {
   @override
+  final userId = ValueNotifier<String?>(null);
+  @override
   Future<PlayUrl> songUrl(
     Song song, {
     AudioQuality quality = AudioQuality.standard,

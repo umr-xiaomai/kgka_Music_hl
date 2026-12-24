@@ -19,6 +19,7 @@ import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/crossfade_artwork.dart';
+import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -69,6 +70,7 @@ void main() {
     VoidCallback? onClose,
     bool mini = false,
     bool carMode = false,
+    bool macFrame = false,
     AnimationController? transition,
   }) async {
     tester.view.physicalSize = size;
@@ -98,6 +100,9 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
+        builder: macFrame
+            ? (context, child) => MacosWindowFrame(child: child!)
+            : null,
         home: mini
             ? Scaffold(
                 body: MiniPlayer(player: player, auth: auth),
@@ -804,6 +809,123 @@ void main() {
   }
 
   group('macOS 分栏歌词', () {
+    void expectLineCentered(WidgetTester tester, int index, Rect art) {
+      expect(controllerOf(tester).activeIndexNotifiter.value, index);
+      final state = tester.state(panel) as dynamic;
+      final line =
+          state.layout.lineOffsetY(index, index, 0.0, MainAxisAlignment.center)
+              as double;
+      final y = tester.getTopLeft(panel).dy + line - (state.scrollY as double);
+      expect(
+        art.center.dy,
+        closeTo(y, 1),
+        reason: '${tester.view.physicalSize}',
+      );
+    }
+
+    testWidgets('首句和末句同样居中，切歌和双语选句时底栏不跳动', (tester) async {
+      final player = await openPlayer(
+        tester,
+        size: const Size(840, 580),
+        macFrame: true,
+      );
+      final cover = find.byKey(PlayerPage.landscapeCoverKey);
+      final play = find.byTooltip('播放');
+      final initialArt = tester.getRect(cover);
+      final initialPlay = tester.getRect(play);
+      expectLineCentered(tester, 0, initialArt);
+      player.currentSong = const Song(
+        id: 'other',
+        title: '另一首歌',
+        artist: '歌手',
+        hash: 'other',
+      );
+      player.lyrics = const [];
+      player.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text('暂无歌词'), findsOneWidget);
+      expect(find.text('测试'), findsNothing);
+      expect(
+        tester.getBottomLeft(find.text('另一首歌')).dy,
+        lessThan(initialArt.top),
+      );
+      expect(tester.getRect(cover), initialArt);
+      expect(tester.getRect(play), initialPlay);
+      expect(find.byTooltip('缩小歌词'), findsNothing);
+      player.lyrics = List.generate(
+        6,
+        (i) => LyricLine(
+          time: Duration(seconds: i * 3),
+          text: 'Verse $i',
+          translation: '第 $i 句的翻译',
+        ),
+      );
+      await player.setPlayerGameEnabled(true);
+      await player.seek(const Duration(seconds: 15));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('放大歌词'));
+      await tester.pumpAndSettle();
+      expectLineCentered(tester, 5, initialArt);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(panel),
+          scrollDelta: const Offset(0, -110),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['回到当前歌词', '音乐游戏', '查看评论', '播放列表']) {
+        expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+      }
+      expect(tester.getRect(cover), initialArt);
+      expect(tester.getRect(play), initialPlay);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+    testWidgets('缩放窗口时封面与唱句居中对齐，进度和播控跨栏且歌词工具不遮挡正文', (tester) async {
+      final player = await openPlayer(
+        tester,
+        size: const Size(1059, 708),
+        macFrame: true,
+      );
+      await player.seek(const Duration(seconds: 90));
+      for (final size in const [
+        Size(1059, 708),
+        Size(840, 580),
+        Size(1440, 900),
+        Size(1536, 640),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        final art = tester.getRect(find.byKey(PlayerPage.landscapeCoverKey));
+        final lyric = tester.getRect(panel);
+        final back = tester.getRect(find.byTooltip('返回'));
+        final title = tester.getRect(find.text('测试'));
+        final artist = tester.getRect(find.text('歌手').hitTestable());
+        expect(title.left, greaterThan(back.right));
+        expect(title.left, lessThan(art.center.dx));
+        expect(title.center.dy, inInclusiveRange(back.top, back.center.dy));
+        expect(artist.left, closeTo(title.left, 1));
+        expect(artist.center.dy, inInclusiveRange(back.center.dy, back.bottom));
+        expectLineCentered(tester, 30, art);
+        expect(art.width, closeTo(art.height, .1));
+        expect(art.right, lessThan(lyric.left));
+        final slider = tester.getRect(find.byType(Slider).hitTestable());
+        expect(slider.top, greaterThan(lyric.bottom));
+        expect(slider.width, greaterThan(size.width * .7));
+        final play = tester.getRect(find.byTooltip('播放').hitTestable());
+        expect(play.center.dx, closeTo(size.width / 2, 1));
+        expect(play.top, greaterThan(slider.bottom));
+        expect(
+          tester.getTopLeft(find.byTooltip('缩小歌词')).dy,
+          greaterThan(lyric.bottom),
+        );
+        expect(find.byTooltip('查看评论').hitTestable(), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.byTooltip('返回')).dy,
+          greaterThanOrEqualTo(32),
+        );
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
     testWidgets('暂停微调跨句、补偿与大幅跳转在首帧定位到当前行', (tester) async {
       final player = await openPlayer(tester, size: const Size(1080, 720));
       final state = tester.state(panel) as dynamic;

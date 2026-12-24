@@ -22,6 +22,31 @@ void main() {
     '/playlist/tracks/del': (api) => api.removeFromPlaylist('1', song),
   };
 
+  test('创建歌单只接受一致的 ID，旧响应可只确认成功', () async {
+    Object response = {'status': 1};
+    final client = ApiClient(
+      client: MockClient((_) async => http.Response(jsonEncode(response), 200)),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    expect(await api.createPlaylist('测试'), isNull);
+    response = {
+      'status': 1,
+      'listid': 82,
+      'data': {'listId': '82'},
+    };
+    expect(await api.createPlaylist('测试'), '82');
+    response = {
+      'status': 1,
+      'listid': 82,
+      'data': {'listId': '10'},
+    };
+    await expectLater(
+      api.createPlaylist('测试'),
+      throwsA(isA<PlaylistWriteUnconfirmed>()),
+    );
+  });
+
   for (final drop in [false, true]) {
     test('创建已落库后${drop ? "连接中断" : "返回 503"}，不重发 POST', () async {
       final prior = HttpOverrides.current;

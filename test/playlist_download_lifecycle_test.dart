@@ -3,11 +3,14 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/local_music_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
+import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
@@ -46,6 +49,7 @@ class _Api extends Fake implements MusicApi {
 // 只替换外部传输和磁盘。任务保持传输中，以便再次点下载时验证去重。
 class _Transfers extends DownloadService {
   final started = <String>[];
+  final sources = <String, (AudioQuality, String)>{};
   final pending = Completer<String>();
 
   @override
@@ -60,12 +64,16 @@ class _Transfers extends DownloadService {
     required void Function(int received, int total) onProgress,
   }) {
     started.add(song.id);
+    sources[song.hash] = (quality, url);
     return pending.future;
   }
 }
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
-  _Player(this.downloadController);
+  _Player(
+    this.downloadController, {
+    this.downloadQuality = AudioQuality.standard,
+  });
   @override
   final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
     (key: null, isPlaying: false),
@@ -75,7 +83,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
   AudioQuality get audioQuality => AudioQuality.standard;
   @override
-  AudioQuality get downloadQuality => AudioQuality.standard;
+  final AudioQuality downloadQuality;
   @override
   Song? get currentSong => null;
 }
@@ -255,6 +263,98 @@ void main() {
       expect(downloads.downloadEntries, isEmpty);
     });
   }
+
+  testWidgets('整单下载无损时逐首选源，原 Hash 只返回标准音质时优先取高品资源', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(430, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final calls = <String>[];
+    final client = ApiClient(
+      client: MockClient((request) async {
+        final query = request.url.queryParameters;
+        final hash = query['hash'];
+        http.Response json(Object data) => http.Response(
+          jsonEncode(data),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+        switch (request.url.path) {
+          case '/playlist/track/all':
+            return json({
+              'songs': [
+                {'name': '有无损', 'hash': 'a'},
+                {'name': '有高品', 'hash': 'b', 'fileid': 12},
+                {'name': '仅标准', 'hash': 'c'},
+              ],
+            });
+          case '/privilege/lite':
+            return json([
+              {
+                'hash': hash,
+                'relate_goods': [
+                  if (hash == 'b') {'quality': '320', 'hash': 'hq'},
+                ],
+              },
+            ]);
+          case '/song/url':
+            calls.add("$hash:${query['quality']}");
+            final ext = hash == 'a' ? 'flac' : 'mp3';
+            return json({
+              'url': ['https://example.invalid/$hash.$ext'],
+              'hash': hash,
+              'br': hash == 'hq' ? 320000 : 128000,
+            });
+          default:
+            throw StateError('意外请求 ${request.url}');
+        }
+      }),
+    );
+    final api = MusicApi(client);
+    final tracks = await api.playlistSongs('list');
+    final auth = AuthController(api, CacheService(store: NoDiskStore()));
+    final transfers = _Transfers();
+    final downloads = DownloadController(transfers, api);
+    final player = _Player(downloads, downloadQuality: AudioQuality.lossless);
+    final theme = ThemeController();
+    addTearDown(() {
+      player.dispose();
+      downloads.dispose();
+      transfers.dispose();
+      auth.dispose();
+      theme.dispose();
+      client.close();
+    });
+    await downloads.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: Toast.navigatorKey,
+        home: PlaylistDetailPage(
+          api: api,
+          auth: auth,
+          player: player,
+          playlist: const PlaylistSummary(id: 'list', title: '测试歌单'),
+          initialSongs: tracks,
+          readOnly: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.download_rounded).hitTestable());
+    await tester.pumpAndSettle();
+    expect(transfers.sources, {
+      'a': (AudioQuality.lossless, 'https://example.invalid/a.flac'),
+      'b': (AudioQuality.high, 'https://example.invalid/hq.mp3'),
+      'c': (AudioQuality.standard, 'https://example.invalid/c.mp3'),
+    });
+    expect(calls, containsAllInOrder(['b:flac', 'hq:320']));
+    expect(calls, isNot(contains('b:128')));
+    expect(downloads.entryFor(tracks[1])?.song.id, '12');
+    expect(find.text('已加入下载队列 3 首'), findsOneWidget);
+    transfers.pending.completeError(StateError('结束模拟传输'));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
 
   for (final select in [false, true]) {
     final scenario = select ? '多选下载在后台完成入队' : '整单入队提示显示后切后台';

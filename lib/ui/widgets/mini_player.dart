@@ -77,6 +77,8 @@ class MiniPlayer extends StatelessWidget {
         final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
         return Align(
           alignment: Alignment.bottomCenter,
+          // 作为 Scaffold 底栏时只占播放器本身的高度，避免列表为整屏留白。
+          heightFactor: 1,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: Padding(

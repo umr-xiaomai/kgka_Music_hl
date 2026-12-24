@@ -53,6 +53,18 @@ class AudioEffectPreset {
 
 enum _FileCheck { available, skipHistory, cancelled }
 
+/// 一份待上报时长只属于一个明确的酷狗账号。迟到的回执也只更新原账号。
+class _ListeningAccount {
+  _ListeningAccount(this.key, this.pending);
+
+  final String key;
+  Duration pending;
+  int gradeSeconds = 0;
+  int failures = 0;
+  DateTime? retryAfter;
+  bool reporting = false;
+}
+
 class PlayerController extends ChangeNotifier {
   static const _listenTimeSettingKey = 'settings.add_listening_time_enabled';
   static const _audioQualitySettingKey = 'settings.audio_quality';
@@ -334,15 +346,10 @@ class PlayerController extends ChangeNotifier {
   // 结算一次播放时段，分别交给本地统计和服务端。两边独立确认、重试。
   Duration _pendingLocalListenTime = Duration.zero;
   Future<void>? _clearingPlaybackStats;
-  Duration _pendingListenTime = Duration.zero;
-  bool _isReportingListenTime = false;
-
-  /// 听歌等级上报的本地账本（单调递增基线，秒）及其所属会话标识。
-  int _gradeLedgerSeconds = 0;
-  String? _gradeLedgerSession;
-  int _listenReportFailures = 0;
-  DateTime? _listenReportRetryAfter;
-  String? _listenReportBackoffSession;
+  late final SharedPreferences _listenPrefs;
+  final _listeningAccounts = <String, _ListeningAccount>{};
+  _ListeningAccount? _listeningAccount;
+  int _listeningRevision = 0;
   static const List<Duration> _listenReportBackoffDelays = [
     Duration(seconds: 30),
     Duration(minutes: 1),
@@ -1765,7 +1772,10 @@ class PlayerController extends ChangeNotifier {
         } else {
           return;
         }
-        if (url.url.isEmpty || (quality == AudioQuality.lossless && url.isLossy)) return;
+        if (url.url.isEmpty ||
+            (quality == AudioQuality.lossless && url.isLosslessSubstitute)) {
+          return;
+        }
         _warmCache.store(key, quality, url);
         debugPrint('[KaMusic][prefetch] warm ${next.title} (${quality.badge})');
       } catch (error) {
@@ -2040,7 +2050,12 @@ class PlayerController extends ChangeNotifier {
           } else {
             return;
           }
-          if (resolvedUrl.url.isEmpty || (planned == AudioQuality.lossless && resolvedUrl.isLossy)) return;
+          if (resolvedUrl.url.isEmpty ||
+              (planned == AudioQuality.lossless &&
+                  resolvedUrl.isLosslessSubstitute)) {
+            if (isStillValid()) _prebufferAttemptedKey = attemptKey;
+            return;
+          }
           final now = DateTime.now();
           _warmCache.store(nextKey, planned, resolvedUrl, now: now);
           warmEntry = (url: resolvedUrl, at: now);
@@ -3108,12 +3123,7 @@ class PlayerController extends ChangeNotifier {
 
     try {
       if (_sleepFinishCurrentSong) {
-        _sleepFinishCurrentSong = false;
-        _sleepFinishCurrentSongOption = false;
-        sleepTimerRemaining = null;
-        notifyListeners();
-        _guard.recordPause(PauseCause.completion, _currentRouteSnapshot());
-        unawaited(_enginePause(userInitiated: false));
+        _executeSleepTimer();
         return;
       }
 
@@ -4054,8 +4064,8 @@ class PlayerController extends ChangeNotifier {
     }
     if (isForeground) {
       _superLyric.resetRetryBackoff();
-      _listenReportFailures = 0;
-      _listenReportRetryAfter = null;
+      _listeningAccount?.failures = 0;
+      _listeningAccount?.retryAfter = null;
       // 用户重新打开应用时，车机可能早已连接，不会再有 devicesStream 事件。
       _scheduleBluetoothLyricsAnnouncement(
         delay: const Duration(milliseconds: 300),
@@ -4205,6 +4215,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _executeSleepTimer() {
+    // 取链和焦点恢复都可能晚于定时结束。允许完成预载，但撤销此前的起播意图。
+    _cancelAutomaticResume();
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepTimerEnd = null;
@@ -4281,11 +4293,10 @@ class PlayerController extends ChangeNotifier {
     bluetoothLyricsEnabled =
         prefs.getBool(_bluetoothLyricsEnabledSettingKey) ??
         bluetoothLyricsEnabled;
-    final savedPendingMs = prefs.getInt(_pendingListenTimeKey) ?? 0;
-    if (savedPendingMs > 0) {
-      // 旧偏好只记录待上报时长，恢复时不重复计入本地统计。
-      _pendingListenTime = Duration(milliseconds: savedPendingMs);
-    }
+    if (_disposed) return;
+    _listenPrefs = prefs;
+    _api.userId.addListener(_switchListeningAccount);
+    _switchListeningAccount();
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ?? true;
     // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则「开机自启播放」
@@ -4442,6 +4453,25 @@ class PlayerController extends ChangeNotifier {
     );
   }
 
+  void _switchListeningAccount() {
+    // 切号时立即分隔仍在播放的这段时间，设备本地统计连续累计。
+    _collectListeningTime(paused: false);
+    final previous = _listeningAccount;
+    if (previous != null) unawaited(_persistPendingListenTime(previous));
+    _listeningRevision++;
+    final user = _api.userId.value;
+    if (user == null) {
+      _listeningAccount = null;
+      return;
+    }
+    _listeningAccount = _listeningAccounts.putIfAbsent(user, () {
+      // 旧全局键没有归属，不能把它计入下一个登录的账号。
+      final key = '$_pendingListenTimeKey.$user';
+      final ms = _listenPrefs.getInt(key) ?? 0;
+      return _ListeningAccount(key, Duration(milliseconds: math.max(0, ms)));
+    });
+  }
+
   void _syncListeningTimeTracker() {
     final shouldTrack =
         addListeningTimeEnabled && isPlaying && currentSong != null;
@@ -4472,13 +4502,15 @@ class PlayerController extends ChangeNotifier {
     final elapsed = now.difference(startedAt);
     if (elapsed <= Duration.zero) return;
     _pendingLocalListenTime += elapsed;
-    _pendingListenTime += elapsed;
+    final account = _listeningAccount;
+    if (account != null) account.pending += elapsed;
   }
 
   void _pauseListeningTimeTracker() {
     if (_listenTimeStartedAt != null) {
       _collectListeningTime(paused: true);
-      unawaited(_persistPendingListenTime());
+      final account = _listeningAccount;
+      if (account != null) unawaited(_persistPendingListenTime(account));
       // 暂停/切歌时立刻把已听时长结进本地统计，避免只听了十几秒就退出
       // 导致这段时间完全没有被记录。
       unawaited(_flushListenStats());
@@ -4506,26 +4538,27 @@ class PlayerController extends ChangeNotifier {
 
   void _resetListeningTimeTracker() {
     _listenTimeStartedAt = null;
-    _pendingListenTime = Duration.zero;
     _pendingLocalListenTime = Duration.zero;
-    _gradeLedgerSeconds = 0;
-    _gradeLedgerSession = null;
-    _listenReportFailures = 0;
-    _listenReportRetryAfter = null;
-    _listenReportBackoffSession = null;
+    _listeningRevision++;
+    final account = _listeningAccount;
+    if (account != null) {
+      account.pending = Duration.zero;
+      account.gradeSeconds = 0;
+      account.failures = 0;
+      account.retryAfter = null;
+      unawaited(_persistPendingListenTime(account));
+    }
     _listenTimeTimer?.cancel();
     _listenTimeTimer = null;
-    unawaited(_persistPendingListenTime());
   }
 
-  Future<void> _persistPendingListenTime() async {
+  Future<void> _persistPendingListenTime(_ListeningAccount account) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final ms = _pendingListenTime.inMilliseconds;
+      final ms = account.pending.inMilliseconds;
       if (ms > 0) {
-        await prefs.setInt(_pendingListenTimeKey, ms);
+        await _listenPrefs.setInt(account.key, ms);
       } else {
-        await prefs.remove(_pendingListenTimeKey);
+        await _listenPrefs.remove(account.key);
       }
     } catch (error) {
       debugPrint('[KA Music][listen-time] persist pending failed: $error');
@@ -4533,71 +4566,53 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _maybeReportListeningTime() async {
-    if (_isReportingListenTime || !addListeningTimeEnabled) {
+    final account = _listeningAccount;
+    if (account == null ||
+        account.reporting ||
+        !addListeningTimeEnabled ||
+        account.pending < listenTimeReportInterval) {
       return;
     }
-    if (_pendingListenTime < listenTimeReportInterval) {
-      return;
-    }
-    final currentSession = _api.clientSessionId;
-    if (_listenReportBackoffSession != currentSession) {
-      _listenReportBackoffSession = currentSession;
-      _listenReportFailures = 0;
-      _listenReportRetryAfter = null;
-    }
-    final retryAfter = _listenReportRetryAfter;
-    if (retryAfter != null && listeningTimeNow().isBefore(retryAfter)) {
-      return;
-    }
+    final retryAfter = account.retryAfter;
+    if (retryAfter != null && listeningTimeNow().isBefore(retryAfter)) return;
 
-    _isReportingListenTime = true;
+    final revision = _listeningRevision;
+    account.reporting = true;
     try {
-      // 上报模式需要同时传 d_sec（服务端基线累计秒数）与 diff_sec（新增秒数），
-      // 否则接口只会查询听歌等级而不会累加时长。先查询基线再上报。
-      final deltaSeconds = listenTimeReportInterval.inSeconds;
-      final sessionKey = _api.clientSessionId;
-      if (_gradeLedgerSession != sessionKey) {
-        _gradeLedgerSeconds = 0;
-        _gradeLedgerSession = sessionKey;
-      }
       final serverSeconds = await _api.listeningGradeSeconds();
-      if (serverSeconds == null) {
-        throw StateError('听歌等级基线无效');
+      // 查询期间退出或切换账号，不能携带旧基线发起下一次写入。
+      if (_disposed ||
+          revision != _listeningRevision ||
+          !addListeningTimeEnabled) {
+        return;
       }
-      final baseline = serverSeconds > _gradeLedgerSeconds
-          ? serverSeconds
-          : _gradeLedgerSeconds;
+      if (serverSeconds == null) throw StateError('听歌等级基线无效');
+      final baseline = math.max(serverSeconds, account.gradeSeconds);
       final accepted = await _api.reportListeningTime(
         baselineSeconds: baseline,
-        deltaSeconds: deltaSeconds,
+        deltaSeconds: listenTimeReportInterval.inSeconds,
       );
-      if (!accepted) {
-        throw StateError(
-          '听歌等级时长上报被服务端拒绝 (d_sec=$baseline, diff_sec=$deltaSeconds)',
-        );
-      }
-      _listenReportFailures = 0;
-      _listenReportRetryAfter = null;
-      _gradeLedgerSeconds = baseline + deltaSeconds;
-      // 只扣除本次已上报的时长。响应期间的播放由下次计时或暂停结算。
-      if (_pendingListenTime >= listenTimeReportInterval) {
-        _pendingListenTime -= listenTimeReportInterval;
-        await _persistPendingListenTime();
+      if (!accepted) throw StateError('听歌等级时长上报被服务端拒绝');
+      account.failures = 0;
+      account.retryAfter = null;
+      account.gradeSeconds = baseline + listenTimeReportInterval.inSeconds;
+      if (account.pending >= listenTimeReportInterval) {
+        account.pending -= listenTimeReportInterval;
+        await _persistPendingListenTime(account);
       }
     } catch (error) {
-      // 离线/未登录/服务端故障指数退避，避免每 15s 持续制造请求风暴。
-      final idx = _listenReportFailures.clamp(
+      if (revision != _listeningRevision) return;
+      final idx = account.failures.clamp(
         0,
         _listenReportBackoffDelays.length - 1,
       );
-      _listenReportRetryAfter = listeningTimeNow().add(
+      account.retryAfter = listeningTimeNow().add(
         _listenReportBackoffDelays[idx],
       );
-      _listenReportFailures++;
-      // 服务端失败不影响本地统计，只记录日志
+      account.failures++;
       debugPrint('[KA Music][listen-time] report failed: $error');
     } finally {
-      _isReportingListenTime = false;
+      account.reporting = false;
     }
   }
 
@@ -4702,6 +4717,7 @@ class PlayerController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _api.userId.removeListener(_switchListeningAccount);
     // 让仍在解析播放地址或等待切换音源的请求立即失效，避免销毁后继续更新状态。
     _playRequestSerial++;
     _personalFmRequestSerial++;

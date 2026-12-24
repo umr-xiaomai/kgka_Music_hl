@@ -629,6 +629,47 @@ void main() {
       expect(c.playCacheEntries, isEmpty);
       expect(dir.listSync(), isEmpty);
     });
+    test('无损索引指向 MP3 时可重新缓存真 FLAC，重启后离线命中', () async {
+      final previous = HttpOverrides.current;
+      addTearDown(() => HttpOverrides.global = previous);
+      HttpOverrides.global = null;
+      final store = _CacheService(dir);
+      addTearDown(store.dispose);
+      final old = await File(
+        'test/fixtures/lyrics.mp3',
+      ).copy('${dir.path}/old.mp3');
+      const quality = AudioQuality.lossless;
+      SharedPreferences.setMockInitialValues({
+        'ka_music_play_cache_index': jsonEncode([
+          {
+            'song': a.toCache(),
+            'quality': quality.apiValue,
+            'cacheKey': store.cacheKeyFor(a, quality),
+            'filePath': old.path,
+            'size': old.lengthSync(),
+          },
+        ]),
+      });
+      final bytes = await File('test/fixtures/lyrics.flac').readAsBytes();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) {
+        request.response.add(bytes);
+        request.response.close();
+      });
+      final c = DownloadController(store, _DownloadApi());
+      addTearDown(c.dispose);
+      await c.initialize();
+      expect(await c.localPathFor(a, quality), isNull);
+      await c.cacheForPlayback(a, quality, 'http://127.0.0.1:${server.port}/a');
+      final restored = DownloadController(store, _DownloadApi());
+      addTearDown(restored.dispose);
+      await restored.initialize();
+      final path = await restored.localPathFor(a, quality);
+      expect(path, isNotNull);
+      expect(await File(path!).readAsBytes(), bytes);
+    });
+
     test('无限制仍能缓存，冷启动首次查询可用', () async {
       final store = _CacheService(dir);
       addTearDown(store.dispose);

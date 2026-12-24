@@ -15,22 +15,32 @@ extension KugouQuality on MusicApi {
     bool allowFallback = true,
     bool hashOnly = false,
     bool Function()? cancelled,
+    Future<Song?> Function()? loadDetail,
   }) async {
     PlayUrl? substitute;
     for (var index = requested.index; index >= 0; index--) {
       final quality = AudioQuality.values[index];
       if (cancelled?.call() == true) break;
       try {
+        var source = song;
+        if (quality == AudioQuality.high &&
+            song.highHash == null &&
+            loadDetail != null) {
+          final detail = await loadDetail();
+          if (cancelled?.call() == true) break;
+          source = song.copyWith(highHash: detail?.highHash);
+        }
         final result = await songUrl(
-          song,
+          source,
           quality: quality,
           hashOnly: hashOnly,
         );
         if (result.url.isEmpty) {
-          if (!allowFallback || substitute != null) break;
+          // 已有明确的标准地址才可省略 128K 请求。无码率的 MP3 不能当作无损。
+          if (!allowFallback || substitute?.isStandardBitrate == true) break;
           continue;
         }
-        if (quality == AudioQuality.lossless && result.isLossy) {
+        if (quality == AudioQuality.lossless && result.isLosslessSubstitute) {
           if (!allowFallback) throw ApiException('未取得无损音源');
           substitute = result;
           if ((result.kbps ?? 0) >= 320) return (result, AudioQuality.high);
@@ -52,7 +62,7 @@ extension KugouQuality on MusicApi {
             (error is Error && error is! StateError)) {
           rethrow;
         }
-        if (substitute != null) break;
+        if (substitute?.isStandardBitrate == true) break;
       }
     }
     if (substitute != null) {

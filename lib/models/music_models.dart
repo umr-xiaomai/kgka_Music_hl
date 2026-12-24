@@ -1030,14 +1030,14 @@ class Song {
     );
   }
 
-  /// 只覆盖 [albumAudioId]：`/album/songs` 不给数字 ID，需要补查后替换。
-  Song copyWith({String? albumAudioId}) {
+  /// 补全取链信息，保留原歌曲和歌单条目的身份。
+  Song copyWith({String? albumAudioId, String? highHash}) {
     return Song(
       id: id,
       title: title,
       artist: artist,
       hash: hash,
-      highHash: highHash,
+      highHash: highHash ?? this.highHash,
       losslessHash: losslessHash,
       albumId: albumId,
       albumAudioId: albumAudioId ?? this.albumAudioId,
@@ -1704,6 +1704,14 @@ class PlayUrl {
 
   bool get isLossy => const {'mp3', 'aac'}.contains(actualFormat?.toLowerCase());
 
+  /// 部分地址只标注码率。明确的无损格式即使码率很低也保留。
+  bool get isStandardBitrate =>
+      (kbps ?? 320) <= 128 &&
+      !const {'flac', 'ape', 'wav'}.contains(actualFormat?.toLowerCase());
+
+  /// 预热地址只缓存原档，遇到替代音源时留给实际播放按偏好选档。
+  bool get isLosslessSubstitute => isLossy || isStandardBitrate;
+
   int? get kbps {
     final value = actualBr;
     if (value == null || value <= 0) return null;
@@ -2194,15 +2202,24 @@ class SearchHotCategory {
 }
 
 class QrCodeInfo {
-  const QrCodeInfo({required this.key, required this.imageUrl});
+  const QrCodeInfo({
+    required this.key,
+    required this.imageUrl,
+    this.sessionId,
+  });
 
   final String key;
   final String imageUrl;
+  final String? sessionId;
 
-  factory QrCodeInfo.fromJson(Map<String, dynamic> json) {
+  factory QrCodeInfo.fromJson(
+    Map<String, dynamic> json, {
+    String? sessionId,
+  }) {
     return QrCodeInfo(
       key: asString(json['qrcode']) ?? '',
       imageUrl: asString(json['qrcode_img']) ?? '',
+      sessionId: sessionId,
     );
   }
 }
@@ -2212,6 +2229,7 @@ class QrCheckResult {
     required this.status,
     this.token,
     this.userId,
+    this.sessionId,
     this.nickname,
     this.avatar,
   });
@@ -2219,6 +2237,7 @@ class QrCheckResult {
   final int status;
   final String? token;
   final String? userId;
+  final String? sessionId;
   final String? nickname;
   final String? avatar;
 
@@ -2228,11 +2247,15 @@ class QrCheckResult {
   bool get isExpired => status == 0;
   bool get isSuccess => status == 4 && token != null && token!.isNotEmpty;
 
-  factory QrCheckResult.fromJson(Map<String, dynamic> json) {
+  factory QrCheckResult.fromJson(
+    Map<String, dynamic> json, {
+    String? sessionId,
+  }) {
     return QrCheckResult(
       status: asInt(json['status']) ?? 0,
       token: asString(json['token']),
       userId: asString(json['userid']),
+      sessionId: sessionId,
       nickname: asString(json['nickname']),
       avatar: asString(json['pic']),
     );

@@ -15,12 +15,17 @@ class Artwork extends StatelessWidget {
     super.key,
     this.url,
     required this.size,
+    this.previewPixels,
     this.borderRadius = 8,
     this.icon = Icons.music_note_rounded,
   });
 
   final String? url;
   final double size;
+
+  /// 播放页已为背景加载的原图尺寸。列表缩略图不额外请求预览。
+  final int? previewPixels;
+
   final double borderRadius;
   final IconData icon;
 
@@ -45,45 +50,75 @@ class Artwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final imageUrl = url;
-    final child = imageUrl == null
-        ? _Fallback(icon: icon)
-        : imageUrl.startsWith('content://')
-        ? _ContentUriImage(
-            uri: imageUrl,
-            size: size,
-            borderRadius: borderRadius,
-            icon: icon,
-          )
-        : (!kIsWeb && imageUrl.startsWith('file://'))
-        ? Image.file(
-            File.fromUri(Uri.parse(imageUrl)),
-            fit: BoxFit.cover,
-            width: size.isFinite ? size : null,
-            height: size.isFinite ? size : null,
-            cacheWidth: size.isFinite ? (size * 2).round() : 1024,
-            cacheHeight: size.isFinite ? (size * 2).round() : 1024,
-            errorBuilder: (_, _, _) => _Fallback(icon: icon),
-          )
-        : RetryableNetworkImage(
-                url: imageUrl,
-                // 固定尺寸的封面按 2 倍图取；铺满容器的大封面取 1024，
-                // 宽高交给外层 SizedBox 约束，不在这里写死 infinity。
-                width: size.isFinite ? size : null,
-                height: size.isFinite ? size : null,
-                cacheWidth: size.isFinite ? (size * 2).round() : 1024,
-                cacheHeight: size.isFinite ? (size * 2).round() : 1024,
-                placeholderBuilder: (context) => _ShimmerBox(
-                  size: size,
-                  borderRadius: borderRadius,
-                ),
-              );
-
+    final child = _buildImage();
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: size.isFinite
           ? SizedBox.square(dimension: size, child: child)
           : SizedBox.expand(child: child),
+    );
+  }
+
+  Widget _buildImage() {
+    final imageUrl = url;
+    final pixels = previewPixels;
+    if (imageUrl == null || imageUrl.isEmpty) {
+      return pixels == null ? _Fallback(icon: icon) : _playerPlaceholder();
+    }
+    if (imageUrl.startsWith('content://')) {
+      return _ContentUriImage(
+        uri: imageUrl,
+        size: size,
+        borderRadius: borderRadius,
+        icon: icon,
+      );
+    }
+    // 固定尺寸按 2 倍图取，铺满容器的大封面取 1024。
+    final dimension = size.isFinite ? size : null;
+    final full = dimension == null ? 1024 : (dimension * 2).round();
+    if (pixels != null) return _withPreview(imageUrl, full, pixels);
+    if (!kIsWeb && imageUrl.startsWith('file://')) {
+      return Image.file(
+        File.fromUri(Uri.parse(imageUrl)),
+        fit: BoxFit.cover,
+        width: dimension,
+        height: dimension,
+        cacheWidth: full,
+        cacheHeight: full,
+        errorBuilder: (_, _, _) => _Fallback(icon: icon),
+      );
+    }
+    return RetryableNetworkImage(
+      url: imageUrl,
+      width: dimension,
+      height: dimension,
+      cacheWidth: full,
+      cacheHeight: full,
+      placeholderBuilder: (_) =>
+          _ShimmerBox(size: size, borderRadius: borderRadius),
+    );
+  }
+
+  Widget _playerPlaceholder() => ColoredBox(
+    color: const Color(0x1FFFFFFF),
+    child: Center(child: Icon(icon, color: Colors.white54, size: 48)),
+  );
+
+  Widget _withPreview(String url, int full, int pixels) {
+    final preview = Image(
+      image: provider(url, pixels, pixels),
+      fit: BoxFit.cover,
+      frameBuilder: (_, child, frame, sync) =>
+          sync || frame != null ? child : _playerPlaceholder(),
+      errorBuilder: (_, _, _) => _playerPlaceholder(),
+    );
+    return Image(
+      image: provider(url, full, full),
+      fit: BoxFit.cover,
+      // 只在高清图尚未解码时订阅预览。命中高清缓存时不再绘制第二层。
+      frameBuilder: (_, child, frame, sync) =>
+          sync || frame != null ? child : preview,
+      errorBuilder: (_, _, _) => preview,
     );
   }
 }
