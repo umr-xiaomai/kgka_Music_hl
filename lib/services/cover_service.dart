@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -30,9 +31,19 @@ class CoverService {
 
   final http.Client _client;
 
-  /// songId → 补取到的封面地址（null 表示取不到，不再重试）。
-  final _cache = <String, String?>{};
-  final _inflight = <String, Future<String?>>{};
+  static const _maxCacheEntries = 2000;
+
+  /// songId → 补取到的封面地址（null 表示服务端明确返回无封面，LRU 上限防无限增长）。
+  final LinkedHashMap<String, String?> _cache = LinkedHashMap();
+  final _inflight = <String, Future<({String? url, bool cacheable})>>{};
+
+  void _writeCache(String key, String? value) {
+    _cache.remove(key);
+    _cache[key] = value;
+    while (_cache.length > _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
 
   static const _timeout = Duration(seconds: 10);
 
@@ -109,9 +120,12 @@ class CoverService {
     final songId = (song.albumAudioId ?? song.id).trim();
     if (songId.isEmpty) return null;
 
-    // 命中缓存就直接返回，包含"取不到"的负缓存（value 为 null）：
-    // 用 containsKey 而不是 null 判断，否则失败过的歌曲每次都会重新请求。
-    if (_cache.containsKey(songId)) return _cache[songId];
+    // 命中缓存就直接返回，包含服务端明确返回无封面的负缓存。
+    if (_cache.containsKey(songId)) {
+      final hit = _cache.remove(songId);
+      _cache[songId] = hit;
+      return hit;
+    }
 
     final future = _inflight[songId] ??= _fetchNeteaseCover(songId)
         .whenComplete(() {
@@ -119,8 +133,10 @@ class CoverService {
           _inflight.remove(songId);
         });
     final fetched = await future;
-    _cache[songId] = fetched;
-    return fetched;
+    if (fetched.cacheable) {
+      _writeCache(songId, fetched.url);
+    }
+    return fetched.url;
   }
 
   /// 同步解析：只有"自带封面"或"已经补取过"时才有值。
@@ -134,7 +150,9 @@ class CoverService {
     return _cache[songId];
   }
 
-  Future<String?> _fetchNeteaseCover(String songId) async {
+  Future<({String? url, bool cacheable})> _fetchNeteaseCover(
+    String songId,
+  ) async {
     try {
       final uri = AppConfig.neteaseApi.replace(
         path: '/song/detail',
@@ -149,22 +167,27 @@ class CoverService {
             },
           )
           .timeout(_timeout);
-      if (response.statusCode != 200) return null;
+      if (response.statusCode != 200) return (url: null, cacheable: false);
       final decoded = jsonDecode(
         utf8.decode(response.bodyBytes, allowMalformed: true),
       );
-      if (decoded is! Map) return null;
+      if (decoded is! Map) return (url: null, cacheable: false);
+      final code = decoded['code'];
+      if (code is num && code != 200) return (url: null, cacheable: false);
       final songs = decoded['songs'];
-      if (songs is! List || songs.isEmpty) return null;
+      if (songs is! List || songs.isEmpty) return (url: null, cacheable: true);
       final first = songs.first;
-      if (first is! Map) return null;
+      if (first is! Map) return (url: null, cacheable: true);
       final album = first['al'];
-      if (album is! Map) return null;
+      if (album is! Map) return (url: null, cacheable: true);
       final picUrl = album['picUrl'];
-      if (picUrl is String && picUrl.isNotEmpty) return picUrl;
-      return null;
+      if (picUrl is String && picUrl.isNotEmpty) {
+        return (url: picUrl, cacheable: true);
+      }
+      return (url: null, cacheable: true);
     } catch (_) {
-      return null;
+      // 网络波动或超时不写入永久负缓存，避免整次会话缺失封面。
+      return (url: null, cacheable: false);
     }
   }
 }

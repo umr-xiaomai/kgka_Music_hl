@@ -534,7 +534,13 @@ class MusicApi {
   /// `POST /listen/timeadd` 不带参数时为查询模式，返回 `data.d_sec`
   /// 即服务端累计听歌秒数，用于上报时的基线。未登录或响应无效时返回 null。
   Future<int?> listeningGradeSeconds() async {
-    final json = asMap(await _client.postEnvelope('/listen/timeadd'));
+    final json = asMap(
+      await _client.postEnvelope(
+        '/listen/timeadd',
+        retry: false,
+        timeout: const Duration(seconds: 10),
+      ),
+    );
     if (!_gradeResponseAccepted(json)) return null;
     final data = asMap(json['data']);
     final raw = data['d_sec'];
@@ -555,6 +561,8 @@ class MusicApi {
       await _client.postEnvelope(
         '/listen/timeadd',
         query: {'d_sec': baselineSeconds, 'diff_sec': deltaSeconds},
+        retry: false,
+        timeout: const Duration(seconds: 10),
       ),
     );
     return _gradeResponseAccepted(json);
@@ -676,6 +684,21 @@ class MusicApi {
     int pageSize = 30,
     String sort = 'hot',
   }) async {
+    final result = await artistAudiosPage(
+      id,
+      page: page,
+      pageSize: pageSize,
+      sort: sort,
+    );
+    return result.songs;
+  }
+
+  Future<SongPage> artistAudiosPage(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    String sort = 'hot',
+  }) async {
     final raw = await _client.get('/artist/audios', {
       'id': id,
       'page': page,
@@ -695,11 +718,12 @@ class MusicApi {
                 json['info'] ??
                 _firstListValue(json),
           );
-    return items
+    final songs = items
         .whereType<Map<String, dynamic>>()
         .map((item) => Song.fromArtistAudio(item, artistId: id))
         .where((song) => song.hash.isNotEmpty)
         .toList();
+    return SongPage(songs: songs, rawItemCount: items.length);
   }
 
   /// 拉取单曲的完整元信息（专辑名、发行日期、时长、封面）。
@@ -954,26 +978,18 @@ class MusicApi {
       return songPage.songs;
     }
 
-    final allSongs = <Song>[];
-    var currentPage = 1;
-    const perPage = 200;
-    while (true) {
-      final songPage = await playlistSongPage(
-        id,
-        page: currentPage,
-        pageSize: perPage,
-      );
-      final songs = songPage.songs;
-      if (songs.isEmpty) break;
-      allSongs.addAll(songs);
-      if (songPage.rawItemCount < perPage) break;
-      currentPage++;
-    }
-    return allSongs;
+    final rows = await _readPlaylistRows(id, forExport: false);
+    return rows.where((song) => song.hash.isNotEmpty).toList();
   }
 
-  /// Read every playlist row, including unavailable tracks and duplicates.
-  Future<List<Song>> playlistSongsForExport(String id) async {
+  /// 导出保留不可播放和重复的原始行。
+  Future<List<Song>> playlistSongsForExport(String id) =>
+      _readPlaylistRows(id, forExport: true);
+
+  /// 全量请求先按原始行数校验，再交给收藏、缓存和导入去重。
+  Future<List<Song>> _readPlaylistRows(String id, {required bool forExport}) async {
+    final seenPages = <String>{};
+    const maxPlaybackPages = 100;
     const pageSize = 200;
     final songs = <Song>[];
     int? total;
@@ -995,11 +1011,19 @@ class MusicApi {
           (offset != null && offset != songs.length)) {
         throw ApiException('歌单数据不完整，请重试');
       }
+      final start = songs.length;
       for (final item in items) {
         if (item is! Map<String, dynamic>) {
           throw ApiException('歌单数据不完整，请重试');
         }
         songs.add(Song.fromPlaylist(item));
+      }
+      if (!forExport && items.isNotEmpty) {
+        final pageKey = jsonEncode([
+          for (final song in songs.skip(start))
+            [song.hash.toLowerCase(), song.id, song.title],
+        ]);
+        if (!seenPages.add(pageKey)) throw ApiException('歌单分页重复，请重试');
       }
       if (total != null) {
         if (songs.length == total) break;
@@ -1009,10 +1033,13 @@ class MusicApi {
       } else if (items.length < pageSize) {
         break;
       }
+      if (!forExport && page >= maxPlaybackPages) {
+        throw ApiException('歌单数据不完整，请重试');
+      }
       page++;
     }
 
-    if (page > 1 && initialVersion != null) {
+    if (forExport && page > 1 && initialVersion != null) {
       // Only the first page exposes the playlist version. Recheck it after
       // paging to detect changes that leave the track count unchanged.
       final data = await _playlistTrackData(id, page: 1, pageSize: 1);
@@ -1118,13 +1145,18 @@ class MusicApi {
       await _client.get('/user/cloud', {'page': page, 'pagesize': pageSize}),
     );
     final info = CloudDriveInfo.fromJson(json);
-    final songs = asList(json['list'])
+    final rawItems = asList(json['list']);
+    final songs = rawItems
         .whereType<Map<String, dynamic>>()
         .map(CloudDriveSongMeta.fromJson)
         .where((item) => item.song.hash.isNotEmpty)
         .map((item) => item.song)
         .toList();
-    return CloudDriveResult(info: info, songs: songs);
+    return CloudDriveResult(
+      info: info,
+      songs: songs,
+      rawItemCount: rawItems.length,
+    );
   }
 
   /// 获取云盘歌曲的播放地址。
@@ -2148,7 +2180,8 @@ List<LyricLine> _parseLrc(String content) {
     }
   }
 
-  lines.sort((a, b) => a.time.compareTo(b.time));
+  // 同一时间戳下原文在先、译文在后，合并前必须保留文件顺序。
+  mergeSort(lines, compare: (a, b) => a.time.compareTo(b.time));
   return lines;
 }
 

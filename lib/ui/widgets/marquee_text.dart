@@ -38,7 +38,15 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
   Timer? _timer;
   bool _isDisposed = false;
   bool _isAnimating = false;
+  bool _tickerEnabled = true;
+  bool _appResumed = true;
+  int _animGeneration = 0;
   double _maxScroll = 0.0;
+  String? _measuredText;
+  TextStyle? _measuredStyle;
+  TextDirection? _measuredDirection;
+  TextScaler? _measuredScaler;
+  double _measuredWidth = 0.0;
 
   @override
   void initState() {
@@ -48,8 +56,24 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled == _tickerEnabled) return;
+    _tickerEnabled = enabled;
+    if (enabled && _appResumed) {
+      if (_maxScroll > 0 && !_isAnimating) {
+        _startAnimation(_maxScroll);
+      }
+    } else {
+      _stopAnimation();
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    _appResumed = state == AppLifecycleState.resumed;
+    if (_appResumed && _tickerEnabled) {
       if (_maxScroll > 0 && !_isAnimating) {
         _startAnimation(_maxScroll);
       }
@@ -80,32 +104,45 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
   }
 
   void _stopAnimation() {
+    _animGeneration++;
     _timer?.cancel();
     _timer = null;
     _isAnimating = false;
   }
 
   void _startAnimation(double maxScroll) {
-    if (_isDisposed || maxScroll <= 0) return;
+    if (_isDisposed || !_tickerEnabled || !_appResumed || maxScroll <= 0) return;
     _maxScroll = maxScroll;
     if (_isAnimating) return;
     _isAnimating = true;
-
-    _scheduleScroll(toEnd: true);
+    final gen = _animGeneration;
+    _scheduleScroll(toEnd: true, generation: gen);
   }
 
-  void _scheduleScroll({required bool toEnd}) {
-    if (_isDisposed || !mounted) return;
+  void _scheduleScroll({required bool toEnd, required int generation}) {
+    if (_isDisposed || !mounted || !_isAnimating || generation != _animGeneration) {
+      return;
+    }
 
     _timer?.cancel();
     _timer = Timer(widget.pauseDuration, () async {
-      if (_isDisposed || !mounted || !_scrollController.hasClients) return;
+      if (_isDisposed ||
+          !mounted ||
+          !_isAnimating ||
+          generation != _animGeneration ||
+          !_scrollController.hasClients) {
+        return;
+      }
 
       final current = _scrollController.offset;
       final target = toEnd ? _maxScroll : 0.0;
       final distance = (target - current).abs();
       if (distance < 1) {
-        _scheduleScroll(toEnd: !toEnd);
+        if (_maxScroll <= 0) {
+          _stopAnimation();
+          return;
+        }
+        _scheduleScroll(toEnd: !toEnd, generation: generation);
         return;
       }
 
@@ -119,9 +156,45 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
         );
       } catch (_) {}
 
-      if (_isDisposed || !mounted) return;
-      _scheduleScroll(toEnd: !toEnd);
+      if (_isDisposed ||
+          !mounted ||
+          !_isAnimating ||
+          generation != _animGeneration) {
+        return;
+      }
+      _scheduleScroll(toEnd: !toEnd, generation: generation);
     });
+  }
+
+  double _measureTextWidth(
+    String text,
+    TextStyle style,
+    TextDirection direction,
+    TextScaler textScaler,
+  ) {
+    if (_measuredText == text &&
+        _measuredStyle == style &&
+        _measuredDirection == direction &&
+        _measuredScaler == textScaler) {
+      return _measuredWidth;
+    }
+    final textPainter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+      textScaler: textScaler,
+      maxLines: 1,
+    );
+    try {
+      textPainter.layout();
+      _measuredText = text;
+      _measuredStyle = style;
+      _measuredDirection = direction;
+      _measuredScaler = textScaler;
+      _measuredWidth = textPainter.width;
+      return _measuredWidth;
+    } finally {
+      textPainter.dispose();
+    }
   }
 
   @override
@@ -132,20 +205,22 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
 
     final defaultStyle = DefaultTextStyle.of(context).style;
     final effectiveStyle = defaultStyle.merge(widget.style);
+    final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textWidth = _measureTextWidth(
+      widget.text,
+      effectiveStyle,
+      textDirection,
+      textScaler,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final textPainter = TextPainter(
-          text: TextSpan(text: widget.text, style: effectiveStyle),
-          textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
-          maxLines: 1,
-        )..layout();
-
-        final textWidth = textPainter.width;
         final maxWidth = constraints.maxWidth;
 
         // 空间充足或无约束时，作为普通文本静态渲染，不创建滚动与定时器
         if (!maxWidth.isFinite || textWidth <= maxWidth) {
+          _maxScroll = 0.0;
           _stopAnimation();
           return Text(
             widget.text,
@@ -158,12 +233,15 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
 
         // 空间不足（文本超长），触发平滑走马灯滚动
         final maxScroll = (textWidth - maxWidth).ceilToDouble();
+        final shouldSchedule = !_isAnimating && _tickerEnabled && _appResumed;
         _maxScroll = maxScroll;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scrollController.hasClients) {
-            _startAnimation(maxScroll);
-          }
-        });
+        if (shouldSchedule) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _scrollController.hasClients) {
+              _startAnimation(_maxScroll);
+            }
+          });
+        }
 
         return RepaintBoundary(
           child: SingleChildScrollView(

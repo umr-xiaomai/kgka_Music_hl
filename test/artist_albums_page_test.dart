@@ -31,6 +31,14 @@ class _Api extends Fake implements MusicApi {
   }) async => const [];
 
   @override
+  Future<SongPage> artistAudiosPage(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    String sort = 'hot',
+  }) async => const SongPage(songs: [], rawItemCount: 0);
+
+  @override
   Future<ArtistAlbumPage> artistAlbumsPage(
     String id, {
     int page = 1,

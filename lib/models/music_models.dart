@@ -300,6 +300,18 @@ class PlaylistSummary {
         (sourceListId != null && sourceListId!.isNotEmpty);
   }
 
+  factory PlaylistSummary.fromAlbum(ArtistAlbum album, {String? artistName}) {
+    final author = album.authorName?.trim();
+    final creator = author == null || author.isEmpty ? artistName : author;
+    return PlaylistSummary(
+      id: album.id,
+      title: album.name,
+      subtitle: creator,
+      creatorName: creator,
+      coverUrl: album.coverUrl,
+    );
+  }
+
   factory PlaylistSummary.fromRecommend(Map<String, dynamic> json) {
     final globalCollectionId = asString(json['global_collection_id']);
     final id = globalCollectionId ?? asString(json['specialid']) ?? '';
@@ -428,6 +440,28 @@ class PlaylistSummary {
       title: title,
       subtitle: subtitle,
       coverUrl: coverUrl ?? this.coverUrl,
+      songCount: songCount,
+      playCount: playCount,
+      isDefault: isDefault,
+      creatorName: creatorName,
+      creatorUserId: creatorUserId,
+      currentUserId: currentUserId,
+      sourceGlobalId: sourceGlobalId,
+      sourceListId: sourceListId,
+      type: type,
+      source: source,
+      listId: listId,
+      musiclibId: musiclibId,
+    );
+  }
+
+  /// 仅替换歌曲数量的副本（收藏/导入后即时同步计数）。
+  PlaylistSummary copyWithSongCount(int? songCount) {
+    return PlaylistSummary(
+      id: id,
+      title: title,
+      subtitle: subtitle,
+      coverUrl: coverUrl,
       songCount: songCount,
       playCount: playCount,
       isDefault: isDefault,
@@ -1008,7 +1042,7 @@ class Song {
       albumName: asString(json['albumName']),
       coverUrl: asString(json['coverUrl']),
       duration: durationFromMilliseconds(json['durationMs']),
-      releaseDate: releaseDateFromSongJson(json),
+      releaseDate: _releaseDateFromCache(json),
       artists: asList(json['artists'])
           .whereType<Map<String, dynamic>>()
           .map((a) => ArtistRef(
@@ -1193,6 +1227,26 @@ class _SongDisplayName {
   final String? title;
 }
 
+final RegExp _artistSplitRegExp = RegExp(r'\s*[/、,，&]\s*');
+final RegExp _songDisplaySeparatorRegExp = RegExp(r'\s[-–—]\s');
+final RegExp _releaseDateFullRegExp = RegExp(
+  r'^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})',
+);
+final RegExp _releaseDateYearOnlyRegExp = RegExp(r'^(\d{4})$');
+final RegExp _cloudAudioExtRegExp = RegExp(
+  r'\.(mp3|flac|ape|wav|aac|m4a|ogg|wma|opus)$',
+  caseSensitive: false,
+);
+
+DateTime? _releaseDateFromCache(Map<String, dynamic> json) {
+  final cached = json['releaseDate'];
+  if (cached is String && cached.isNotEmpty) {
+    final parsed = DateTime.tryParse(cached);
+    if (parsed != null) return parsed;
+  }
+  return releaseDateFromSongJson(json);
+}
+
 /// 从「歌手 - 歌名」格式的歌曲名中剥离歌手前缀，如「汪峰 - 春天里」→「春天里」。
 ///
 /// 仅当前缀与已知歌手名一致时才剥离，避免误伤歌名本身含连字符的歌曲。
@@ -1201,8 +1255,12 @@ String stripArtistNamePrefix(String title, String artistName) {
   if (artistName.isEmpty || artistName == '未知艺人') {
     return title;
   }
+  // 绝大多数歌名不含连字符分隔符，直接跳过正则编译与匹配。
+  if (!title.contains('-') && !title.contains('–') && !title.contains('—')) {
+    return title;
+  }
   final names = artistName
-      .split(RegExp(r'\s*[/、,，&]\s*'))
+      .split(_artistSplitRegExp)
       .map((name) => name.trim())
       .where((name) => name.isNotEmpty)
       .toList();
@@ -1228,8 +1286,7 @@ _SongDisplayName _splitSongDisplayName(String? value) {
     return const _SongDisplayName();
   }
 
-  final separator = RegExp(r'\s[-–—]\s');
-  final match = separator.firstMatch(value);
+  final match = _songDisplaySeparatorRegExp.firstMatch(value);
   if (match == null) {
     return _SongDisplayName(title: value);
   }
@@ -1413,7 +1470,7 @@ List<ArtistRef> parseArtists(
 
   if (artists.isEmpty && fallbackName != null && fallbackName.isNotEmpty) {
     final names = fallbackName
-        .split(RegExp(r'\s*[/、,，&]\s*'))
+        .split(_artistSplitRegExp)
         .where((name) => name.trim().isNotEmpty);
     for (final name in names) {
       artists.add(ArtistRef(id: '', name: name.trim()));
@@ -2233,9 +2290,7 @@ DateTime? releaseDateFromString(Object? value) {
   if (text == null || text.isEmpty) return null;
 
   // 2003-07-31 / 2003/07/31 / 2003.07.31 / 2003年07月31日
-  final full = RegExp(
-    r'^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})',
-  ).firstMatch(text);
+  final full = _releaseDateFullRegExp.firstMatch(text);
   if (full != null) {
     final year = int.tryParse(full.group(1)!);
     final month = int.tryParse(full.group(2)!);
@@ -2251,7 +2306,7 @@ DateTime? releaseDateFromString(Object? value) {
   }
 
   // 只有年份
-  final yearOnly = RegExp(r'^(\d{4})$').firstMatch(text);
+  final yearOnly = _releaseDateYearOnlyRegExp.firstMatch(text);
   if (yearOnly != null) {
     final year = int.tryParse(yearOnly.group(1)!);
     if (year != null && year > 0) return DateTime(year, 1, 1);
@@ -2285,11 +2340,13 @@ String? normalizeImageUrl(String? url, {int size = 480}) {
   if (url == null) {
     return null;
   }
-  var normalized = url
-      .replaceAll('{size}', '$size')
-      .replaceAll('{SIZE}', '$size')
-      .replaceAll('/{size}/', '/$size/')
-      .replaceAll('/{SIZE}/', '/$size/');
+  var normalized = url;
+  if (normalized.contains('{')) {
+    final sizeStr = '$size';
+    normalized = normalized
+        .replaceAll('{size}', sizeStr)
+        .replaceAll('{SIZE}', sizeStr);
+  }
   // 网易云图片 CDN 是 http 直链，iOS 的 ATS 会直接拦掉，统一升级为 https。
   if (normalized.startsWith('http://') &&
       normalized.contains('music.126.net')) {
@@ -2356,10 +2413,18 @@ class CloudDriveInfo {
 
 /// 云盘歌曲分页结果。
 class CloudDriveResult {
-  const CloudDriveResult({required this.info, required this.songs});
+  const CloudDriveResult({
+    required this.info,
+    required this.songs,
+    this.rawItemCount,
+  });
 
   final CloudDriveInfo info;
   final List<Song> songs;
+  final int? rawItemCount;
+
+  /// 接口本页返回的原始条目数（过滤空 hash 前），用于准确判断是否还有下一页。
+  int get itemCount => rawItemCount ?? songs.length;
 }
 
 /// 云盘歌曲的额外元数据（文件大小、比特率、扩展名等）。
@@ -2394,7 +2459,7 @@ class CloudDriveSongMeta {
     final authorName = asString(json['author_name']);
     if (artists.isEmpty && authorName != null && authorName.isNotEmpty) {
       final names = authorName
-          .split(RegExp(r'\s*[/、,，&]\s*'))
+          .split(_artistSplitRegExp)
           .where((name) => name.trim().isNotEmpty);
       for (final name in names) {
         artists.add(ArtistRef(id: '', name: name.trim()));
@@ -2454,8 +2519,7 @@ String _stripCloudFileExtension(String name, String? ext) {
   }
 
   // 兜底：移除常见音频文件后缀
-  final match = RegExp(r'\.(mp3|flac|ape|wav|aac|m4a|ogg|wma|opus)$', caseSensitive: false)
-      .firstMatch(result);
+  final match = _cloudAudioExtRegExp.firstMatch(result);
   if (match != null) {
     result = result.substring(0, match.start);
   }

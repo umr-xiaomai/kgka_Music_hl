@@ -12,17 +12,13 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
-import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/ui/pages/library_page.dart';
 import 'package:kgka_music_hl/ui/pages/playlist_detail_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _NoDisk extends Fake implements FileCacheStore {
-  @override
-  Future<bool> ensureReady() async => false;
-}
+import 'support/no_disk_store.dart';
 
 class _Api extends Fake implements MusicApi {
   final resolve = Completer<void>();
@@ -101,7 +97,7 @@ void main() {
       'ka_music_cached_playlists_default',
       jsonEncode([playlist.toCache()]),
     );
-    final auth = AuthController(api, CacheService(store: _NoDisk()))
+    final auth = AuthController(api, CacheService(store: NoDiskStore()))
       ..playlists = [playlist];
     final transfers = _Transfers();
     final downloads = DownloadController(transfers, api);
@@ -170,7 +166,8 @@ void main() {
     addTearDown(tester.view.reset);
     final theme = ThemeController();
     final api = _Api();
-    final auth = AuthController(api, CacheService(store: _NoDisk()))
+    final auth = AuthController(api, CacheService(store: NoDiskStore()))
+      ..session = const LoginSession(userId: '7', token: 'test-token')
       ..playlists = [
         for (final id in ['12', '13'])
           PlaylistSummary(

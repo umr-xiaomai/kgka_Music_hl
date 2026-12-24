@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide LineMetrics;
 import 'package:flutter_lyric/core/lyric_controller.dart';
 import 'package:flutter_lyric/core/lyric_model.dart';
@@ -22,6 +24,7 @@ class BlurredLyricView extends StatefulWidget {
     required this.controller,
     this.playing = true,
     this.onEmptyTap,
+    this.onSelectedCenterChanged,
     this.width,
     this.height,
     this.style,
@@ -32,6 +35,9 @@ class BlurredLyricView extends StatefulWidget {
   final LyricController controller;
   final bool playing;
   final VoidCallback? onEmptyTap;
+
+  /// 相对歌词视口的实际行中心，包含换行和译文高度。
+  final ValueChanged<double>? onSelectedCenterChanged;
   final double? width;
   final double? height;
   final LyricStyle? style;
@@ -73,6 +79,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   @override
   double? dragScrollY;
   Map<int, Rect> _lines = const {};
+  int? _pendingAnchorIndex;
+  int? _lastAnchorIndex;
+  double? _lastSelectedCenter;
   Timer? _resume;
   bool _dragging = false;
   int _dragGeneration = 0;
@@ -121,12 +130,15 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     dragScrollY = null;
     _pinnedSelectedIndex = null;
     _pinnedSelectedTime = null;
+    _pendingAnchorIndex = null;
+    _lastAnchorIndex = null;
+    _lastSelectedCenter = null;
     if (!updateScroll) {
       _lines = const {};
     }
     controller.isSelectingNotifier.value = false;
     if (updateScroll) {
-      updateScrollY();
+      updateScrollY(animate: kIsWeb || defaultTargetPlatform != TargetPlatform.macOS);
     }
   }
 
@@ -268,6 +280,44 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   @override
+  void updateHighlightWidth() {
+    // 播放页逐帧给出歌词时间。对每一帧启动 200ms 补间既让高亮滞后，
+    // 又会在 Android/iOS/Windows 上每帧停掉并重建 AnimationController/CurvedAnimation。
+    if (!mounted) return;
+    final index = controller.activeIndexNotifiter.value;
+    final metrics = layout?.metrics;
+    final words = metrics != null && index >= 0 && index < metrics.length
+        ? metrics[index].words
+        : null;
+    if (words == null || words.isEmpty) {
+      activeHighlightWidthNotifier.value = 0;
+      return;
+    }
+    final time =
+        controller.progressNotifier.value +
+        Duration(milliseconds: controller.lyricOffset);
+    var width = 0.0;
+    for (final metric in words) {
+      final word = metric.word;
+      if (time < word.start) continue;
+      final end = word.end;
+      if (end == null || time >= end) {
+        width += metric.highlightWidth;
+      } else {
+        width +=
+            metric.highlightWidth *
+            (time - word.start).inMicroseconds /
+            (end - word.start).inMicroseconds;
+      }
+    }
+    final last = words.last.word;
+    if (last.end != null && time >= last.end!) {
+      width += style.activeHighlightExtraFadeWidth;
+    }
+    activeHighlightWidthNotifier.value = width;
+  }
+
+  @override
   void onLayoutChange(LyricLayout layout) {
     super.onLayoutChange(layout);
     updateHighlightWidth();
@@ -302,9 +352,27 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     super.didUpdateWidget(oldWidget);
   }
 
+  // macOS 的鼠标滚轮和部分触控板发送离散滚动事件，不经过拖动手势。
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy == 0 ||
+        _dragging ||
+        (layout?.metrics.isEmpty ?? true)) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted) return;
+      _dragGeneration++;
+      _fling.stop();
+      controller.isSelectingNotifier.value = true;
+      _moveTo(scrollY + event.scrollDelta.dy);
+      _scheduleResume();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    final gestures = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: _tap,
       onVerticalDragDown: (_) {
@@ -359,38 +427,100 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                 });
               }
               if (layout == null) return const SizedBox.shrink();
-              Widget result = buildLineSwitch((context, switchState) {
-                return buildActiveHighlightWidth((double value) {
-                  return ValueListenableBuilder(
-                    valueListenable: scrollYNotifier,
-                    builder: (context, double scrollY, child) {
-                      return CustomPaint(
-                        painter: _BlurredLyricPainter(
-                          layout: layout!,
-                          onShowLineRectsChange: (rects) {
-                            _lines = rects;
-                          },
-                          style: style,
-                          playIndex: controller.activeIndexNotifiter.value,
-                          activeHighlightWidth: value,
-                          isSelecting: controller.isSelectingNotifier.value,
-                          scrollY: scrollY,
-                          onAnchorIndexChange: (index) {
-                            scheduleMicrotask(() {
-                              if (mounted) {
-                                controller.selectedIndexNotifier.value = index;
-                              }
-                            });
-                          },
-                          switchState: switchState,
-                          maxBlurSigma: widget.maxBlurSigma,
-                          blurStep: widget.blurStep,
-                        ),
-                        size: lyricSize,
-                      );
-                    },
-                  );
+              void handleAnchorIndexChange(int index) {
+                // LyricPainter.paint 先触发 onAnchorIndexChange 再触发
+                // onShowLineRectsChange；先暂存索引，待当帧 _lines 更新后再去重派发。
+                _pendingAnchorIndex = index;
+              }
+
+              void handleShowLineRectsChange(Map<int, Rect> rects) {
+                _lines = rects;
+                final index = _pendingAnchorIndex;
+                _pendingAnchorIndex = null;
+                if (index == null) return;
+                final isSelecting = controller.isSelectingNotifier.value;
+                final rect = _lines[index];
+                final center = isSelecting ? rect?.center.dy : null;
+                if (index == _lastAnchorIndex &&
+                    center == _lastSelectedCenter) {
+                  return;
+                }
+                _lastAnchorIndex = index;
+                _lastSelectedCenter = center;
+                scheduleMicrotask(() {
+                  if (!mounted) return;
+                  controller.selectedIndexNotifier.value = index;
+                  final currentRect = _lines[index];
+                  if (currentRect != null &&
+                      controller.isSelectingNotifier.value) {
+                    _lastSelectedCenter = currentRect.center.dy;
+                    widget.onSelectedCenterChanged?.call(
+                      currentRect.center.dy,
+                    );
+                  }
                 });
+              }
+
+              Widget result = buildLineSwitch((context, switchState) {
+                return ValueListenableBuilder<int>(
+                  valueListenable: controller.activeIndexNotifiter,
+                  builder: (context, playIndex, _) {
+                    return ValueListenableBuilder<double>(
+                      valueListenable: scrollYNotifier,
+                      builder: (context, scrollY, _) {
+                        final isSelecting =
+                            controller.isSelectingNotifier.value;
+                        // 将静止的非当前模糊行与逐帧更新的当前高亮行拆分为两个独立
+                        // RepaintBoundary：演唱期间 60~120Hz 高亮推进不再每帧重算
+                        // 6~12 行高斯模糊 saveLayer。
+                        final staticLayer = RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _StaticBlurredLinesPainter(
+                              layout: layout!,
+                              playIndex: playIndex,
+                              scrollY: scrollY,
+                              switchState: switchState,
+                              isSelecting: isSelecting,
+                              style: style,
+                              maxBlurSigma: widget.maxBlurSigma,
+                              blurStep: widget.blurStep,
+                              onShowLineRectsChange: handleShowLineRectsChange,
+                              onAnchorIndexChange: handleAnchorIndexChange,
+                            ),
+                            size: lyricSize,
+                          ),
+                        );
+                        return Stack(
+                          fit: StackFit.passthrough,
+                          children: [
+                            staticLayer,
+                            RepaintBoundary(
+                              child: buildActiveHighlightWidth((double value) {
+                                return CustomPaint(
+                                  painter: _BlurredLyricPainter(
+                                    layout: layout!,
+                                    onShowLineRectsChange: (_) {},
+                                    style: style,
+                                    playIndex: playIndex,
+                                    activeHighlightWidth: value,
+                                    isSelecting: isSelecting,
+                                    scrollY: scrollY,
+                                    onAnchorIndexChange: (_) {},
+                                    switchState: switchState,
+                                    maxBlurSigma: widget.maxBlurSigma,
+                                    blurStep: widget.blurStep,
+                                    paintActiveOnly: true,
+                                  ),
+                                  size: lyricSize,
+                                );
+                              }),
+                            ),
+                          ],
+                        );
+                      },
+                    );
+                  },
+                );
               });
               result = wrapMaskIfNeed(result);
               return result;
@@ -399,6 +529,67 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         ),
       ),
     );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      return Listener(onPointerSignal: _onPointerSignal, child: gestures);
+    }
+    return gestures;
+  }
+}
+
+class _StaticBlurredLinesPainter extends CustomPainter {
+  _StaticBlurredLinesPainter({
+    required this.layout,
+    required this.playIndex,
+    required this.scrollY,
+    required this.onAnchorIndexChange,
+    required this.switchState,
+    required this.isSelecting,
+    required this.onShowLineRectsChange,
+    required this.style,
+    required this.maxBlurSigma,
+    required this.blurStep,
+  });
+
+  final LyricLayout layout;
+  final int playIndex;
+  final double scrollY;
+  final void Function(int) onAnchorIndexChange;
+  final LyricLineSwitchState switchState;
+  final bool isSelecting;
+  final void Function(Map<int, Rect>) onShowLineRectsChange;
+  final LyricStyle style;
+  final double maxBlurSigma;
+  final double blurStep;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final delegate = _BlurredLyricPainter(
+      layout: layout,
+      playIndex: playIndex,
+      scrollY: scrollY,
+      onAnchorIndexChange: onAnchorIndexChange,
+      activeHighlightWidth: 0,
+      switchState: switchState,
+      isSelecting: isSelecting,
+      onShowLineRectsChange: onShowLineRectsChange,
+      style: style,
+      maxBlurSigma: maxBlurSigma,
+      blurStep: blurStep,
+      paintNonActiveOnly: true,
+    );
+    delegate.paint(canvas, size);
+  }
+
+  @override
+  bool shouldRepaint(covariant _StaticBlurredLinesPainter oldDelegate) {
+    return oldDelegate.layout != layout ||
+        oldDelegate.style != style ||
+        oldDelegate.playIndex != playIndex ||
+        oldDelegate.scrollY != scrollY ||
+        oldDelegate.switchState != switchState ||
+        oldDelegate.isSelecting != isSelecting ||
+        oldDelegate.maxBlurSigma != maxBlurSigma ||
+        oldDelegate.blurStep != blurStep;
   }
 }
 
@@ -415,10 +606,15 @@ class _BlurredLyricPainter extends LyricPainter {
     required super.style,
     required this.maxBlurSigma,
     required this.blurStep,
+    this.paintActiveOnly = false,
+    this.paintNonActiveOnly = false,
   });
 
   final double maxBlurSigma;
   final double blurStep;
+  final bool paintActiveOnly;
+  final bool paintNonActiveOnly;
+  bool _inPaint = false;
 
   /// 按模糊强度缓存 Paint（sigma 离散取值很少），避免每帧为每一行
   /// 重新分配 ImageFilter 与 Paint 对象。
@@ -434,6 +630,16 @@ class _BlurredLyricPainter extends LyricPainter {
   }
 
   @override
+  void paint(Canvas canvas, Size size) {
+    _inPaint = true;
+    try {
+      super.paint(canvas, size);
+    } finally {
+      _inPaint = false;
+    }
+  }
+
+  @override
   void drawLine(
     Canvas canvas,
     LineMetrics metric,
@@ -441,6 +647,10 @@ class _BlurredLyricPainter extends LyricPainter {
     int index,
     bool isInAnchorArea,
   ) {
+    if (_inPaint) {
+      if (paintActiveOnly && index != playIndex) return;
+      if (paintNonActiveOnly && index == playIndex) return;
+    }
     final distance = (index - playIndex).abs();
     // 浏览时取消远端模糊，采用无痕展示；仅用轻量化左侧竖条标记实际播放行，避免多余横线。
     if (isSelecting && index == playIndex) {
@@ -457,7 +667,12 @@ class _BlurredLyricPainter extends LyricPainter {
     }
     final shouldStaySharp = distance <= 1 || isSelecting;
     if (shouldStaySharp || maxBlurSigma <= 0) {
-      super.drawLine(canvas, metric, size, index, isInAnchorArea);
+      // 选中行的纯白底色会盖住当前行尚未唱到的文字；当前行已有定位竖条。
+      final keepProgress = !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.macOS &&
+          index == playIndex &&
+          metric.words?.isNotEmpty == true;
+      super.drawLine(canvas, metric, size, index, isInAnchorArea && !keepProgress);
       return;
     }
 
@@ -490,6 +705,8 @@ class _BlurredLyricPainter extends LyricPainter {
     return super.shouldRepaint(oldDelegate) ||
         oldDelegate.isSelecting != isSelecting ||
         oldDelegate.maxBlurSigma != maxBlurSigma ||
-        oldDelegate.blurStep != blurStep;
+        oldDelegate.blurStep != blurStep ||
+        oldDelegate.paintActiveOnly != paintActiveOnly ||
+        oldDelegate.paintNonActiveOnly != paintNonActiveOnly;
   }
 }

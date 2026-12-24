@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
+import 'http_client_factory.dart';
 
 class ApiException implements Exception {
   ApiException(this.message, {this.statusCode});
@@ -19,7 +21,9 @@ class ApiClient {
   ApiClient({
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 15),
-  }) : _client = client ?? http.Client();
+  }) : _client = client ?? createDefaultHttpClient();
+
+  static final Random _retryJitter = Random();
 
   final Duration requestTimeout;
 
@@ -133,15 +137,18 @@ class ApiClient {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
     bool retry = true,
+    Duration? timeout,
   }) {
     return _sendWithRetry(
-      // 歌单写入没有幂等键，保持一次提交并等待服务端结果。
-      () => retry
+      // 歌单写入没有幂等键且未传 timeout 时，保持一次提交并等待服务端结果；
+      // 显式传 timeout 的非重试请求（如听歌时长上报）按上限快速失败。
+      () => (retry || timeout != null)
           ? _request(
               'POST',
               AppConfig.apiUri(path, query),
               headers: _headers,
               body: body,
+              timeout: timeout,
             )
           : _client.post(
               AppConfig.apiUri(path, query),
@@ -191,7 +198,11 @@ class ApiClient {
         final response = await request();
         // 5xx 服务器错误可重试
         if (response.statusCode >= 500 && attempt < maxRetries) {
-          await Future.delayed(Duration(milliseconds: 500 * (1 << attempt)));
+          await Future.delayed(
+            Duration(
+              milliseconds: 500 * (1 << attempt) + _retryJitter.nextInt(150),
+            ),
+          );
           continue;
         }
         return await _processResponse(
@@ -202,7 +213,11 @@ class ApiClient {
       } on http.ClientException {
         // 网络连接异常（连接超时、断网等），重试
         if (attempt < maxRetries) {
-          await Future.delayed(Duration(milliseconds: 500 * (1 << attempt)));
+          await Future.delayed(
+            Duration(
+              milliseconds: 500 * (1 << attempt) + _retryJitter.nextInt(150),
+            ),
+          );
           continue;
         }
         rethrow;

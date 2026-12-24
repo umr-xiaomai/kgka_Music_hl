@@ -80,9 +80,9 @@ class NeteaseCommentService implements MusicCommentService {
         .map(_parseComment)
         .toList(growable: false);
     final total = _asInt(json['total']) ?? 0;
-    // 有总量却解析不出任何评论，说明接口结构变了或被风控（返回空数组），
-    // 直接把原因抛出来，避免界面上一句“还没有评论”把问题盖住。
-    if (comments.isEmpty && total > 0) {
+    // 仅在第一页总量大于 0 却解析不出任何评论时判定异常/风控；
+    // 尾页因已删/隐藏评论返回空数组属于正常分页边界，不能误报风控。
+    if (page == 1 && comments.isEmpty && total > 0) {
       throw CommentException('网易云返回空列表（total=$total，可能被风控）');
     }
     return CommentPageData(

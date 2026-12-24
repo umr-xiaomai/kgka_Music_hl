@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -19,15 +20,23 @@ class Id3TagWriter {
     Uint8List? coverBytes,
     String? lyricsText,
     bool fetchCover = true,
+    int? audioStartOffset,
   }) async {
-    final file = File(sourcePath ?? filePath);
+    final inputPath = sourcePath ?? filePath;
+    final file = File(inputPath);
     final tmpFile = File('$filePath.tag.tmp');
 
     try {
       // Never prepend ID3 to FLAC/AAC bytes, even when named .mp3 by a quality
       // fallback. The container-specific writer must handle those instead.
-      final format = await inspectAudioFile(sourcePath ?? filePath);
-      if (format.format != AudioFileFormat.mp3) return false;
+      final int startOffset;
+      if (audioStartOffset != null) {
+        startOffset = audioStartOffset;
+      } else {
+        final format = await inspectAudioFile(inputPath);
+        if (format.format != AudioFileFormat.mp3) return false;
+        startOffset = format.offset;
+      }
       Uint8List? imageBytes = coverBytes;
       if (fetchCover &&
           imageBytes == null &&
@@ -36,43 +45,30 @@ class Id3TagWriter {
         imageBytes = await CoverService.instance.downloadCover(song.coverUrl!);
       }
 
-      final frames = <int>[];
-
-      // TIT2: 歌曲名
-      if (song.title.isNotEmpty) {
-        frames.addAll(_buildTextFrame('TIT2', song.title));
-      }
-
-      // TPE1: 歌手
-      if (song.artist.isNotEmpty) {
-        frames.addAll(_buildTextFrame('TPE1', song.artist));
-      }
-
-      // TALB: 专辑
-      if (song.albumName != null && song.albumName!.isNotEmpty) {
-        frames.addAll(_buildTextFrame('TALB', song.albumName!));
-      }
-
-      // APIC: 封面图片
-      if (imageBytes != null && imageBytes.isNotEmpty) {
-        frames.addAll(_buildApicFrame(imageBytes));
-      }
-
-      // USLT: 内嵌歌词
-      if (lyricsText != null && lyricsText.isNotEmpty) {
-        frames.addAll(_buildUsltFrame(lyricsText));
-      }
-
-      if (frames.isEmpty) {
+      final title = song.title;
+      final artist = song.artist;
+      final albumName = song.albumName;
+      final hasAnyFrame =
+          title.isNotEmpty ||
+          artist.isNotEmpty ||
+          (albumName != null && albumName.isNotEmpty) ||
+          (imageBytes != null && imageBytes.isNotEmpty) ||
+          (lyricsText != null && lyricsText.isNotEmpty);
+      if (!hasAnyFrame) {
         return false;
       }
 
-      // 组装 ID3v2.3 头部（10 字节）
-      final header = _buildId3Header(frames.length);
-      final newTagBytes = Uint8List.fromList([...header, ...frames]);
-
       await Isolate.run(
-        () => _writeTaggedAudio(file, tmpFile, newTagBytes, format.offset),
+        () => _buildAndWriteTaggedAudio(
+          source: file,
+          destination: tmpFile,
+          start: startOffset,
+          title: title,
+          artist: artist,
+          albumName: albumName,
+          imageBytes: imageBytes,
+          lyricsText: lyricsText,
+        ),
       );
       await tmpFile.rename(filePath);
       return true;
@@ -86,13 +82,37 @@ class Id3TagWriter {
     }
   }
 
-  // 在后台分块复制音频帧，避免在界面线程上分配两份整曲数据。
-  static void _writeTaggedAudio(
-    File source,
-    File destination,
-    Uint8List tag,
-    int start,
-  ) {
+  // 在后台 Isolate 用 BytesBuilder 零装箱拼装标签并分块复制音频帧，
+  // 避免在主 Isolate 为大封面分配 64~80MB 的装箱 List<int> 副本。
+  static void _buildAndWriteTaggedAudio({
+    required File source,
+    required File destination,
+    required int start,
+    required String title,
+    required String artist,
+    required String? albumName,
+    required Uint8List? imageBytes,
+    required String? lyricsText,
+  }) {
+    final frames = BytesBuilder(copy: false);
+    if (title.isNotEmpty) {
+      _appendTextFrame(frames, 'TIT2', title);
+    }
+    if (artist.isNotEmpty) {
+      _appendTextFrame(frames, 'TPE1', artist);
+    }
+    if (albumName != null && albumName.isNotEmpty) {
+      _appendTextFrame(frames, 'TALB', albumName);
+    }
+    if (imageBytes != null && imageBytes.isNotEmpty) {
+      _appendApicFrame(frames, imageBytes);
+    }
+    if (lyricsText != null && lyricsText.isNotEmpty) {
+      _appendUsltFrame(frames, lyricsText);
+    }
+    final header = _buildId3Header(frames.length);
+    final tagBytes = frames.takeBytes();
+
     final reader = source.openSync();
     try {
       var end = reader.lengthSync();
@@ -109,7 +129,8 @@ class Id3TagWriter {
       final buffer = Uint8List(remaining.clamp(1, 256 * 1024));
       final writer = destination.openSync(mode: FileMode.writeOnly);
       try {
-        writer.writeFromSync(tag);
+        writer.writeFromSync(header);
+        writer.writeFromSync(tagBytes);
         while (remaining > 0) {
           final read = reader.readIntoSync(
             buffer,
@@ -129,8 +150,8 @@ class Id3TagWriter {
   }
 
   /// 构建 ID3v2.3 头部（10 字节）。
-  static List<int> _buildId3Header(int framesLength) {
-    return [
+  static Uint8List _buildId3Header(int framesLength) {
+    return Uint8List.fromList([
       0x49, 0x44, 0x33, // 'ID3'
       0x03, 0x00, // Version 2.3
       0x00, // Flags
@@ -138,73 +159,83 @@ class Id3TagWriter {
       (framesLength >> 14) & 0x7F,
       (framesLength >> 7) & 0x7F,
       framesLength & 0x7F,
-    ];
+    ]);
   }
 
   /// 构建通用文本帧（UTF-16LE with BOM 编码，ID3v2.3 标准支持）。
-  static List<int> _buildTextFrame(String frameId, String text) {
+  static void _appendTextFrame(
+    BytesBuilder out,
+    String frameId,
+    String text,
+  ) {
     final utf16Bytes = _encodeUtf16LeWithBom(text);
-    // 编码标识字节 0x01 (UTF-16 with BOM) + 内容
-    final payload = [0x01, ...utf16Bytes];
-    return _packFrame(frameId, payload);
+    _appendFrameHeader(out, frameId, 1 + utf16Bytes.length);
+    out.addByte(0x01); // UTF-16 with BOM
+    out.add(utf16Bytes);
   }
 
-  /// 构建 APIC 封面图片帧。
-  static List<int> _buildApicFrame(Uint8List imageBytes) {
+  /// 构建 APIC 封面图片帧（零拷贝追加 imageBytes）。
+  static void _appendApicFrame(BytesBuilder out, Uint8List imageBytes) {
     final isPng =
         imageBytes.length >= 8 &&
         imageBytes[0] == 0x89 &&
         imageBytes[1] == 0x50 &&
         imageBytes[2] == 0x4E &&
         imageBytes[3] == 0x47;
-    final mimeType = isPng ? 'image/png' : 'image/jpeg';
-    final mimeBytes = ascii.encode(mimeType);
-
-    final payload = <int>[
-      0x00, // 0x00: ISO-8859-1 for MIME and description
-      ...mimeBytes, 0x00, // MIME + null terminator
-      0x03, // Picture type: Cover (front)
-      0x00, // Description: empty + null terminator
-      ...imageBytes,
-    ];
-
-    return _packFrame('APIC', payload);
+    final mimeBytes = ascii.encode(isPng ? 'image/png' : 'image/jpeg');
+    final prefix = Uint8List(1 + mimeBytes.length + 3);
+    prefix[0] = 0x00; // ISO-8859-1
+    prefix.setRange(1, 1 + mimeBytes.length, mimeBytes);
+    prefix[1 + mimeBytes.length] = 0x00; // MIME null terminator
+    prefix[2 + mimeBytes.length] = 0x03; // Picture type: Cover (front)
+    prefix[3 + mimeBytes.length] = 0x00; // Empty description null terminator
+    _appendFrameHeader(out, 'APIC', prefix.length + imageBytes.length);
+    out.add(prefix);
+    out.add(imageBytes);
   }
 
   /// 构建 USLT 内嵌非同步歌词帧。
-  static List<int> _buildUsltFrame(String lyrics) {
+  static void _appendUsltFrame(BytesBuilder out, String lyrics) {
     final utf16Lyrics = _encodeUtf16LeWithBom(lyrics);
-    final payload = <int>[
+    final prefix = Uint8List.fromList([
       0x01, // UTF-16 with BOM
       0x7A, 0x68, 0x6F, // Language: 'zho'
       0xFF, 0xFE, 0x00, 0x00, // Empty descriptor (BOM + UTF-16 null)
-      ...utf16Lyrics,
-    ];
-
-    return _packFrame('USLT', payload);
+    ]);
+    _appendFrameHeader(out, 'USLT', prefix.length + utf16Lyrics.length);
+    out.add(prefix);
+    out.add(utf16Lyrics);
   }
 
-  /// 打包 ID3v2 帧：[4 字节 ID] + [4 字节大小] + [2 字节标志] + [负载数据]。
-  static List<int> _packFrame(String frameId, List<int> payload) {
+  /// 写入 ID3v2 帧头（10 字节）：[4 字节 ID] + [4 字节大小] + [2 字节标志]。
+  static void _appendFrameHeader(BytesBuilder out, String frameId, int size) {
     final idBytes = ascii.encode(frameId);
-    final size = payload.length;
-    return [
-      ...idBytes,
-      (size >> 24) & 0xFF,
-      (size >> 16) & 0xFF,
-      (size >> 8) & 0xFF,
-      size & 0xFF,
-      0x00, 0x00, // Flags
-      ...payload,
-    ];
+    out.add(
+      Uint8List.fromList([
+        idBytes[0],
+        idBytes[1],
+        idBytes[2],
+        idBytes[3],
+        (size >> 24) & 0xFF,
+        (size >> 16) & 0xFF,
+        (size >> 8) & 0xFF,
+        size & 0xFF,
+        0x00,
+        0x00,
+      ]),
+    );
   }
 
   /// 将字符串编码为 UTF-16LE 字节流（开头含 0xFF 0xFE BOM）。
-  static List<int> _encodeUtf16LeWithBom(String text) {
-    final bytes = <int>[0xFF, 0xFE]; // BOM (Little Endian)
-    for (final unit in text.codeUnits) {
-      bytes.add(unit & 0xFF);
-      bytes.add((unit >> 8) & 0xFF);
+  static Uint8List _encodeUtf16LeWithBom(String text) {
+    final units = text.codeUnits;
+    final bytes = Uint8List(2 + units.length * 2);
+    bytes[0] = 0xFF;
+    bytes[1] = 0xFE;
+    var offset = 2;
+    for (final unit in units) {
+      bytes[offset++] = unit & 0xFF;
+      bytes[offset++] = (unit >> 8) & 0xFF;
     }
     return bytes;
   }

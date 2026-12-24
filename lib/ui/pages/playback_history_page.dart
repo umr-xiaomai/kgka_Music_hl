@@ -69,13 +69,26 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
         );
       },
     );
-    if (confirmed != true) return;
-    await widget.player.clearPlaybackHistory();
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.player.clearPlaybackHistory();
+    } catch (_) {
+      Toast.error('未能清空播放历史');
+      return;
+    }
     Toast.success('已清空播放历史');
-    _reload();
+    if (mounted) _reload();
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),

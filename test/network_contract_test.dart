@@ -135,4 +135,34 @@ void main() {
     }
     expect(client.sessionId, 'local');
   });
+
+  test(
+    'AppConfig.validateCustomBaseUrl / saveCustomBaseUrl 拒绝非法地址并规范化尾部斜杠',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final previous = AppConfig.customBaseUrl;
+      addTearDown(() async {
+        await AppConfig.saveCustomBaseUrl(previous);
+      });
+
+      expect(AppConfig.validateCustomBaseUrl(''), isNull);
+      expect(AppConfig.validateCustomBaseUrl('not-a-url'), isNotNull);
+      expect(AppConfig.validateCustomBaseUrl('ftp://example.com'), isNotNull);
+      expect(
+        AppConfig.validateCustomBaseUrl('https://bad host.com'),
+        isNotNull,
+      );
+      expect(
+        AppConfig.validateCustomBaseUrl('https://api.example.com/v1/'),
+        isNull,
+      );
+
+      await expectLater(
+        () => AppConfig.saveCustomBaseUrl('invalid'),
+        throwsA(isA<FormatException>()),
+      );
+      await AppConfig.saveCustomBaseUrl('https://api.example.com/v1/');
+      expect(AppConfig.customBaseUrl, 'https://api.example.com/v1');
+    },
+  );
 }

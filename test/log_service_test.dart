@@ -124,4 +124,72 @@ void main() {
     expect(LogService.instance.recentEntries.length, equals(1));
     expect(LogService.instance.recentEntries.first.message, contains('Log cleared and new session started'));
   });
+
+  test('LogService 滚动日志文件按时间正序导出且并发 flush 不提前漏刷', () async {
+    expect(
+      LogService.compareLogFileNames(
+        '/logs/app_20260410_1000.log',
+        '/logs/app_20260410.log',
+      ),
+      lessThan(0),
+    );
+    expect(
+      LogService.compareLogFileNames(
+        '/logs/app_20260410_1000.log',
+        '/logs/app_20260410_2000.log',
+      ),
+      lessThan(0),
+    );
+
+    await LogService.instance.clearLogs();
+
+    // 构造同日归档旧文件与当前活跃文件
+    final now = DateTime.now();
+    final dateStr =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    await File(
+      '${tempDir.path}/app_${dateStr}_1000.log',
+    ).writeAsString('OLD_ROLLED_LINE\n');
+
+    LogService.instance.record('FIRST_CONCURRENT');
+    final f1 = LogService.instance.flush();
+    LogService.instance.record('SECOND_CONCURRENT');
+    final f2 = LogService.instance.flush();
+    await Future.wait([f1, f2]);
+
+    final exported = await LogService.instance.exportLogsText();
+    final oldIdx = exported.indexOf('OLD_ROLLED_LINE');
+    final firstIdx = exported.indexOf('FIRST_CONCURRENT');
+    final secondIdx = exported.indexOf('SECOND_CONCURRENT');
+    expect(oldIdx, greaterThan(-1));
+    expect(firstIdx, greaterThan(oldIdx));
+    expect(secondIdx, greaterThan(firstIdx));
+
+    // maxLines 截取尾部应保留当前活跃文件最新行而非旧滚动文件
+    final tail = await LogService.instance.exportLogsText(maxLines: 2);
+    expect(tail, contains('SECOND_CONCURRENT'));
+    expect(tail, isNot(contains('OLD_ROLLED_LINE')));
+  });
+
+  test('LogService.exportLogsText 遇到旧空日志文件不误报截断横幅', () async {
+    await LogService.instance.flush();
+    for (final entity in tempDir.listSync()) {
+      if (entity is File) entity.deleteSync();
+    }
+
+    final oldEmpty = File('${tempDir.path}/app_20250101.log');
+    final newer = File('${tempDir.path}/app_20250102.log');
+    await oldEmpty.writeAsString('');
+    await newer.writeAsString('line1\nline2\nline3\n');
+
+    final exact = await LogService.instance.exportLogsText(maxLines: 3);
+    expect(exact, contains('line1'));
+    expect(exact, contains('line3'));
+    expect(exact, isNot(contains('Earlier logs truncated')));
+
+    await oldEmpty.writeAsString('older_line\n');
+    final truncated = await LogService.instance.exportLogsText(maxLines: 3);
+    expect(truncated, contains('Earlier logs truncated'));
+    expect(truncated, isNot(contains('older_line')));
+  });
 }
