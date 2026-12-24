@@ -768,13 +768,12 @@ String _lyricDisplayModeLabel(_LyricDisplayMode mode) {
   };
 }
 
-// 专辑大图等候高清帧时，复用背景正在解码的同一张未模糊封面。
-int get _coverPreviewPixels =>
-    ((ThemeController.maybeInstance?.playerBackgroundBlur ??
-                ThemeController.defaultPlayerBackgroundBlur) >
-            0)
-        ? 360
-        : 720;
+double get _backgroundBlur =>
+    ThemeController.maybeInstance?.playerBackgroundBlur ??
+    ThemeController.defaultPlayerBackgroundBlur;
+
+// 大图首帧就绪前，前景复用背景解码的原图。主题变化时两层一起更新。
+int _coverPreviewPixels() => _backgroundBlur > 0 ? 360 : 720;
 
 /// 新旧封面各自保留烘焙结果，背景和前景使用相同的过渡规则。
 class ArtworkBackground extends StatelessWidget {
@@ -827,11 +826,9 @@ class _BakedBackgroundLayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final coverUrl = url;
     if (coverUrl == null || coverUrl.isEmpty) return const SizedBox.shrink();
-    final blur =
-        ThemeController.maybeInstance?.playerBackgroundBlur ??
-        ThemeController.defaultPlayerBackgroundBlur;
+    final blur = _backgroundBlur;
     final maxDimension = MediaQuery.sizeOf(context).longestSide;
-    final decodeSize = blur > 0 ? 360 : 720;
+    final decodeSize = _coverPreviewPixels();
     // 屏幕上的逻辑像素换算为烘焙图像的像素。
     final sigma = maxDimension > 0 ? blur * decodeSize / maxDimension : 0.0;
     // 桌面连续拖动窗口时，半像素内的变化复用同一张背景。

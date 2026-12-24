@@ -22,7 +22,10 @@ class CrossfadeArtwork extends StatelessWidget {
 
   final Song song;
   final double size;
-  final int? previewPixels;
+
+  /// 过渡组件监听主题更新，在构建每层时读取当前的背景解码尺寸。
+  final ValueGetter<int>? previewPixels;
+
   final double borderRadius;
   final IconData icon;
 
@@ -37,7 +40,7 @@ class CrossfadeArtwork extends StatelessWidget {
       builder: (url) => Artwork(
         url: url,
         size: size,
-        previewPixels: previewPixels,
+        previewPixels: previewPixels?.call(),
         borderRadius: borderRadius,
         icon: icon,
       ),

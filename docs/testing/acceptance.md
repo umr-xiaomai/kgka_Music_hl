@@ -44,7 +44,7 @@
 
 - [队列与音质](../../test/player_volume_test.dart)　A、B 间依次加入待播 X、Y。播放 X 后只预取 Y，退回 A 后预取 X，起播前保留待播。点失联文件后核对原曲、待播和重启记录。播放 128K 手动下载时选择无损，只更新在线偏好，当前音源和音质不变。
 - [异步播放](../../test/player_volume_test.dart)　延迟 A 的高潮响应，切 B 后暂停，再返回响应。B 不应跳转或起播。另测定位期间暂停。
-- [切歌封面](../../test/player_cover_test.dart)　延迟 B 的高清封面，点「下一首」后核对播放页使用 B 的背景原图，播放栏不保留 A 的缩略图。再切到 C 后，B 的高清图迟到不能覆盖 C。另测同曲更新封面地址和高清图加载失败。
+- [切歌封面](../../test/player_cover_test.dart)　分别开启与关闭切歌过渡，延迟 B 的高清封面。点「下一首」后，播放页在过渡结束或直接换图时使用 B 的背景原图，桌面播放栏立即移除 A 的缩略图。再切到 C 后，B 的高清图迟到不能覆盖 C。另测同曲更新封面地址和高清图加载失败。
 - [桌面播放栏](../../test/desktop_player_bar_test.dart)与[快捷键](../../test/desktop_shortcut_focus_test.dart)　默认和窄窗口均可操作，输入框保留键盘输入。从搜索页打开播放页后返回搜索。
 - [搜索](../../test/search_feedback_test.dart)与[小部件](../../test/widget_sync_service_test.dart)　更多菜单只出现一项下载，使用独立下载档位。切源失败后，分别用通知和小部件收藏，核对写入歌曲和通知标题。外部链接不能修改收藏。
 - [文件归属](../../test/download_pending_ownership_test.dart)　旧文件恢复关联不增加删除权。索引写入返回 `false` 后保留原文件并可重试。重启不清理含个人文件的 `.ka_pending_backup`。

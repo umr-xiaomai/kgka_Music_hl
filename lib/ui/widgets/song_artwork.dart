@@ -17,14 +17,12 @@ class SongArtwork extends StatefulWidget {
     super.key,
     required this.song,
     required this.size,
-    this.previewPixels,
     this.borderRadius = 8,
     this.icon = Icons.music_note_rounded,
   });
 
   final Song song;
   final double size;
-  final int? previewPixels;
   final double borderRadius;
   final IconData icon;
 
@@ -80,7 +78,6 @@ class _SongArtworkState extends State<SongArtwork> {
       key: ValueKey(_url),
       url: _url,
       size: widget.size,
-      previewPixels: widget.previewPixels,
       borderRadius: widget.borderRadius,
       icon: widget.icon,
     );
