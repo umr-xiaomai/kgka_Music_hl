@@ -24,7 +24,12 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
     source: SongSource.netease,
   );
   @override
-  bool get isPlaying => false;
+  bool isPlaying = false;
+  void changePlayback() {
+    isPlaying = !isPlaying;
+    notifyListeners();
+  }
+
   @override
   bool get isBuffering => false;
   @override
@@ -38,15 +43,20 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 }
 
 void main() {
+  late Future<http.Response> Function(http.Request) respond;
+  final client = MockClient((request) => respond(request));
+  setUpAll(() {
+    http.runWithClient(() => CoverService.instance, () => client);
+  });
+  tearDownAll(client.close);
+
   testWidgets('迷你播放器收到补取的封面后直接更新底色，取色与封面共用缩略图', (tester) async {
     final response = Completer<http.Response>();
     var requests = 0;
-    final client = MockClient((request) {
+    respond = (request) {
       requests++;
       return response.future;
-    });
-    addTearDown(client.close);
-    http.runWithClient(() => CoverService.instance, () => client);
+    };
 
     const url = 'https://example.invalid/art.png';
     final key = await Artwork.provider(
@@ -97,5 +107,42 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(tint, findsOneWidget);
+  });
+
+  testWidgets('断网补图到达上限后，暂停和播放不应重新触发取色请求', (tester) async {
+    var requests = 0;
+    respond = (_) async {
+      requests++;
+      return http.Response('{}', 503);
+    };
+    final player = _Player()
+      ..currentSong = const Song(
+        id: 'offline-mini',
+        hash: 'offline-mini',
+        title: 'A',
+        artist: 'B',
+        source: SongSource.netease,
+      );
+    addTearDown(player.dispose);
+    addTearDown(player.positionNotifier.dispose);
+    tester.view.physicalSize = const Size(1200, 2400);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MiniPlayer(player: player, auth: _Auth()),
+        ),
+      ),
+    );
+    for (var round = 0; round < 3; round++) {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      if (round < 2) {
+        player.changePlayback();
+        await tester.pump();
+      }
+    }
+    expect(requests, CoverService.maxAttempts);
   });
 }

@@ -26,6 +26,7 @@ for scope in "$@"; do
                test/{folder_filter,song_models,song_from_search,release_date}_test.dart) ;;
     playback)
       suites+=(test/{audio_*,playback_*,player_*,source_*,*lyrics,lyric_timeline}_test.dart
+               test/{artwork_background_*,cover_*,crossfade_artwork_rotation,rotating_disc_switch}_test.dart
                test/{completion_double_switch,deep_link,listen_time_api,mini_player_cover,playlist_playback_order}_test.dart
                test/{quality_policy,shuffle_cycle,song_url,netease_song_url,url_warm_cache,next_track_prebuffer,rhythm_hold,performance_hotpath}_test.dart
                test/flows/{playback,lyrics,downloads}_test.dart) ;;
@@ -46,7 +47,7 @@ for scope in "$@"; do
                test/{player_interaction,audio_route_monitor,audio_interruption}_test.dart
                test/flows/{lyrics,playback}_test.dart) ;;
     settings)
-      suites+=(test/{settings_ui,font_theme,theme_mode,log_service,network_contract,search_ui_settings,toast_lifecycle,android_player}_test.dart) ;;
+      suites+=(test/{settings_ui,settings_slider_tile,font_theme,theme_mode,log_service,network_contract,search_ui_settings,toast_lifecycle,android_player}_test.dart) ;;
     all)
       if [[ $# != 1 ]]; then usage >&2; exit 2; fi
       if "$list"; then

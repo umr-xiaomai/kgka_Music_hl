@@ -101,7 +101,9 @@ void main() {
     final transport = MockClient((r) async {
       requests.add(r);
       return http.Response(
-        '{"code":200,"data":[]}',
+        r.url.path == '/song/detail'
+            ? '{"code":200,"songs":[]}'
+            : '{"code":200,"data":[]}',
         200,
         headers: {'x-kg-session-id': 'external'},
       );
