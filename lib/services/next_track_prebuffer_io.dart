@@ -927,12 +927,21 @@ class NextTrackPrebuffer {
         if (status == HttpStatus.partialContent) {
           final crRaw = upstream.headers.value(HttpHeaders.contentRangeHeader);
           final cr = crRaw == null ? null : _parseContentRange(crRaw);
+          final responseTag = upstream.headers.value(HttpHeaders.etagHeader);
+          // 源站忽略 If-Range 时，同长度的另一版本也可能返回 206。
+          // 已发出的前缀无法撤回，结束本次响应，避免把两版内容拼给播放器。
+          if (_strongTag.hasMatch(entry.etag ?? '') &&
+              responseTag != null &&
+              responseTag != entry.etag) {
+            unawaited(capture?.discard());
+            forceClose = true;
+            return;
+          }
           if (capture != null &&
               (cr?.end != end ||
                   upstream.contentLength != end - start + 1 ||
                   !_strongTag.hasMatch(entry.etag ?? '') ||
-                  upstream.headers.value(HttpHeaders.etagHeader) !=
-                      entry.etag ||
+                  responseTag != entry.etag ||
                   upstream.headers.contentType?.primaryType == 'text' ||
                   upstream.headers.contentType?.mimeType ==
                       'application/json')) {

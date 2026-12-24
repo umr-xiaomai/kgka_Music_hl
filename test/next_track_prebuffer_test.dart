@@ -993,7 +993,10 @@ void main() {
           (size) => downloads.beginPlaybackCapture(song, quality, size),
         )!;
         if (scenario == 'version') {
-          origin.tracks[name] = _OriginTrackConfig(bytes: bytes, etag: '"v2"');
+          origin.tracks[name] = _OriginTrackConfig(
+            bytes: _deterministicBytes(bytes.length, seed: 97),
+            etag: '"v2"',
+          );
         }
         if (scenario == 'disconnect') {
           origin.tracks[name] = _OriginTrackConfig(
@@ -1011,6 +1014,14 @@ void main() {
           final subscription = response.listen(null);
           client.close(force: true);
           await subscription.cancel();
+        } else if (scenario == 'version') {
+          // 模拟源站忽略 If-Range，仍返回长度相同、版本不同的后段。
+          var received = 0;
+          await expectLater(
+            response.forEach((chunk) => received += chunk.length),
+            throwsA(isA<HttpException>()),
+          );
+          expect(received, lessThanOrEqualTo(claim.prebufferedBytes));
         } else {
           final received = await response.fold<int>(
             0,
