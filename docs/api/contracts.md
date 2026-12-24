@@ -38,7 +38,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `sendLoginCode` | POST | `/captcha/sent` | query: `mobile` | 2 | `status == 1` | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `loginWithPhone` | POST | `/login/cellphone` | body: `mobile`, `code`, `userId?` | 2 | `error_code == 34175` 或 `requiresUserSelection` 返回多账号选单；否则校验 `status == 1` | [AuthController](../../lib/controllers/auth_controller.dart) |
-| `refreshToken` | POST | `/login/token` | query: `token?`, `userid?` | 2 | 要求返回非空 `token`。扫码登录和恢复会话均核对有效账号 ID，若不一致则清空会话 | [AuthController](../../lib/controllers/auth_controller.dart) |
+| `refreshToken` | POST | `/login/token` | query: `token?`, `userid?` | 2 | 要求返回非空 `token`。扫码登录和恢复会话均核对有效账号 ID。若不一致，扫码登录丢弃候选凭据，恢复时清空失效会话 | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `logout` | POST | `/login/logout` | — | 2 | 校验 HTTP 2xx；调用方清理用户缓存 | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `getQrCode` | GET | `/login/qr/key` | — | 2 | 解析 `QrCodeInfo` | [LoginPage](../../lib/ui/pages/login_page.dart) |
 | `checkQrStatus` | GET | `/login/qr/check` | query: `key` | 2 | 解析 `QrCheckResult`（状态 0/1/2/4） | [LoginPage](../../lib/ui/pages/login_page.dart) |

@@ -38,9 +38,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   String _qrStatusText = '';
   bool _qrLoading = false;
   bool _qrExpired = false;
-  bool _qrSubmitting = false;
+  bool _submitting = false;
   Timer? _qrPollTimer;
-  int _qrSessionGeneration = 0;
+  int _loginGeneration = 0;
   bool _qrPollInFlight = false;
 
   @override
@@ -66,7 +66,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _codeTimer?.cancel();
-    _stopQrPolling();
+    _resetLoginAttempt();
     _mobileController.dispose();
     _codeController.dispose();
     _mobileFocus.dispose();
@@ -74,13 +74,14 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _stopQrPolling() {
-    _qrSessionGeneration++;
+  // 换页签、刷新二维码或离开页面时，手机号和扫码都只接受当前这次提交。
+  void _resetLoginAttempt() {
+    _loginGeneration++;
     _qrPollInFlight = false;
     _qrPollTimer?.cancel();
     _qrPollTimer = null;
-    if (_qrSubmitting) {
-      _qrSubmitting = false;
+    if (_submitting) {
+      _submitting = false;
       widget.auth.cancelPendingLogin();
     }
   }
@@ -170,7 +171,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       return;
     }
 
-    _stopQrPolling();
+    _resetLoginAttempt();
     setState(() => _localError = null);
     try {
       await widget.auth.sendCode(mobile);
@@ -222,11 +223,13 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       return;
     }
 
-    _stopQrPolling();
+    _resetLoginAttempt();
+    final generation = _loginGeneration;
+    _submitting = true;
     setState(() => _localError = null);
     try {
       final result = await widget.auth.login(mobile, code);
-      if (!mounted) return;
+      if (!mounted || generation != _loginGeneration) return;
 
       if (widget.auth.errorMessage != null &&
           widget.auth.errorMessage!.isNotEmpty) {
@@ -243,8 +246,10 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         );
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loginGeneration) return;
       _showErrorDialog(e.toString());
+    } finally {
+      if (generation == _loginGeneration) _submitting = false;
     }
   }
 
@@ -258,6 +263,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       return;
     }
 
+    final generation = _loginGeneration;
     final selected = await showModalBottomSheet<MobileLoginAccount>(
       context: context,
       showDragHandle: true,
@@ -265,18 +271,18 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       builder: (context) =>
           _AccountSelectionSheet(accounts: accounts, message: message),
     );
-    if (!mounted || selected == null) {
+    if (!mounted || generation != _loginGeneration || selected == null) {
       return;
     }
     try {
       await widget.auth.login(mobile, code, userId: selected.userId);
-      if (!mounted) return;
+      if (!mounted || generation != _loginGeneration) return;
       if (widget.auth.errorMessage != null &&
           widget.auth.errorMessage!.isNotEmpty) {
         _showErrorDialog(widget.auth.errorMessage!);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loginGeneration) return;
       _showErrorDialog(e.toString());
     }
   }
@@ -381,8 +387,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadQrCode() async {
-    _stopQrPolling();
-    final generation = _qrSessionGeneration;
+    _resetLoginAttempt();
+    final generation = _loginGeneration;
     setState(() {
       _qrCode = null;
       _qrSessionId = null;
@@ -392,7 +398,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     });
     try {
       final qr = await widget.api.getQrCode();
-      if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
+      if (!mounted || generation != _loginGeneration || _tabIndex != 1) {
         return;
       }
       setState(() {
@@ -403,7 +409,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       });
       _scheduleNextQrPoll(qr.key, generation);
     } catch (e) {
-      if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
+      if (!mounted || generation != _loginGeneration || _tabIndex != 1) {
         return;
       }
       setState(() {
@@ -417,7 +423,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   void _scheduleNextQrPoll(String key, int generation) {
     _qrPollTimer?.cancel();
-    if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
+    if (!mounted || generation != _loginGeneration || _tabIndex != 1) {
       return;
     }
     _qrPollTimer = Timer(const Duration(seconds: 2), () {
@@ -427,7 +433,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   Future<void> _pollQrStatus(String key, int generation) async {
     if (!mounted ||
-        generation != _qrSessionGeneration ||
+        generation != _loginGeneration ||
         _tabIndex != 1 ||
         _qrPollInFlight) {
       return;
@@ -438,7 +444,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         key,
         sessionId: _qrSessionId,
       );
-      if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
+      if (!mounted || generation != _loginGeneration || _tabIndex != 1) {
         return;
       }
       if (result.sessionId != null && result.sessionId!.isNotEmpty) {
@@ -446,9 +452,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       }
       if (result.isSuccess) {
         final candidateSessionId = _qrSessionId;
-        _stopQrPolling();
-        final submitting = _qrSessionGeneration;
-        _qrSubmitting = true;
+        _resetLoginAttempt();
+        final submitting = _loginGeneration;
+        _submitting = true;
         setState(() {
           _qrLoading = true;
           _qrExpired = false;
@@ -464,10 +470,10 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         try {
           await widget.auth.loginWithSession(
             session,
-            isCancelled: () => !mounted || submitting != _qrSessionGeneration,
+            isCancelled: () => !mounted || submitting != _loginGeneration,
           );
-          if (!mounted || submitting != _qrSessionGeneration) return;
-          _qrSubmitting = false;
+          if (!mounted || submitting != _loginGeneration) return;
+          _submitting = false;
           if (widget.auth.errorMessage != null &&
               widget.auth.errorMessage!.isNotEmpty) {
             setState(() {
@@ -482,8 +488,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
             });
           }
         } catch (e) {
-          if (!mounted || submitting != _qrSessionGeneration) return;
-          _qrSubmitting = false;
+          if (!mounted || submitting != _loginGeneration) return;
+          _submitting = false;
           setState(() {
             _qrLoading = false;
             _qrExpired = true;
@@ -494,7 +500,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         return;
       }
       if (result.isExpired) {
-        _stopQrPolling();
+        _resetLoginAttempt();
         setState(() {
           _qrStatusText = '二维码已过期，点击刷新';
           _qrExpired = true;
@@ -508,12 +514,12 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       });
       _scheduleNextQrPoll(key, generation);
     } catch (_) {
-      if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
+      if (!mounted || generation != _loginGeneration || _tabIndex != 1) {
         return;
       }
       _scheduleNextQrPoll(key, generation);
     } finally {
-      if (generation == _qrSessionGeneration) {
+      if (generation == _loginGeneration) {
         _qrPollInFlight = false;
       }
     }
@@ -562,7 +568,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                                   if (i == 1) {
                                     _loadQrCode();
                                   } else {
-                                    _stopQrPolling();
+                                    _resetLoginAttempt();
                                   }
                                 },
                               ),

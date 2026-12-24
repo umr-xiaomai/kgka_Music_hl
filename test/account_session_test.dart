@@ -77,6 +77,159 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
   group('AuthSession 持久化与 LoginPage 扫码代次隔离', () {
+    for (final scanConfirmed in [false, true]) {
+      testWidgets('从手机号切到扫码，扫码确认${scanConfirmed ? "后" : "前"}到达的旧登录结果无效', (
+        tester,
+      ) async {
+        final theme = ThemeController();
+        addTearDown(theme.dispose);
+        final phone = Completer<http.Response>();
+        final refresh = Completer<http.Response>();
+        final paths = <String>[];
+        final client = ApiClient(
+          client: MockClient((request) async {
+            paths.add(request.url.path);
+            switch (request.url.path) {
+              case '/login/cellphone':
+                return phone.future;
+              case '/login/qr/key':
+                return jsonResponse({
+                  'qrcode': 'scan',
+                  'qrcode_img': 'https://example.invalid/qr.png',
+                });
+              case '/login/qr/check':
+                return jsonResponse({
+                  'status': 4,
+                  'userid': '202',
+                  'token': 'qr-token',
+                });
+              case '/login/token':
+                return refresh.future;
+              default:
+                return jsonResponse({'status': 1, 'data': {}});
+            }
+          }),
+        );
+        addTearDown(client.close);
+        final api = MusicApi(client);
+        final auth = AuthController(api, CacheService(store: NoDiskStore()));
+        addTearDown(auth.dispose);
+        await auth.vipClaim.setAutoEnabled(false);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ListenableBuilder(
+              listenable: auth,
+              builder: (_, _) => auth.isLoggedIn
+                  ? const Scaffold(body: Text('已登录'))
+                  : LoginPage(auth: auth, api: api),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField).first, '13000000000');
+        await tester.enterText(find.byType(TextField).last, '1234');
+        await tester.ensureVisible(find.text('登录'));
+        await tester.tap(find.text('登录'));
+        await tester.pump();
+        expect(paths, contains('/login/cellphone'));
+        await tester.ensureVisible(find.text('扫码登录'));
+        await tester.tap(find.text('扫码登录'));
+        await tester.pump();
+        if (scanConfirmed) {
+          await tester.pump(const Duration(seconds: 2));
+          expect(paths, contains('/login/token'));
+        }
+        phone.complete(
+          jsonResponse(
+            {
+              'status': 1,
+              'userid': '101',
+              'token': 'phone-token',
+              't1': 'phone',
+            },
+            headers: {'x-kg-session-id': 'phone-session'},
+          ),
+        );
+        await tester.pump();
+        final prefs = await SharedPreferences.getInstance();
+        expect(auth.isLoggedIn, isFalse);
+        expect(client.sessionId, isNull);
+        expect(api.userId.value, isNull);
+        expect(prefs.getString('ka_music_user_id'), isNull);
+        expect(auth.isLoading, scanConfirmed);
+        if (!scanConfirmed) await tester.pump(const Duration(seconds: 2));
+        refresh.complete(
+          jsonResponse(
+            {'status': 1, 'userid': '202', 'token': 'fresh', 't1': 'qr'},
+            headers: {'x-kg-session-id': 'qr-session'},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('已登录'), findsOneWidget);
+        expect(auth.session?.userId, '202');
+        expect(client.sessionId, 'qr-session');
+        expect(api.userId.value, '202');
+        expect(prefs.getString('ka_music_user_id'), '202');
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    test('手机号登录提交新账号后，原账号的普通响应不再更新请求头', () async {
+      final early = Completer<http.Response>();
+      final started = Completer<void>();
+      final headers = <String?>[];
+      final client = ApiClient(
+        client: MockClient((request) async {
+          switch (request.url.path) {
+            case '/user/detail':
+              headers.add(request.headers['x-kg-session-id']);
+              if (!started.isCompleted) {
+                started.complete();
+                return early.future;
+              }
+            case '/login/cellphone':
+              return jsonResponse(
+                {'status': 1, 'userid': '202', 'token': 'new', 't1': 'new-t1'},
+                headers: {'x-kg-session-id': 'new-session'},
+              );
+          }
+          return jsonResponse({'status': 1, 'data': {}});
+        }),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final auth = AuthController(api, CacheService(store: NoDiskStore()));
+      addTearDown(auth.dispose);
+      await auth.vipClaim.setAutoEnabled(false);
+      const previous = LoginSession(
+        userId: '101',
+        token: 'old',
+        sessionId: 'old-session',
+      );
+      auth.session = previous;
+      api.setSession(previous);
+      final reading = auth.refreshUserInfo();
+      await started.future;
+      await auth.login('13000000000', '1234');
+      early.complete(
+        jsonResponse(
+          {'nickname': '旧账号'},
+          headers: {'x-kg-session-id': 'old-rotated'},
+        ),
+      );
+      await reading;
+      expect(auth.profile?.nickname, isNot('旧账号'));
+      expect(api.userId.value, '202');
+      expect(client.sessionId, 'new-session');
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          'ka_music_session_id',
+        ),
+        'new-session',
+      );
+      await api.userDetail();
+      expect(headers, ['old-session', 'new-session', 'new-session']);
+    });
+
     test('扫码与凭证刷新返回不同账号时不发布或保存任一账号', () async {
       final calls = <String>[];
       final client = ApiClient(
@@ -481,9 +634,7 @@ void main() {
       );
     }
 
-    testWidgets('扫码确认后在刷新返回前离开页面，迟到响应不发布会话也不写入请求头', (
-      tester,
-    ) async {
+    testWidgets('扫码确认后在刷新返回前离开页面，迟到响应不发布会话也不写入请求头', (tester) async {
       final theme = ThemeController();
       addTearDown(theme.dispose);
       final tokenStarted = Completer<void>();
@@ -518,7 +669,11 @@ void main() {
       final auth = AuthController(api, CacheService(store: NoDiskStore()));
       addTearDown(auth.dispose);
 
-      await tester.pumpWidget(MaterialApp(home: LoginPage(auth: auth, api: api)));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginPage(auth: auth, api: api),
+        ),
+      );
       await tester.tap(find.text('扫码登录'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 2));
