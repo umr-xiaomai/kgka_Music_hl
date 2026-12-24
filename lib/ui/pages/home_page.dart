@@ -22,6 +22,7 @@ import '../widgets/artwork.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/cover_palette.dart';
 import '../widgets/now_playing_badge.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
@@ -60,8 +61,17 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  static _HomeData? _cachedData;
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  static ({String user, DateTime savedAt, _HomeData data})? _memory;
+  _HomeData? _cachedData;
+  String? _owner;
+  int _request = 0;
+
+  String? get _user {
+    final id = widget.auth.session?.userId;
+    if (id != null && id.isNotEmpty && id != '0') return id;
+    return widget.auth.isLoggedIn ? null : '';
+  }
   static bool _hasAutoPlayed = false;
 
   final _scrollController = ScrollController();
@@ -87,18 +97,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _updateService = AppUpdateService(widget.api);
-    final cached = _cachedData;
-    if (cached != null) {
-      _future = Future.value(cached);
-      unawaited(_checkAndAutoPlay(cached));
-      // 有缓存数据，立即显示并后台静默刷新
-      _silentRefresh();
-    } else if (!widget.auth.isRestoring) {
-      _future = _load();
-    } else {
-      _tryRestoreFromCache();
-    }
+    if (!widget.auth.isRestoring || widget.auth.isLoggedIn) _startHome();
     widget.auth.addListener(_handleAuthChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadPersonalFmPreview();
@@ -110,7 +111,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || widget.auth.isRestoring) return;
+    final memory = _memory;
+    if (memory != null && memory.user == _owner && !_fresh(memory.savedAt)) {
+      setState(() => _future = _load());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scrollController.dispose();
     widget.auth.removeListener(_handleAuthChanged);
     super.dispose();
@@ -127,15 +138,40 @@ class _HomePageState extends State<HomePage> {
         }
       }
     }
-    if (widget.auth.isRestoring || !widget.auth.isLoggedIn) {
+    if (!widget.auth.isLoggedIn) {
+      if (!widget.auth.isRestoring) {
+        _request++;
+        _memory = null;
+        _cachedData = null;
+        _owner = null;
+      }
       return;
     }
-    // 首次加载（无缓存）或 auth 恢复完成后触发加载
-    if (_future == null) {
-      setState(() {
-        _future = _load();
-      });
+    if (_future == null || _owner != _user) setState(_startHome);
+  }
+
+  void _startHome() {
+    _owner = _user;
+    _cachedData = null;
+    final memory = _memory;
+    if (memory != null && memory.user == _owner) {
+      _cachedData = memory.data;
+      if (_fresh(memory.savedAt)) {
+        _request++;
+        _future = Future.value(memory.data);
+        unawaited(_checkAndAutoPlay(memory.data));
+        return;
+      }
+      _future = _load();
+      return;
     }
+    _future = _restoreHome(++_request);
+  }
+
+  bool _fresh(DateTime savedAt) {
+    final now = DateTime.now();
+    return DateUtils.isSameDay(savedAt, now) &&
+        !savedAt.isAfter(now) && now.difference(savedAt) < AppConfig.homeCacheTtl;
   }
 
   /// 开机自启播放：打开应用后自动加载并播放每日推荐歌单。
@@ -153,7 +189,7 @@ class _HomePageState extends State<HomePage> {
       widget.player.settingsRestored,
       Future<void>.delayed(const Duration(seconds: 2)),
     ]);
-    if (!mounted || _hasAutoPlayed) return;
+    if (!mounted || _hasAutoPlayed || !identical(data, _cachedData)) return;
     // 已有歌曲正在播放（例如通知栏/后台恢复），不抢占。
     if (widget.player.isPlaying) {
       _hasAutoPlayed = true;
@@ -187,6 +223,7 @@ class _HomePageState extends State<HomePage> {
           : Duration.zero;
       Future<void>.delayed(delay, () {
         if (!mounted) return;
+        if (!identical(data, _cachedData)) return;
         // 二次校验：等待期间用户可能已手动开始播放或关闭开关。
         if (!widget.player.autoPlayOnStartupEnabled) return;
         if (widget.player.isPlaying || !widget.player.canStartAutomatically) {
@@ -201,52 +238,15 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  /// 后台静默刷新首页数据。
-  ///
-  /// 先从缓存显示（已在 initState/_tryRestoreFromCache 中完成），
-  /// 然后后台请求最新数据，成功后更新 UI，失败则保持缓存数据。
-  Future<void> _silentRefresh() async {
-    try {
-      final results = await Future.wait([
-        widget.api.dailyRecommend(),
-        widget.api.recommendedPlaylists(),
-        widget.api.albumShop(),
-        widget.api.topSongs(),
-        widget.api.topAlbums(pageSize: 10),
-        widget.api.recommendedSongCards(),
-      ]);
-      if (!mounted) return;
-      final data = _HomeData(
-        daily: results[0] as DailyRecommend,
-        playlists: results[1] as List<PlaylistSummary>,
-        albums: results[2] as List<AlbumShopItem>,
-        topSongs: results[3] as List<Song>,
-        topAlbums: results[4] as List<TopAlbumItem>,
-        recommendedSongCards: results[5] as List<RecommendedSongCard>,
-      );
-      _cachedData = data;
-      // 先触发自启播放，避免缓存写入失败（磁盘异常等）连带影响自动播放。
-      unawaited(_checkAndAutoPlay(data));
-      await widget.cache.write('cache_home', {
-        'daily': data.daily.toCache(),
-        'playlists': data.playlists.map((p) => p.toCache()).toList(),
-        'albums': data.albums.map((a) => a.toCache()).toList(),
-        'topSongs': data.topSongs.map((song) => song.toCache()).toList(),
-        'topAlbums': data.topAlbums.map(_topAlbumToCache).toList(),
-        'recommendedSongCards': data.recommendedSongCards
-            .map((card) => card.toCache())
-            .toList(),
-      });
-      if (!mounted) return;
-      setState(() {
-        _future = Future.value(data);
-      });
-    } catch (_) {
-      // 静默刷新失败，保持缓存数据不变
-    }
-  }
-
   Future<_HomeData> _load() async {
+    final request = ++_request;
+    final user = _owner;
+    if (widget.auth.isRestoring && widget.auth.isLoggedIn) {
+      await widget.auth.waitForSession();
+      if (!mounted || request != _request || user != _user) {
+        throw StateError('首页请求已失效');
+      }
+    }
     final results = await Future.wait([
       widget.api.dailyRecommend(),
       widget.api.recommendedPlaylists(),
@@ -263,10 +263,16 @@ class _HomePageState extends State<HomePage> {
       topAlbums: results[4] as List<TopAlbumItem>,
       recommendedSongCards: results[5] as List<RecommendedSongCard>,
     );
+    if (!mounted || request != _request || user != _user) return data;
     _cachedData = data;
+    if (user != null) {
+      _memory = (user: user, savedAt: DateTime.now(), data: data);
+    }
     // 先触发自启播放，避免缓存写入失败（磁盘异常等）连带影响自动播放。
     unawaited(_checkAndAutoPlay(data));
+    if (user == null || user.isEmpty) return data;
     await widget.cache.write('cache_home', {
+      'userId': user,
       'daily': data.daily.toCache(),
       'playlists': data.playlists.map((p) => p.toCache()).toList(),
       'albums': data.albums.map((a) => a.toCache()).toList(),
@@ -279,28 +285,29 @@ class _HomePageState extends State<HomePage> {
     return data;
   }
 
-  Future<void> _tryRestoreFromCache() async {
-    final cached = await widget.cache.read<Map<String, dynamic>>(
+  Future<_HomeData> _restoreHome(int request) async {
+    final user = _owner;
+    if (user == null || user.isEmpty) return _load();
+    final cached = await widget.cache.read<_HomeData?>(
       'cache_home',
-      decode: (json) => json,
+      decode: (json) => json['userId'] == user ? _homeDataFromCache(json) : null,
       ttl: AppConfig.homeCacheTtl,
     );
-    if (!mounted || _future != null) return;
-    if (cached != null) {
-      final data = _homeDataFromCache(cached.data);
-      _cachedData = data;
-      unawaited(_checkAndAutoPlay(data));
-      setState(() {
-        _future = Future.value(data);
-      });
-      // 缓存数据已显示，后台静默刷新
-      _silentRefresh();
-    } else {
-      // 无缓存数据，直接从网络加载
-      setState(() {
-        _future = _load();
-      });
+    if (!mounted || request != _request || user != _user) {
+      throw StateError('首页请求已失效');
     }
+    final data = cached?.data;
+    if (data != null) {
+      final savedAt = cached!.savedAt;
+      if (savedAt != null && _fresh(savedAt)) {
+        _cachedData = data;
+        _memory = (user: user, savedAt: savedAt, data: data);
+        unawaited(_checkAndAutoPlay(data));
+        return data;
+      }
+      setState(() => _cachedData = data);
+    }
+    return _load();
   }
 
   _HomeData _homeDataFromCache(Map<String, dynamic> json) {
@@ -523,6 +530,14 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (a) => a.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),
@@ -631,6 +646,7 @@ class _HomePageState extends State<HomePage> {
       children: [
         Positioned.fill(
           child: FutureBuilder<_HomeData>(
+            key: ValueKey(_owner),
             future: _future,
             builder: (context, snapshot) {
               final data = snapshot.data ?? _cachedData;
@@ -991,18 +1007,29 @@ class _FeatureShelf extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
-        final currentFmSong = player.isPersonalFmActive
+    return ListenableSelector<
+      ({bool fmActive, String? fmSongKey, bool fmLoading, bool fmPlaying})
+    >(
+      listenable: player,
+      selector: () {
+        final fmActive = player.isPersonalFmActive;
+        final song = fmActive ? player.currentSong : null;
+        return (
+          fmActive: fmActive,
+          fmSongKey: song == null ? null : '${song.hash}|${song.coverUrl}',
+          fmLoading: player.isLoadingPersonalFm,
+          fmPlaying: fmActive && player.isPlaying,
+        );
+      },
+      builder: (context, state, _) {
+        final currentFmSong = state.fmActive
             ? player.currentSong
             : personalFmPreviewSong;
         final heroImageUrl =
             currentFmSong?.coverUrl ??
             (albums.isNotEmpty ? albums.first.coverUrl : null);
-        final personalFmLoading =
-            isPersonalFmLoading || player.isLoadingPersonalFm;
-        final personalFmPlaying = player.isPersonalFmActive && player.isPlaying;
+        final personalFmLoading = isPersonalFmLoading || state.fmLoading;
+        final personalFmPlaying = state.fmPlaying;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -1457,21 +1484,47 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.player,
-      builder: (context, _) {
-        final currentFmSong = widget.player.isPersonalFmActive
-            ? widget.player.currentSong
-            : null;
+    final carousel = Positioned(
+      left: 178 - 75,
+      right: 0,
+      top: 0,
+      bottom: 0,
+      child: _SongCoverCarousel(
+        songs: widget.songs,
+        onSelected: (index) {
+          if (index != _selectedIndex) {
+            setState(() => _selectedIndex = index);
+          }
+        },
+        onPlay: widget.onPlay,
+      ),
+    );
+    return ListenableSelector<
+      ({bool fmActive, String? fmSongKey, bool fmLoading, bool fmPlaying})
+    >(
+      listenable: widget.player,
+      selector: () {
+        final fmActive = widget.player.isPersonalFmActive;
+        final song = fmActive ? widget.player.currentSong : null;
+        return (
+          fmActive: fmActive,
+          fmSongKey: song == null
+              ? null
+              : '${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          fmLoading: widget.player.isLoadingPersonalFm,
+          fmPlaying: fmActive && widget.player.isPlaying,
+        );
+      },
+      child: carousel,
+      builder: (context, state, cachedCarousel) {
+        final currentFmSong = state.fmActive ? widget.player.currentSong : null;
         final selectedSong = widget.songs.isEmpty
             ? null
             : widget.songs[_selectedIndex.clamp(0, widget.songs.length - 1)];
         final heroSong =
             currentFmSong ?? selectedSong ?? widget.personalFmPreviewSong;
-        final fmLoading =
-            widget.isPersonalFmLoading || widget.player.isLoadingPersonalFm;
-        final fmPlaying =
-            widget.player.isPersonalFmActive && widget.player.isPlaying;
+        final fmLoading = widget.isPersonalFmLoading || state.fmLoading;
+        final fmPlaying = state.fmPlaying;
 
         return SizedBox(
           height: 150,
@@ -1480,21 +1533,7 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
             children: [
               // 左侧红心 Radio 卡片固定不动；右侧歌曲封面卡片可横向滑动，
               // 第一张圆形封面有一半压在卡片下方，卡片右侧磨砂透出模糊封面。
-              Positioned(
-                left: 178 - 75,
-                right: 0,
-                top: 0,
-                bottom: 0,
-                child: _SongCoverCarousel(
-                  songs: widget.songs,
-                  onSelected: (index) {
-                    if (index != _selectedIndex) {
-                      setState(() => _selectedIndex = index);
-                    }
-                  },
-                  onPlay: widget.onPlay,
-                ),
-              ),
+              cachedCarousel!,
               Positioned(
                 left: 0,
                 top: 0,
@@ -1992,12 +2031,22 @@ class _DiscoverySongRow extends StatelessWidget {
     final reason = albumName.isEmpty ? '每日推荐 · 为你精选' : '每日推荐 · $albumName';
 
     // 与旧首页歌曲行一致：响应 player 重建，同时排除语义树规避 Windows AXTree 竞态。
+    final artwork = Artwork(
+      url: song.coverUrl,
+      size: 56,
+      borderRadius: AppRadius.md,
+    );
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: player,
-        builder: (context, _) {
+      child: ListenableSelector<({bool active, bool playing})>(
+        listenable: player.playbackTrackNotifier,
+        selector: () {
           final active =
               song.hash.isNotEmpty && player.currentSong?.hash == song.hash;
+          return (active: active, playing: active && player.isPlaying);
+        },
+        child: artwork,
+        builder: (context, trackState, cachedArtwork) {
+          final active = trackState.active;
           final activeColor = colorScheme.primary;
           return Material(
             color: Colors.transparent,
@@ -2018,11 +2067,7 @@ class _DiscoverySongRow extends StatelessWidget {
                   children: [
                     Stack(
                       children: [
-                        Artwork(
-                          url: song.coverUrl,
-                          size: 56,
-                          borderRadius: AppRadius.md,
-                        ),
+                        cachedArtwork!,
                         if (active)
                           Positioned(
                             right: 5,
@@ -2040,7 +2085,7 @@ class _DiscoverySongRow extends StatelessWidget {
                                 padding: const EdgeInsets.all(3),
                                 child: NowPlayingBadge(
                                   active: active,
-                                  playing: player.isPlaying,
+                                  playing: trackState.playing,
                                   color: activeColor,
                                   size: 14,
                                 ),

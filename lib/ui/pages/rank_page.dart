@@ -12,7 +12,9 @@ import '../widgets/now_playing_badge.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/song_action_sheets.dart';
 import '../widgets/song_artwork.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/status_bar_overlay.dart';
+import '../widgets/toast.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
@@ -57,6 +59,7 @@ class _RankPageState extends State<RankPage> {
   RankBoard? _selectedBoard;
 
   bool _boardsLoading = true;
+  bool _isRefreshing = false;
   String? _boardsError;
 
   bool _songsLoading = false;
@@ -83,18 +86,36 @@ class _RankPageState extends State<RankPage> {
   ///
   /// [selectBoard] 为 true 时自动选中（并加载）目标榜单；下拉刷新时传 false，
   /// 由 [_reloadAll] 统一刷新当前榜单歌曲，避免重复请求。
-  Future<void> _loadBoards({bool selectBoard = true}) async {
-    setState(() {
-      _boardsLoading = true;
-      _boardsError = null;
-    });
+  /// [silent] 为 true 且已有榜单数据时保留现有列表不闪白。
+  Future<void> _loadBoards({
+    bool selectBoard = true,
+    bool silent = false,
+  }) async {
+    final keepVisible = silent && _boards.isNotEmpty;
+    if (!keepVisible) {
+      setState(() {
+        _boardsLoading = true;
+        _boardsError = null;
+      });
+    }
     try {
       final boards = await widget.api.rankBoards();
       if (!mounted) return;
+      if (boards.isEmpty && keepVisible) {
+        Toast.error('榜单刷新失败，已保留当前内容');
+        return;
+      }
       setState(() {
         _boards = boards;
         _boardsLoading = false;
         _boardsError = boards.isEmpty ? '暂时没有可用的榜单' : null;
+        if (_selectedBoard != null && boards.isNotEmpty) {
+          final currentId = _selectedBoard!.id;
+          _selectedBoard = boards.firstWhere(
+            (board) => board.id == currentId,
+            orElse: () => boards.first,
+          );
+        }
       });
       if (boards.isEmpty) return;
       if (!selectBoard && _selectedBoard != null) return;
@@ -108,6 +129,10 @@ class _RankPageState extends State<RankPage> {
       _selectBoard(target);
     } catch (error) {
       if (!mounted) return;
+      if (keepVisible) {
+        Toast.error('榜单刷新失败，已保留当前内容');
+        return;
+      }
       setState(() {
         _boardsLoading = false;
         _boardsError = error.toString();
@@ -133,7 +158,7 @@ class _RankPageState extends State<RankPage> {
     unawaited(_loadSongs(board));
   }
 
-  Future<void> _loadSongs(RankBoard board) async {
+  Future<void> _loadSongs(RankBoard board, {bool silent = false}) async {
     final serial = ++_songsSerial;
     setState(() {
       _songsLoading = true;
@@ -151,6 +176,11 @@ class _RankPageState extends State<RankPage> {
       });
     } catch (error) {
       if (!mounted || serial != _songsSerial) return;
+      if (silent && _songs.isNotEmpty) {
+        setState(() => _songsLoading = false);
+        Toast.error('榜单歌曲刷新失败，已保留当前列表');
+        return;
+      }
       setState(() {
         _songsLoading = false;
         _songsError = error.toString();
@@ -158,11 +188,21 @@ class _RankPageState extends State<RankPage> {
     }
   }
 
-  /// 下拉刷新：榜单列表与当前榜单歌曲一起重新拉取。
+  /// 下拉刷新：静默刷新榜单列表与当前榜单歌曲，避免整页闪白。
   Future<void> _reloadAll() async {
-    await _loadBoards(selectBoard: false);
-    final board = _selectedBoard;
-    if (board != null) await _loadSongs(board);
+    if (_isRefreshing) return;
+    setState(() => _isRefreshing = true);
+    try {
+      await _loadBoards(selectBoard: false, silent: _boards.isNotEmpty);
+      final board = _selectedBoard;
+      if (board != null) {
+        await _loadSongs(board, silent: _songs.isNotEmpty);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
   }
 
   void _playAll() {
@@ -190,6 +230,14 @@ class _RankPageState extends State<RankPage> {
   }
 
   void _openArtist(Song song) {
+    if (song.source != SongSource.kugou) {
+      Toast.info(
+        song.source == SongSource.local
+            ? '本地歌曲暂不支持查看歌手'
+            : '其他平台歌曲暂不支持查看歌手',
+      );
+      return;
+    }
     final artist = song.artists.firstWhere(
       (item) => item.name.isNotEmpty,
       orElse: () => const ArtistRef(id: '', name: ''),
@@ -217,7 +265,7 @@ class _RankPageState extends State<RankPage> {
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           _buildHeader(),
-                      if (_boardsLoading)
+                      if (_boardsLoading && _boards.isEmpty)
                         const SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.fromLTRB(18, 60, 18, 0),
@@ -231,7 +279,7 @@ class _RankPageState extends State<RankPage> {
                             ),
                           ),
                         )
-                      else if (_boardsError != null)
+                      else if (_boardsError != null && _boards.isEmpty)
                         SliverFillRemaining(
                           hasScrollBody: false,
                           child: _RankEmpty(
@@ -373,7 +421,7 @@ class _RankPageState extends State<RankPage> {
           subtitle: '实时热门榜单',
           trailing: IconButton(
             tooltip: '刷新',
-            onPressed: _boardsLoading ? null : _reloadAll,
+            onPressed: (_boardsLoading || _isRefreshing) ? null : _reloadAll,
             icon: const Icon(Icons.refresh_rounded),
           ),
         ),
@@ -597,11 +645,17 @@ class _RankSongRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     // 歌曲行随 player 重建，排除语义树避免 Windows AXTree 竞态崩溃。
+    final artwork = SongArtwork(song: song, size: 50, borderRadius: 9);
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: player,
-        builder: (context, _) {
+      child: ListenableSelector<({bool active, bool playing})>(
+        listenable: player.playbackTrackNotifier,
+        selector: () {
           final active = player.currentSong?.hash == song.hash;
+          return (active: active, playing: active && player.isPlaying);
+        },
+        child: artwork,
+        builder: (context, trackState, cachedArtwork) {
+          final active = trackState.active;
           final activeColor = colorScheme.primary;
           return InkWell(
             borderRadius: BorderRadius.circular(AppRadius.lg),
@@ -621,7 +675,7 @@ class _RankSongRow extends StatelessWidget {
                     dimension: 50,
                     child: Stack(
                       children: [
-                        SongArtwork(song: song, size: 50, borderRadius: 9),
+                        cachedArtwork!,
                         Positioned(
                           left: 4,
                           top: 4,

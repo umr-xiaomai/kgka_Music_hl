@@ -63,16 +63,12 @@ class _NowPlayingBadgeState extends State<NowPlayingBadge>
     return RepaintBoundary(
       child: SizedBox.square(
         dimension: widget.size,
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) {
-            return CustomPaint(
-              painter: _NowPlayingPainter(
-                progress: widget.playing ? _controller.value : .42,
-                color: widget.color,
-              ),
-            );
-          },
+        child: CustomPaint(
+          painter: _NowPlayingPainter(
+            animation: _controller,
+            playing: widget.playing,
+            color: widget.color,
+          ),
         ),
       ),
     );
@@ -80,37 +76,60 @@ class _NowPlayingBadgeState extends State<NowPlayingBadge>
 }
 
 class _NowPlayingPainter extends CustomPainter {
-  const _NowPlayingPainter({required this.progress, required this.color});
+  _NowPlayingPainter({
+    required this.animation,
+    required this.playing,
+    required this.color,
+  }) : _paint = Paint()
+         ..color = color
+         ..style = PaintingStyle.fill,
+       super(repaint: playing ? animation : null);
 
-  final double progress;
+  final Animation<double> animation;
+  final bool playing;
   final Color color;
+  final Paint _paint;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
+    final progress = playing ? animation.value : .42;
     final barWidth = size.width / 5;
     final gap = barWidth / 2;
-    final values = [
-      .42 + .36 * progress,
-      .72 - .28 * progress,
-      .48 + .44 * (1 - (progress - .5).abs() * 2),
-    ];
+    final radius = Radius.circular(barWidth);
 
-    for (var i = 0; i < values.length; i++) {
-      final height = size.height * values[i].clamp(.28, .92);
-      final left = i * (barWidth + gap) + gap / 2;
-      final rect = RRect.fromRectAndRadius(
+    final v0 = (.42 + .36 * progress).clamp(.28, .92);
+    final v1 = (.72 - .28 * progress).clamp(.28, .92);
+    final v2 = (.48 + .44 * (1 - (progress - .5).abs() * 2)).clamp(.28, .92);
+
+    _drawBar(canvas, size, 0, v0, barWidth, gap, radius);
+    _drawBar(canvas, size, 1, v1, barWidth, gap, radius);
+    _drawBar(canvas, size, 2, v2, barWidth, gap, radius);
+  }
+
+  void _drawBar(
+    Canvas canvas,
+    Size size,
+    int index,
+    double ratio,
+    double barWidth,
+    double gap,
+    Radius radius,
+  ) {
+    final height = size.height * ratio;
+    final left = index * (barWidth + gap) + gap / 2;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
         Rect.fromLTWH(left, size.height - height, barWidth, height),
-        Radius.circular(barWidth),
-      );
-      canvas.drawRRect(rect, paint);
-    }
+        radius,
+      ),
+      _paint,
+    );
   }
 
   @override
   bool shouldRepaint(covariant _NowPlayingPainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.color != color;
+    return oldDelegate.playing != playing ||
+        oldDelegate.color != color ||
+        oldDelegate.animation != animation;
   }
 }

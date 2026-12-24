@@ -77,11 +77,11 @@ class PlaybackStats {
       totalListenTime: Duration(
         milliseconds: json['totalListenMs'] as int? ?? 0,
       ),
-      artistPlayCount: Map<String, int>.from(
-        json['artistPlayCount'] as Map? ?? const {},
+      artistPlayCount: Map<String, int>.unmodifiable(
+        Map<String, int>.from(json['artistPlayCount'] as Map? ?? const {}),
       ),
-      songPlayCount: Map<String, int>.from(
-        json['songPlayCount'] as Map? ?? const {},
+      songPlayCount: Map<String, int>.unmodifiable(
+        Map<String, int>.from(json['songPlayCount'] as Map? ?? const {}),
       ),
       firstPlayDate: json['firstPlayDate'] != null
           ? DateTime.fromMillisecondsSinceEpoch(json['firstPlayDate'] as int)
@@ -116,19 +116,34 @@ class PlaybackStats {
     return '0秒';
   }
 
-  /// 最常听歌手 Top 10。
-  List<MapEntry<String, int>> get topArtists {
-    final entries = artistPlayCount.entries.toList();
-    entries.sort((a, b) => b.value.compareTo(a.value));
-    return entries.take(10).toList();
+  static List<MapEntry<String, int>> _topN(
+    Map<String, int> counts,
+    int limit,
+  ) {
+    if (counts.isEmpty || limit <= 0) return const [];
+    final top = <MapEntry<String, int>>[];
+    for (final entry in counts.entries) {
+      if (top.length < limit || entry.value > top.last.value) {
+        var insertAt = top.length;
+        while (insertAt > 0 && entry.value > top[insertAt - 1].value) {
+          insertAt--;
+        }
+        if (insertAt < limit) {
+          top.insert(insertAt, entry);
+          if (top.length > limit) {
+            top.removeLast();
+          }
+        }
+      }
+    }
+    return top;
   }
 
-  /// 最常听歌曲 Top 10。
-  List<MapEntry<String, int>> get topSongs {
-    final entries = songPlayCount.entries.toList();
-    entries.sort((a, b) => b.value.compareTo(a.value));
-    return entries.take(10).toList();
-  }
+  /// 最常听歌手 Top 10（O(N) 局部选择，避免全量排序）。
+  List<MapEntry<String, int>> get topArtists => _topN(artistPlayCount, 10);
+
+  /// 最常听歌曲 Top 10（O(N) 局部选择，避免全量排序）。
+  List<MapEntry<String, int>> get topSongs => _topN(songPlayCount, 10);
 }
 
 /// 播放统计服务。
@@ -140,29 +155,46 @@ class PlaybackStats {
 class PlaybackStatsService {
   static const _key = 'playback_stats';
 
-  /// 串行化所有写操作。
-  static Future<void> _writeChain = Future<void>.value();
+  /// 读写共用队列。SharedPreferences 在平台确认前就会改内存值，
+  /// 此时打开统计页须等本次写入成功或回滚后再读取。
+  static Future<void>? _operationChain;
+
+  /// 按原始持久化字符串缓存已解码的统计对象，避免重复 jsonDecode。
+  static String? _cachedRaw;
+  static PlaybackStats? _cachedStats;
 
   /// 读取当前统计；无数据时返回空的 [PlaybackStats]。
-  Future<PlaybackStats> getStats() async {
+  Future<PlaybackStats> getStats() => _serialize(_readStats);
+
+  Future<PlaybackStats> _readStats() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
-    if (raw == null) return const PlaybackStats();
+    if (raw == null) {
+      _cachedRaw = null;
+      _cachedStats = null;
+      return const PlaybackStats();
+    }
+    if (raw == _cachedRaw && _cachedStats != null) {
+      return _cachedStats!;
+    }
     try {
       final json = jsonDecode(raw);
       if (json is Map<String, dynamic>) {
-        return PlaybackStats.fromJson(json);
+        final parsed = PlaybackStats.fromJson(json);
+        _cachedRaw = raw;
+        _cachedStats = parsed;
+        return parsed;
       }
     } catch (_) {}
     return const PlaybackStats();
   }
 
-  /// 记录一次播放：累加播放次数，统计歌手/歌曲计数。
+  /// 记录一次播放：完整保留全部歌手与歌曲累计次数，不截断历史明细。
   Future<void> recordPlay(Song song) {
     final artistKey = song.artist.trim().isEmpty ? '未知艺人' : song.artist;
     final songKey = song.title.trim().isEmpty ? '未知歌曲' : song.title;
     return _serialize(() async {
-      final stats = await getStats();
+      final stats = await _readStats();
       final artistCount = Map<String, int>.of(stats.artistPlayCount);
       final songCount = Map<String, int>.of(stats.songPlayCount);
       artistCount[artistKey] = (artistCount[artistKey] ?? 0) + 1;
@@ -171,19 +203,19 @@ class PlaybackStatsService {
       await _save(
         stats.copyWith(
           totalPlays: stats.totalPlays + 1,
-          artistPlayCount: artistCount,
-          songPlayCount: songCount,
+          artistPlayCount: Map<String, int>.unmodifiable(artistCount),
+          songPlayCount: Map<String, int>.unmodifiable(songCount),
           firstPlayDate: stats.firstPlayDate ?? DateTime.now(),
         ),
       );
     });
   }
 
-  /// 累加听歌时长。
+  /// 累加听歌时长（写回单一主统计键，保证任意时点回退旧版均无时长丢失）。
   Future<void> addListenTime(Duration duration) {
     if (duration <= Duration.zero) return Future<void>.value();
     return _serialize(() async {
-      final stats = await getStats();
+      final stats = await _readStats();
       await _save(
         stats.copyWith(totalListenTime: stats.totalListenTime + duration),
       );
@@ -202,7 +234,7 @@ class PlaybackStatsService {
       return Future<void>.value();
     }
     return _serialize(() async {
-      final stats = await getStats();
+      final stats = await _readStats();
       await _save(
         stats.copyWith(
           prefetchAttempts: stats.prefetchAttempts + prefetchAttempts,
@@ -217,26 +249,73 @@ class PlaybackStatsService {
   Future<void> clear() {
     return _serialize(() async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_key);
+      await _removePref(prefs, _key);
+      _cachedRaw = null;
+      _cachedStats = null;
     });
   }
 
-  /// 把操作排到写队列末尾，保证读取—修改—写回不交错。
-  static Future<void> _serialize(Future<void> Function() operation) {
-    final completer = Completer<void>();
-    _writeChain = _writeChain.then((_) async {
-      try {
-        await operation();
-        completer.complete();
-      } catch (error, stack) {
-        completer.completeError(error, stack);
+  static Future<T> _serialize<T>(Future<T> Function() operation) {
+    final prev = _operationChain;
+    final result = prev == null
+        ? Future<T>.sync(operation)
+        : prev.then((_) => operation());
+    // 失败仍由调用方处理，后续读写可以在回滚后继续。
+    final tail = result.then<void>((_) {}, onError: (Object _) {});
+    _operationChain = tail;
+    tail.whenComplete(() {
+      if (identical(_operationChain, tail)) {
+        _operationChain = null;
       }
     });
-    return completer.future;
+    return result;
+  }
+
+  // SharedPreferences 先改进程内缓存，再返回平台提交结果；写入被拒绝时只还原当前键，
+  // 保持内存缓存与真实持久化状态一致。
+  Future<void> _writePref(
+    SharedPreferences prefs,
+    String key,
+    String data,
+  ) async {
+    final previous = prefs.getString(key);
+    try {
+      if (!await prefs.setString(key, data)) {
+        throw StateError('无法保存播放统计 $key');
+      }
+    } catch (_) {
+      try {
+        if (previous == null) {
+          await prefs.remove(key);
+        } else {
+          await prefs.setString(key, previous);
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<void> _removePref(SharedPreferences prefs, String key) async {
+    final previous = prefs.getString(key);
+    try {
+      if (!await prefs.remove(key)) {
+        throw StateError('无法清除播放统计 $key');
+      }
+    } catch (_) {
+      if (previous != null) {
+        try {
+          await prefs.setString(key, previous);
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 
   Future<void> _save(PlaybackStats stats) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, jsonEncode(stats.toJson()));
+    final encoded = jsonEncode(stats.toJson());
+    await _writePref(prefs, _key, encoded);
+    _cachedRaw = encoded;
+    _cachedStats = stats;
   }
 }

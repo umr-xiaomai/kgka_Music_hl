@@ -22,16 +22,45 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   void initState() {
     super.initState();
     _settings = widget.player.desktopLyricsSettings;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.player.setDesktopLyricsPreviewVisible(true);
-      }
-    });
+    widget.player.addListener(_onPlayerChanged);
+    if (widget.player.isDesktopLyricsStyleSupported) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.player.setDesktopLyricsPreviewVisible(true);
+        }
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopLyricsSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_onPlayerChanged);
+      widget.player.addListener(_onPlayerChanged);
+      _settings = widget.player.desktopLyricsSettings;
+    }
+  }
+
+  void _onPlayerChanged() {
+    if (!mounted) return;
+    final latest = widget.player.desktopLyricsSettings;
+    if (latest.opacity != _settings.opacity ||
+        latest.locked != _settings.locked ||
+        latest.passthrough != _settings.passthrough ||
+        latest.textColor != _settings.textColor ||
+        latest.backgroundColor != _settings.backgroundColor ||
+        latest.fontSize != _settings.fontSize) {
+      setState(() => _settings = latest);
+    }
   }
 
   @override
   void dispose() {
-    widget.player.setDesktopLyricsPreviewVisible(false);
+    widget.player.removeListener(_onPlayerChanged);
+    if (widget.player.isDesktopLyricsStyleSupported) {
+      widget.player.setDesktopLyricsPreviewVisible(false);
+    }
     super.dispose();
   }
 
@@ -43,6 +72,42 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+
+    if (!widget.player.isDesktopLyricsStyleSupported) {
+      return AnimatedBuilder(
+        animation: widget.player,
+        builder: (context, _) {
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('状态栏歌词设置'),
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+            ),
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+              children: [
+                const _SectionHeader(title: '系统状态栏'),
+                const SizedBox(height: 8),
+                _SettingsCard(
+                  children: [
+                    _SwitchTile(
+                      icon: Icons.lyrics_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '状态栏歌词',
+                      subtitle:
+                          'macOS 状态栏歌词自动遵循系统顶部菜单栏外观与深浅模式，不支持悬浮窗透明度、颜色或锁定位置。',
+                      value: widget.player.desktopLyricsEnabled,
+                      onChanged: (v) =>
+                          widget.player.setDesktopLyricsEnabled(v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -123,15 +188,12 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
                 icon: Icons.lock_rounded,
                 iconColor: colorScheme.primary,
                 title: '锁定位置',
-                subtitle: '锁定后无法拖动移动歌词悬浮窗',
+                subtitle: _settings.locked
+                    ? '在此关闭即可解锁。已允许通知时也可点「解锁悬浮窗」'
+                    : '锁定后无法拖动歌词悬浮窗',
                 value: _settings.locked,
                 onChanged: (v) => _update(
-                  (s) => s.copyWith(
-                    locked: v,
-                    passthrough: v
-                        ? true
-                        : s.passthrough, // Lock auto-enables passthrough
-                  ),
+                  (s) => s.copyWith(locked: v, passthrough: v),
                 ),
               ),
               _SettingsDivider(),

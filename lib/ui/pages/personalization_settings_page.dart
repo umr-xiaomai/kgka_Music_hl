@@ -140,7 +140,10 @@ class _PersonalizationSettingsPageState
                 if (tc.backgroundImagePath != null) ...[
                   _SectionHeader(title: '当前背景预览'),
                   const SizedBox(height: 8),
-                  _BackgroundPreviewCard(imagePath: tc.backgroundImagePath!),
+                  _BackgroundPreviewCard(
+                    imagePath: tc.backgroundImagePath!,
+                    opacity: tc.backgroundOpacity,
+                  ),
                 ],
               ],
             ],
@@ -383,14 +386,19 @@ class _BackgroundOpacitySliderState extends State<_BackgroundOpacitySlider> {
 // ===== 背景预览卡片 =====
 
 class _BackgroundPreviewCard extends StatelessWidget {
-  const _BackgroundPreviewCard({required this.imagePath});
+  const _BackgroundPreviewCard({
+    required this.imagePath,
+    required this.opacity,
+  });
 
   final String imagePath;
+  final double opacity;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final clampedOpacity = opacity.clamp(0.0, 0.8);
 
     return Container(
       decoration: BoxDecoration(
@@ -406,7 +414,9 @@ class _BackgroundPreviewCard extends StatelessWidget {
               Positioned.fill(
                 child: Image.file(
                   File(imagePath),
+                  key: ValueKey(imagePath),
                   fit: BoxFit.cover,
+                  cacheWidth: 960,
                   errorBuilder: (_, _, _) => Container(
                     color: colorScheme.surfaceContainerHighest,
                     child: const Center(
@@ -418,7 +428,7 @@ class _BackgroundPreviewCard extends StatelessWidget {
               Positioned.fill(
                 child: ColoredBox(
                   color: (isDark ? const Color(0xFF06070A) : Colors.white)
-                      .withValues(alpha: 1 - 0.15),
+                      .withValues(alpha: 1 - clampedOpacity),
                 ),
               ),
               Positioned(
@@ -434,7 +444,7 @@ class _BackgroundPreviewCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                   ),
                   child: Text(
-                    '预览效果（透明度 15%）',
+                    '预览效果（透明度 ${(clampedOpacity * 100).round()}%）',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: colorScheme.onPrimary,
                       fontWeight: FontWeight.w700,
@@ -478,6 +488,7 @@ class _FullBackgroundPreview extends StatelessWidget {
             child: Image.file(
               File(imagePath),
               fit: BoxFit.cover,
+              cacheWidth: 1920,
               errorBuilder: (_, _, _) =>
                   Container(color: colorScheme.surfaceContainerHighest),
             ),

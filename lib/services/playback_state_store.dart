@@ -144,7 +144,7 @@ class PlaybackStateStore {
       'queue': queue.map((s) => s.toCache()).toList(),
       if (origin != null) 'origin': origin.toJson(),
     });
-    return _writeRecord(_stateKey, snapshot);
+    return _writeRecord(_stateKey, snapshot, flush: true);
   }
 
   Future<Duration?> readPosition(String? songHash) async {
@@ -158,8 +158,8 @@ class PlaybackStateStore {
     return parseSavedPosition(stored ?? backup, songHash);
   }
 
-  Future<void> writePosition(String record) async {
-    await _writeRecord(_currentPositionKey, record);
+  Future<bool> writePosition(String record) {
+    return _writeRecord(_currentPositionKey, record, flush: false);
   }
 
   static Object? _recordId(Object? raw) {
@@ -172,7 +172,11 @@ class PlaybackStateStore {
     }
   }
 
-  Future<bool> _writeRecord(String key, String record) async {
+  Future<bool> _writeRecord(
+    String key,
+    String record, {
+    bool flush = false,
+  }) async {
     String tagged(Object id) {
       final value = jsonDecode(record) as Map<String, dynamic>;
       value[_fallbackId] = id;
@@ -185,6 +189,7 @@ class PlaybackStateStore {
     final wrote = await _files.writeString(
       key,
       pending == null ? record : tagged(pending),
+      flush: flush,
     );
     try {
       if (!wrote) {

@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 typedef DesktopLyricsVisibilityChanged =
     void Function({required bool visible, required bool userClosed});
 
+typedef DesktopLyricsLockChanged =
+    void Function({required bool locked, required bool passthrough});
+
 class DesktopLyricsSettings {
   const DesktopLyricsSettings({
     this.opacity = 0.8,
@@ -64,12 +67,25 @@ class DesktopLyricsService {
   static const _channel = MethodChannel('kgka_music_hl/desktop_lyrics');
   static bool _handlerAttached = false;
   static DesktopLyricsVisibilityChanged? _visibilityChanged;
+  static DesktopLyricsLockChanged? _lockChanged;
 
   DesktopLyricsService() {
     _attachHandler();
   }
 
   static bool get isSupportedPlatform {
+    return !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.macOS);
+  }
+
+  /// macOS 顶部状态栏歌词在前台与后台均可常驻展示；Android 悬浮窗仅切后台展示。
+  static bool get showsInForeground {
+    return !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  }
+
+  /// 仅 Android 悬浮窗支持卡拉 OK 逐字进度推送；macOS 状态栏仅显示文本。
+  static bool get supportsKaraokeProgress {
     return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   }
 
@@ -77,21 +93,29 @@ class DesktopLyricsService {
     _visibilityChanged = handler;
   }
 
+  void setLockChangedHandler(DesktopLyricsLockChanged? handler) {
+    _lockChanged = handler;
+  }
+
   static void _attachHandler() {
     if (_handlerAttached) return;
     _handlerAttached = true;
     _channel.setMethodCallHandler((call) async {
-      if (call.method != 'onVisibilityChanged') {
-        return;
-      }
       final args = call.arguments;
       if (args is! Map) {
         return;
       }
-      _visibilityChanged?.call(
-        visible: args['visible'] as bool? ?? false,
-        userClosed: args['userClosed'] as bool? ?? false,
-      );
+      if (call.method == 'onVisibilityChanged') {
+        _visibilityChanged?.call(
+          visible: args['visible'] as bool? ?? false,
+          userClosed: args['userClosed'] as bool? ?? false,
+        );
+      } else if (call.method == 'onSettingsChanged') {
+        _lockChanged?.call(
+          locked: args['locked'] as bool? ?? false,
+          passthrough: args['passthrough'] as bool? ?? false,
+        );
+      }
     });
   }
 
@@ -100,6 +124,8 @@ class DesktopLyricsService {
     try {
       final result = await _channel.invokeMethod<bool>('checkPermission');
       return result ?? false;
+    } on PlatformException {
+      return false;
     } on MissingPluginException {
       return false;
     }
@@ -109,17 +135,30 @@ class DesktopLyricsService {
     if (!isSupportedPlatform) return;
     try {
       await _channel.invokeMethod<void>('requestPermission');
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
   }
 
-  Future<bool> show({required String title, required String artist}) async {
+  Future<bool> show({
+    required String title,
+    required String artist,
+    String current = '',
+    String next = '',
+    bool isPlaying = false,
+  }) async {
     if (!isSupportedPlatform) return false;
     try {
       await _channel.invokeMethod<void>('show', {
         'title': title,
         'artist': artist,
+        if (supportsKaraokeProgress) ...{
+          'current': current,
+          'next': next,
+          'isPlaying': isPlaying,
+        },
       });
       return true;
     } on PlatformException {
@@ -133,6 +172,8 @@ class DesktopLyricsService {
     if (!isSupportedPlatform) return;
     try {
       await _channel.invokeMethod<void>('hide');
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -148,6 +189,8 @@ class DesktopLyricsService {
         'current': current,
         'next': next,
       });
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -159,6 +202,8 @@ class DesktopLyricsService {
       await _channel.invokeMethod<void>('updatePlayState', {
         'isPlaying': isPlaying,
       });
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -169,13 +214,15 @@ class DesktopLyricsService {
     required Duration? lineDuration,
     required bool isPlaying,
   }) async {
-    if (!isSupportedPlatform) return;
+    if (!supportsKaraokeProgress) return;
     try {
       await _channel.invokeMethod<void>('updateKaraokeProgress', {
         'progress': progress,
         'lineDurationMs': lineDuration?.inMilliseconds ?? 0,
         'isPlaying': isPlaying,
       });
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -185,6 +232,8 @@ class DesktopLyricsService {
     if (!isSupportedPlatform) return;
     try {
       await _channel.invokeMethod<void>('updateSettings', settings.toMap());
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -196,6 +245,8 @@ class DesktopLyricsService {
       await _channel.invokeMethod<void>('setAppForeground', {
         'isForeground': isForeground,
       });
+    } on PlatformException {
+      // ignore
     } on MissingPluginException {
       // ignore
     }
@@ -206,6 +257,8 @@ class DesktopLyricsService {
     try {
       final result = await _channel.invokeMethod<bool>('isVisible');
       return result ?? false;
+    } on PlatformException {
+      return false;
     } on MissingPluginException {
       return false;
     }

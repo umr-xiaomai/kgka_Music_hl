@@ -145,6 +145,8 @@ class _Handler extends Fake implements MusicAudioHandler {
     void Function()? onPlay,
     void Function()? onSystemPlayStarted,
     Future<void>? Function()? prepareSystemPlay,
+    Future<void>? Function(Duration position)? onSeek,
+    Future<void> Function(int index)? onSkipToQueueItem,
   }) {}
   @override
   void detachTransportControls() {}

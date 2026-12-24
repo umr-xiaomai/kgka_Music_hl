@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -10,10 +11,22 @@ const _channel = MethodChannel('kgka_music_hl/download_digest');
 
 /// 只负责读文件和计算 SHA-256。文件是否仍属当前任务由 DownloadOwnership 复核。
 Future<String> fileSha256(String path, {Duration? idleTimeout}) async {
-  // 点播检查需要按每一块的读取进度判断超时，不能对整首歌设总时限。
-  if (Platform.isAndroid && idleTimeout == null) {
+  if (idleTimeout != null && idleTimeout <= Duration.zero) {
+    throw TimeoutException('Read timed out', idleTimeout);
+  }
+  // Android 端统一走原生硬件加速 MessageDigest（含按块空闲超时保护）。
+  if (Platform.isAndroid) {
     try {
-      final bytes = await _channel.invokeMethod<Uint8List>('sha256', path);
+      final int? timeoutMs = idleTimeout == null
+          ? null
+          : (idleTimeout.inMilliseconds > 0 ? idleTimeout.inMilliseconds : 1);
+      final Object args = timeoutMs == null
+          ? path
+          : <String, Object>{
+              'path': path,
+              'idleTimeoutMs': timeoutMs,
+            };
+      final bytes = await _channel.invokeMethod<Uint8List>('sha256', args);
       if (bytes == null || bytes.length != 32) {
         throw FileSystemException('Invalid SHA-256 response', path);
       }
@@ -21,6 +34,9 @@ Future<String> fileSha256(String path, {Duration? idleTimeout}) async {
     } on MissingPluginException {
       // 后台引擎可能尚未注册 Activity 的通道，仍须完整校验。
     } on PlatformException catch (error) {
+      if (error.code == 'digest_timeout') {
+        throw TimeoutException(error.message ?? 'Read timed out', idleTimeout);
+      }
       throw FileSystemException(error.message ?? 'Cannot hash file', path);
     }
   }

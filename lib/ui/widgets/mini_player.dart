@@ -10,6 +10,7 @@ import '../design_tokens.dart';
 import '../pages/player_page.dart';
 import 'favorite_button.dart';
 import 'song_artwork.dart';
+import 'state_selector.dart';
 
 /// 全局紧凑迷你播放器。
 ///
@@ -28,7 +29,7 @@ class MiniPlayer extends StatelessWidget {
   final VoidCallback? onOpenPlayer;
 
   void _openPlayerByRoute(BuildContext context) {
-    Navigator.of(context).push(_PlayerRoute(player, auth));
+    Navigator.of(context).push(PlayerRoute(player, auth));
   }
 
   @override
@@ -38,9 +39,29 @@ class MiniPlayer extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
+    return ListenableSelector<
+      ({
+        String songKey,
+        bool isPlaying,
+        bool isBuffering,
+        bool isPreparing,
+        bool showFavorite,
+      })?
+    >(
+      listenable: player,
+      selector: () {
+        final song = player.currentSong;
+        if (song == null) return null;
+        return (
+          songKey:
+              '${song.source.name}|${song.id}|${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          isPlaying: player.isPlaying,
+          isBuffering: player.isBuffering,
+          isPreparing: player.isPreparing,
+          showFavorite: player.showMiniPlayerFavorite,
+        );
+      },
+      builder: (context, _, _) {
         final song = player.currentSong;
         if (song == null) {
           return const SizedBox.shrink();
@@ -200,7 +221,7 @@ class MiniPlayer extends StatelessWidget {
                               right: 26,
                               bottom: 3,
                               child: RepaintBoundary(
-                                child: ListenableBuilder(
+                                child: TickerAwareListenableBuilder(
                                   listenable: player.positionNotifier,
                                   builder: (context, _) {
                                     final durationMs =
@@ -245,8 +266,8 @@ class MiniPlayer extends StatelessWidget {
 }
 
 /// 与首页覆盖层使用同一套位移和拖动逻辑。路由仍由 Navigator 管理返回栈。
-class _PlayerRoute extends PageRoute<void> {
-  _PlayerRoute(this.player, this.auth);
+class PlayerRoute extends PageRoute<void> {
+  PlayerRoute(this.player, this.auth);
 
   final PlayerController player;
   final AuthController auth;
@@ -273,11 +294,14 @@ class _PlayerRoute extends PageRoute<void> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return PlayerPage(
-      player: player,
-      auth: auth,
-      onClose: _close,
-      transition: controller,
+    return PlayerRouteSemantics(
+      animation: animation,
+      child: PlayerPage(
+        player: player,
+        auth: auth,
+        onClose: _close,
+        transition: controller,
+      ),
     );
   }
 }

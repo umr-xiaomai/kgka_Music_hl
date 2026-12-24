@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
@@ -15,7 +16,28 @@ import 'package:kgka_music_hl/services/search_history_service.dart';
 import 'package:kgka_music_hl/ui/pages/search_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _Downloads extends Fake implements DownloadController {
+  final qualities = <AudioQuality>[];
+  @override
+  bool isDownloaded(Song song) => false;
+  @override
+  Future<void> download(Song song, AudioQuality quality) async {
+    qualities.add(quality);
+  }
+}
+
 class _Player extends Fake with ChangeNotifier implements PlayerController {
+  _Player([this.downloadController]);
+  @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+  @override
+  final _Downloads? downloadController;
+  @override
+  AudioQuality get audioQuality => AudioQuality.standard;
+  @override
+  AudioQuality get downloadQuality => AudioQuality.lossless;
   @override
   Song? get currentSong => null;
 }
@@ -24,6 +46,7 @@ Future<void> _openSearch(
   WidgetTester tester,
   Future<http.Response> Function(Uri url) respond, {
   Size size = const Size(390, 844),
+  _Downloads? downloads,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final theme = ThemeController();
@@ -48,7 +71,7 @@ Future<void> _openSearch(
       home: SearchPage(
         api: api,
         auth: auth,
-        player: _Player(),
+        player: _Player(downloads),
         initialKeyword: '小雨',
       ),
     ),
@@ -57,6 +80,39 @@ Future<void> _openSearch(
 }
 
 void main() {
+  testWidgets('搜索专辑进入详情保留歌手，返回后保留专辑结果', (tester) async {
+    await _openSearch(tester, (url) async => http.Response(
+      '{"status":1,"data":{"albums":[{"albumid":"42","albumname":"Faded","singer":"Alan Walker"}]}}',
+      200,
+    ), size: const Size(1080, 720));
+    await tester.tap(find.text('专辑'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Faded'));
+    await tester.pumpAndSettle();
+    expect(find.text('来自 Alan Walker'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Faded'), findsOneWidget);
+  });
+
+  testWidgets('搜索的更多菜单只有一个下载入口，使用独立下载音质', (tester) async {
+    final downloads = _Downloads();
+    await _openSearch(
+      tester,
+      (_) async => http.Response(
+        '{"status":1,"data":{"lists":[{"FileHash":"abc","OriSongName":"Rain"}]}}',
+        200,
+      ),
+      downloads: downloads,
+    );
+    await tester.tap(find.byTooltip('更多').last);
+    await tester.pumpAndSettle();
+    expect(find.text('下载'), findsOneWidget);
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(downloads.qualities, [AudioQuality.lossless]);
+  });
+
   testWidgets('拒绝搜索时显示重试，成功后才写历史并展示歌曲', (tester) async {
     final requests = <Uri>[];
     await _openSearch(tester, (url) async {

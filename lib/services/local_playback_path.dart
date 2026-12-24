@@ -164,8 +164,10 @@ class LocalPlaybackPath {
     }
   }
 
+  static final RegExp _pathSepRegExp = RegExp(r'[\\/]');
+
   static String _extensionOf(String path) {
-    final base = path.split(RegExp(r'[\\/]')).last;
+    final base = path.split(_pathSepRegExp).last;
     final dot = base.lastIndexOf('.');
     if (dot <= 0 || dot == base.length - 1) return '';
     final ext = base.substring(dot);
@@ -199,7 +201,7 @@ class LocalPlaybackPath {
   /// 直接清空是安全的：别名只是硬链接/副本，删掉不影响源文件，
   /// 下一次播放会重新建立。
   static Future<void> clearCache() async {
-    if (kIsWeb) return;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
     try {
       final base = await getTemporaryDirectory();
       final dir = Directory(

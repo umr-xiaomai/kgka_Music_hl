@@ -13,3 +13,5 @@
 #
 # 这一行必须放在上面的 *.ico 之后：同一路径有多行匹配时，以最后一行为准。
 windows/runner/resources/app_icon.ico -filter -diff -merge text=auto
+# 运行时小尺寸 Logo（256x256）直接随仓库检出，与 1254x1254 高清母版 logo.png 分离。
+lib/assets/logo_app.png -filter -diff -merge -text

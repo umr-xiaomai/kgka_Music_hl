@@ -6,8 +6,10 @@ import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/id3_tag_writer.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 class _OfflineApi extends MusicApi {
   _OfflineApi() : super(ApiClient());
@@ -17,6 +19,16 @@ class _OfflineApi extends MusicApi {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
   }) async => throw const SocketException('offline');
+}
+
+class _RejectIndexWrites extends InMemorySharedPreferencesStore {
+  _RejectIndexWrites(super.data) : super.withData();
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) =>
+      key == 'flutter.ka_music_downloads_index'
+          ? Future.value(false)
+          : super.setValue(type, key, value);
 }
 
 void main() {
@@ -61,6 +73,13 @@ void main() {
     service.dispose();
     await root.delete(recursive: true);
   });
+  test('启动扫描保留下载目录内同前缀的用户备份', () async {
+    final backup = await Directory('${dir.path}/.ka_pending_backup').create();
+    final recording = await File('${backup.path}/original.txt').writeAsString('personal');
+    await controller.initialize();
+    expect(await recording.readAsString(), 'personal');
+  });
+
   test('空索引恢复旧文件，可离线播放，重复扫描不重复，清空不删旧歌', () async {
     final old = await seed('歌手-歌曲.mp3');
     await seed(service.fileNameFor(track, quality));
@@ -190,5 +209,132 @@ void main() {
     await file.rename('${dir.path}${Platform.pathSeparator}moved.mp3');
     await controller.rescanDownloads();
     expect(controller.downloadedSongs.single.id, '${dir.path}${Platform.pathSeparator}moved.mp3');
+  });
+  Future<File> legacyWithChangedTime({
+    String? name,
+    Song tagged = track,
+    int field = 2,
+    AudioQuality savedQuality = quality,
+  }) async {
+    final file = await seed(name ?? service.fileNameFor(track, quality));
+    expect(
+      await Id3TagWriter.injectMetadata(
+        filePath: file.path,
+        song: tagged,
+        fetchCover: false,
+      ),
+      isTrue,
+    );
+    final old = (await service.downloadStamp(file.path))!.split(':');
+    old[field] = (int.parse(old[field]) - 1).toString();
+    await prefs.setString(
+      key,
+      jsonEncode([
+        {
+          ...row(track, file),
+          'quality': savedQuality.apiValue,
+          'playbackStamp': old.join(':'),
+        },
+      ]),
+    );
+    return file;
+  }
+
+  test('重试下载失败后重新关联，平台拒绝写入时保留原索引、文件和重试入口', () async {
+    final file = await legacyWithChangedTime();
+    await controller.initialize();
+    await controller.download(track, quality);
+    final failed = controller.entryFor(track);
+    expect(failed?.status, DownloadStatus.failed);
+    final saved = prefs.getString(key)!;
+    final store = SharedPreferencesStorePlatform.instance;
+    addTearDown(() => SharedPreferencesStorePlatform.instance = store);
+    SharedPreferencesStorePlatform.instance = _RejectIndexWrites({
+      for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!,
+    });
+    await expectLater(controller.relinkLegacyDownloads(), throwsStateError);
+    expect(controller.entryFor(track), same(failed));
+    expect(controller.relinkableCount, 1);
+    expect(prefs.getString(key), saved);
+    expect(await file.exists(), isTrue);
+    SharedPreferencesStorePlatform.instance = store;
+    expect(await controller.relinkLegacyDownloads(), 1);
+    expect(await controller.localPathFor(track, quality), file.path);
+  });
+
+  test('仅状态时间变化，确认后恢复离线点播及批量去重，清空保留文件', () async {
+    final file = await legacyWithChangedTime();
+    await controller.initialize();
+    expect(controller.isDownloaded(track), isFalse);
+    expect(controller.relinkableCount, 1);
+    expect(await controller.relinkLegacyDownloads(), 1);
+    expect(controller.isDownloaded(track), isTrue);
+    expect(await controller.localPathFor(track, quality), file.path);
+    expect((await controller.enqueueBatch([track], quality)).skipped, 1);
+    final saved = jsonDecode(prefs.getString(key)!).single;
+    expect(saved['ownership'], isNull);
+    expect(saved['playbackSha256'], hasLength(64));
+    final next = DownloadController(service, _OfflineApi());
+    await next.initialize();
+    expect(next.downloadEntries.single.discovered, isFalse);
+    expect(await next.localPathFor(track, quality), file.path);
+    expect(await next.clearAllDownloads(), 1);
+    expect(await file.exists(), isTrue);
+  });
+
+  test('改名副本编号及实际音频扩展名不影响恢复，恢复后换歌不能再次认领', () async {
+    final name = service
+        .fileNameFor(track, AudioQuality.lossless)
+        .replaceFirst('.flac', ' (1).mp3');
+    final file = await legacyWithChangedTime(
+      name: name,
+      savedQuality: AudioQuality.lossless,
+    );
+    await controller.initialize();
+    expect(await controller.relinkLegacyDownloads(), 1);
+    final bytes = await file.readAsBytes();
+    final modified = await file.lastModified();
+    bytes[bytes.length - 1] ^= 1;
+    await file.writeAsBytes(bytes);
+    await file.setLastModified(modified);
+    expect(await controller.localPathFor(track, quality), isNull);
+    await controller.rescanDownloads();
+    expect(controller.relinkableCount, 0);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(await file.exists(), isTrue);
+  });
+
+  test('状态时间相同条件下，标签冲突不能恢复', () async {
+    await legacyWithChangedTime(
+      tagged: const Song(id: '1', hash: 'other', title: '别的歌曲', artist: '歌手'),
+    );
+    await controller.initialize();
+    expect(controller.relinkableCount, 0);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+  });
+
+  test('即使标签吻合，文件名短标识不匹配也不恢复', () async {
+    await legacyWithChangedTime(name: '歌手-歌曲[标准]-abc123.mp3');
+    await controller.initialize();
+    expect(controller.relinkableCount, 0);
+  });
+
+  for (final field in [0, 1]) {
+    test('旧记录的文件状态字段 $field 不匹配，禁止放宽关联', () async {
+      await legacyWithChangedTime(field: field);
+      await controller.initialize();
+      expect(controller.relinkableCount, 0);
+      expect(await controller.relinkLegacyDownloads(), 0);
+    });
+  }
+
+  test('确认前文件被换掉，不能把新文件登记成原曲', () async {
+    final file = await legacyWithChangedTime();
+    await controller.initialize();
+    expect(controller.relinkableCount, 1);
+    await File('test/fixtures/lyrics.flac').copy(file.path);
+    expect(await controller.relinkLegacyDownloads(), 0);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(jsonDecode(prefs.getString(key)!).single['playbackSha256'], isNull);
   });
 }

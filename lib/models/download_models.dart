@@ -40,6 +40,7 @@ class DownloadEntry {
     this.downloadedAt,
     this.discovered = false,
     this.ownership,
+    this.playbackSha256,
   });
 
   final Song song;
@@ -52,12 +53,16 @@ class DownloadEntry {
   final bool discovered;
   final DownloadOwnership? ownership;
 
+  /// 恢复关联时的播放校验值，不能用于删除文件。
+  final String? playbackSha256;
+
   DownloadEntry copyWith({
     DownloadStatus? status,
     double? progress,
     String? filePath,
     String? error,
     DateTime? downloadedAt,
+    String? playbackSha256,
   }) {
     return DownloadEntry(
       song: song,
@@ -69,6 +74,7 @@ class DownloadEntry {
       downloadedAt: downloadedAt ?? this.downloadedAt,
       discovered: discovered,
       ownership: ownership,
+      playbackSha256: playbackSha256 ?? this.playbackSha256,
     );
   }
 }

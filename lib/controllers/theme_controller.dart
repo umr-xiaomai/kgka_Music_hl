@@ -22,6 +22,7 @@ class ThemeController extends ChangeNotifier {
 
   static ThemeController? _instance;
   static ThemeController get instance => _instance!;
+  static ThemeController? get maybeInstance => _instance;
 
   // ===== SharedPreferences keys =====
   static const _seedColorKey = 'theme.seed_color';
@@ -115,9 +116,14 @@ class ThemeController extends ChangeNotifier {
     // 否则默认关闭。用户手动开关过后键一定存在，永不覆盖用户选择。
     if (prefs.containsKey(_carModeEnabledKey)) {
       _carModeEnabled = prefs.getBool(_carModeEnabledKey) ?? false;
-      _fontScale = prefs.getDouble(_fontScaleKey) ?? 1.0;
     } else {
       _carModeEnabled = _isAutomotiveDevice;
+    }
+    final savedFontScale = prefs.getDouble(_fontScaleKey);
+    if (savedFontScale != null && fontScaleOptions.contains(savedFontScale)) {
+      _fontScale = savedFontScale;
+    } else {
+      _fontScale = 1.0;
     }
     final opacity = prefs.getDouble(_bgOpacityKey);
     if (opacity != null) {
@@ -135,12 +141,14 @@ class ThemeController extends ChangeNotifier {
     }
     applyOrientations(AdaptiveLayout.isTabletByPlatform());
     notifyListeners();
+  }
 
-    // 预缓存自定义背景图，避免页面切换时出现纯色闪烁
-    if (_backgroundEnabled && _backgroundImagePath != null) {
-      final provider = FileImage(File(_backgroundImagePath!));
-      provider.resolve(ImageConfiguration.empty);
+  @override
+  void dispose() {
+    if (identical(_instance, this)) {
+      _instance = null;
     }
+    super.dispose();
   }
 
   /// 设置全局外观模式（跟随系统/浅色/深色）。
@@ -263,6 +271,19 @@ class ThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 仅从路径 basename 解析合法图片扩展名，避免父目录含点号（如 `com.kgka.music`）导致截断错误路径。
+  @visibleForTesting
+  static String extractBackgroundExtension(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/');
+    final slash = normalized.lastIndexOf('/');
+    final baseName = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+    final dot = baseName.lastIndexOf('.');
+    if (dot <= 0 || dot == baseName.length - 1) return '.jpg';
+    final ext = baseName.substring(dot);
+    if (!RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(ext)) return '.jpg';
+    return ext.toLowerCase();
+  }
+
   /// 从相册选择图片并复制到应用永久目录。
   ///
   /// 返回是否成功设置。
@@ -278,17 +299,26 @@ class ThemeController extends ChangeNotifier {
     final sourceFile = File(xFile.path);
     if (!await sourceFile.exists()) return false;
 
-    // 复制到应用文档目录，避免临时文件被系统清理
+    // 复制到应用文档目录，使用时间戳文件名避免复用同路径命中旧 ImageCache。
     final docsDir = await getApplicationDocumentsDirectory();
-    final ext = xFile.path.contains('.') 
-        ? xFile.path.substring(xFile.path.lastIndexOf('.')) 
-        : '.jpg';
-    final permanentPath = '${docsDir.path}/bg_custom$ext';
+    final ext = extractBackgroundExtension(xFile.path);
+    final permanentPath =
+        '${docsDir.path}${Platform.pathSeparator}bg_custom_${DateTime.now().millisecondsSinceEpoch}$ext';
     await sourceFile.copy(permanentPath);
 
+    final previousPath = _backgroundImagePath;
     await setBackgroundImagePath(permanentPath);
     if (!_backgroundEnabled) {
       await setBackgroundEnabled(true);
+    }
+    if (previousPath != null && previousPath != permanentPath) {
+      FileImage(File(previousPath)).evict();
+      try {
+        final prevFile = File(previousPath);
+        if (await prevFile.exists()) {
+          await prevFile.delete();
+        }
+      } catch (_) {}
     }
     return true;
   }
@@ -297,6 +327,7 @@ class ThemeController extends ChangeNotifier {
   Future<void> clearBackgroundImage() async {
     final path = _backgroundImagePath;
     if (path != null) {
+      FileImage(File(path)).evict();
       try {
         final file = File(path);
         if (await file.exists()) {

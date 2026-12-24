@@ -48,6 +48,19 @@ class FakeMusicApi extends MusicApi {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('双语 LRC 同时刻原文与翻译顺序在长歌中保持稳定', () {
+    final lines = parseLyrics(List.generate(66, (i) {
+      final time = '[0${i ~/ 20}:${(i * 3 % 60).toString().padLeft(2, '0')}.00]';
+      return '${time}Verse $i\n$time翻译 $i';
+    }).join('\n'));
+    expect(lines, hasLength(66));
+    for (var i = 0; i < lines.length; i++) {
+      expect(lines[i].text, 'Verse $i');
+      expect(lines[i].translation, '翻译 $i');
+      expect(lines[i].time, Duration(seconds: i * 3));
+    }
+  });
+
   test('cached KRC words preserve spaces and timing', () {
     final line = parseLyrics(
       '[1000,1000]<0,300,0>Hello<300,100,0> <400,600,0>world',
@@ -305,5 +318,18 @@ void main() {
     final lines = await LocalLyricsService(api: api).load(song);
     expect(lines.single.text, 'Embedded test line');
     expect(api.queries, isEmpty);
+  });
+
+  test('LocalSongIdentity 将「本地音乐」识别为未知歌手', () {
+    const song = Song(
+      id: '/music/周杰伦 - 晴天.mp3',
+      title: '未知歌曲',
+      artist: '本地音乐',
+      hash: '/music/周杰伦 - 晴天.mp3',
+      source: SongSource.local,
+    );
+    final identity = LocalSongIdentity.fromSong(song);
+    expect(identity.artist, '周杰伦');
+    expect(identity.title, '晴天');
   });
 }

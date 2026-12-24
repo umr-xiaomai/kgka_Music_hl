@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../../services/cover_service.dart';
 import '../../services/netease_image_provider.dart';
@@ -190,7 +193,13 @@ class _BakedCoverCache {
 
   static Future<ui.Image> obtain(String key, Future<ui.Image> Function() bake) {
     final pending = _inflight[key];
-    if (pending != null) return pending.then((image) => image.clone());
+    if (pending != null) {
+      return pending.then((_) {
+        final cached = peek(key);
+        if (cached != null) return cached;
+        return obtain(key, bake);
+      });
+    }
     final completer = Completer<ui.Image>();
     _inflight[key] = completer.future;
     bake().then(
@@ -202,6 +211,8 @@ class _BakedCoverCache {
           final evictKey = _images.keys.first;
           _images.remove(evictKey)?.dispose();
         }
+        // 只把缓存主句柄通过 _images 持有；每个调用方各自获取独立 clone，
+        // 避免并发调用方共享同一 clone 时一方先 dispose 导致另一方异常。
         completer.complete(image.clone());
       },
       onError: (Object error, StackTrace stackTrace) {
@@ -236,10 +247,30 @@ Future<ui.Image> _bakeCover({
 }
 
 ImageProvider _resolveProvider(String url, int decodeWidth, int decodeHeight) {
+  if (!kIsWeb && url.startsWith('content://')) {
+    final targetPx = (decodeWidth > decodeHeight ? decodeWidth : decodeHeight)
+        .clamp(128, 720);
+    return ResizeImage(
+      _AndroidContentAlbumArtProvider(uri: url, sizePx: targetPx),
+      width: decodeWidth,
+      height: decodeHeight,
+    );
+  }
+  if (!kIsWeb && url.startsWith('file://')) {
+    return ResizeImage(
+      FileImage(File.fromUri(Uri.parse(url))),
+      width: decodeWidth,
+      height: decodeHeight,
+    );
+  }
   final targetSize = decodeWidth / 2;
   final resolvedUrl = CoverService.sized(url, targetSize) ?? url;
   if (CoverService.isNeteaseImage(resolvedUrl)) {
-    return NeteaseImageProvider(resolvedUrl);
+    return ResizeImage.resizeIfNeeded(
+      decodeWidth,
+      decodeHeight,
+      NeteaseImageProvider(resolvedUrl),
+    );
   }
   return ResizeImage(
     NetworkImage(resolvedUrl),
@@ -254,14 +285,18 @@ Future<ImageInfo> _firstImageInfo(ImageProvider provider) {
   final stream = provider.resolve(ImageConfiguration.empty);
   listener = ImageStreamListener(
     (info, synchronousCall) {
-      if (completer.isCompleted) return;
-      completer.complete(info.clone());
       stream.removeListener(listener);
+      if (completer.isCompleted) {
+        info.dispose();
+        return;
+      }
+      // ImageStreamCompleter 已为本监听器克隆独立句柄，直接转交调用方释放。
+      completer.complete(info);
     },
     onError: (Object error, StackTrace? stackTrace) {
+      stream.removeListener(listener);
       if (completer.isCompleted) return;
       completer.completeError(error, stackTrace ?? StackTrace.current);
-      stream.removeListener(listener);
     },
   );
   stream.addListener(listener);
@@ -292,4 +327,64 @@ Future<ui.Image> _bakeImage(
   } finally {
     picture.dispose();
   }
+}
+
+/// Android 本地音乐 `content://` 专辑封面的 ImageProvider，供全屏模糊背景复用。
+class _AndroidContentAlbumArtProvider
+    extends ImageProvider<_AndroidContentAlbumArtProvider> {
+  const _AndroidContentAlbumArtProvider({
+    required this.uri,
+    required this.sizePx,
+  });
+
+  static const _channel = MethodChannel('kgka_music_hl/local_music');
+
+  final String uri;
+  final int sizePx;
+
+  @override
+  Future<_AndroidContentAlbumArtProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) {
+    return SynchronousFuture<_AndroidContentAlbumArtProvider>(this);
+  }
+
+  @override
+  ImageStreamCompleter loadImage(
+    _AndroidContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) {
+    return MultiFrameImageStreamCompleter(
+      codec: _loadAsync(key, decode),
+      scale: 1.0,
+      debugLabel: key.uri,
+    );
+  }
+
+  Future<ui.Codec> _loadAsync(
+    _AndroidContentAlbumArtProvider key,
+    ImageDecoderCallback decode,
+  ) async {
+    final albumId = int.tryParse(key.uri.split('/').last);
+    if (albumId == null || albumId <= 0) {
+      throw StateError('Invalid album art URI: ${key.uri}');
+    }
+    final bytes = await _channel.invokeMethod<Uint8List>(
+      'getAlbumArt',
+      {'albumId': albumId, 'sizePx': key.sizePx},
+    );
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('Empty album art for ${key.uri}');
+    }
+    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _AndroidContentAlbumArtProvider &&
+      other.uri == uri &&
+      other.sizePx == sizePx;
+
+  @override
+  int get hashCode => Object.hash(uri, sizePx);
 }

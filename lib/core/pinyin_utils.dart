@@ -1,25 +1,37 @@
+import 'dart:collection';
+
 import 'package:lpinyin/lpinyin.dart';
 
 /// 拼音工具类，用于解决中文字符串按首字母拼音排序的问题
 class PinyinUtils {
-  static final Map<String, String> _pinyinCache = {};
+  static const int _maxCacheEntries = 5000;
+  static final LinkedHashMap<String, String> _pinyinCache = LinkedHashMap();
 
   /// 获取字符串的拼音排序 Key（转为小写、无声调）
   static String getPinyinSortKey(String input) {
     if (input.isEmpty) return '';
-    return _pinyinCache.putIfAbsent(input, () {
-      try {
-        final pinyin = PinyinHelper.getPinyinE(
-          input,
-          separator: '',
-          defPinyin: '',
-          format: PinyinFormat.WITHOUT_TONE,
-        );
-        return pinyin.toLowerCase();
-      } catch (_) {
-        return input.toLowerCase();
-      }
-    });
+    final cached = _pinyinCache.remove(input);
+    if (cached != null) {
+      _pinyinCache[input] = cached;
+      return cached;
+    }
+    String computed;
+    try {
+      final pinyin = PinyinHelper.getPinyinE(
+        input,
+        separator: '',
+        defPinyin: '',
+        format: PinyinFormat.WITHOUT_TONE,
+      );
+      computed = pinyin.toLowerCase();
+    } catch (_) {
+      computed = input.toLowerCase();
+    }
+    _pinyinCache[input] = computed;
+    while (_pinyinCache.length > _maxCacheEntries) {
+      _pinyinCache.remove(_pinyinCache.keys.first);
+    }
+    return computed;
   }
 
   /// 按拼音顺序比较两个字符串

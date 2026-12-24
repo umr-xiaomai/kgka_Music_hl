@@ -28,6 +28,9 @@ class _DirectoryDownloadService extends DownloadService {
 
   @override
   Future<Directory> downloadDir() async => directory;
+
+  @override
+  Future<Directory> playCacheDir() async => directory;
 }
 
 ({List<({int type, Uint8List bytes})> blocks, Uint8List audio}) flacParts(
@@ -85,6 +88,13 @@ void main() {
         );
         expect(path, endsWith('.$extension'));
         expect(await File(path).readAsBytes(), bytes);
+        if (extension == 'mp3') {
+          await expectLater(service.cacheForPlayback(
+            song: song, quality: AudioQuality.lossless,
+            url: 'http://127.0.0.1:${server.port}/audio',
+          ), throwsFormatException);
+          expect(await File(path).readAsBytes(), bytes);
+        }
       },
     );
 

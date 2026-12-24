@@ -31,7 +31,8 @@ class AppConfig {
   /// 数据缓存 TTL（分级）
   static const homeCacheTtl = Duration(minutes: 30); // 首页推荐
   static const playlistDetailTtl = Duration(hours: 24); // 歌单/专辑详情
-  static const userProfileTtl = Duration(hours: 24); // 用户信息+歌单列表
+  static const libraryTtl = Duration(minutes: 30); // 个人歌单与收藏
+  static const userProfileTtl = Duration(hours: 24); // 用户信息与会员资料
 
   /// 播放缓存大小上限（超过则按 LRU 清理），下载不设上限（用户主动管理）
   static const playCacheMaxBytes = 300 * 1024 * 1024; // 300MB（有损缓存池）
@@ -59,25 +60,61 @@ class AppConfig {
   /// The default (built-in) API base URL.
   static String get defaultApiBaseUrl => apiBaseUrl;
 
+  /// 校验自定义 API 地址是否合法。留空合法（表示恢复默认）；非空必须是含主机的 http/https URL。
+  static String? validateCustomBaseUrl(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    if (trimmed.contains(RegExp(r'\s'))) {
+      return 'API 地址不能包含空格';
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return '请输入以 http:// 或 https:// 开头的完整服务器地址';
+    }
+    return null;
+  }
+
+  static String _normalizeBaseUrl(String url) {
+    var result = url.trim();
+    while (result.endsWith('/') && result.length > 1) {
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
+
   /// Load the custom API base URL from persistent storage.
   static Future<void> loadCustomBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_customBaseUrlKey);
-    if (stored != null && stored.trim().isNotEmpty) {
-      _customBaseUrl = stored.trim();
+    if (stored != null &&
+        stored.trim().isNotEmpty &&
+        validateCustomBaseUrl(stored) == null) {
+      _customBaseUrl = _normalizeBaseUrl(stored);
+    } else {
+      _customBaseUrl = null;
     }
   }
 
   /// Save a custom API base URL. Pass `null` or empty to reset to default.
   static Future<void> saveCustomBaseUrl(String? url) async {
+    final error = validateCustomBaseUrl(url);
+    if (error != null) {
+      throw FormatException(error);
+    }
     final prefs = await SharedPreferences.getInstance();
     final trimmed = url?.trim();
-    if (trimmed == null || trimmed.isEmpty || trimmed == apiBaseUrl) {
+    final normalized = (trimmed == null || trimmed.isEmpty)
+        ? null
+        : _normalizeBaseUrl(trimmed);
+    if (normalized == null ||
+        normalized == _normalizeBaseUrl(apiBaseUrl)) {
       _customBaseUrl = null;
       await prefs.remove(_customBaseUrlKey);
     } else {
-      _customBaseUrl = trimmed;
-      await prefs.setString(_customBaseUrlKey, trimmed);
+      _customBaseUrl = normalized;
+      await prefs.setString(_customBaseUrlKey, normalized);
     }
   }
 

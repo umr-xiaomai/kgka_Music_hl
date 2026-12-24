@@ -23,6 +23,7 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/scroll_to_top_button.dart';
+import '../widgets/state_selector.dart';
 import '../adaptive_layout.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
@@ -103,6 +104,7 @@ class _SearchPageState extends State<SearchPage> {
     if (widget.initialKeyword.isNotEmpty) {
       _onKeywordTap(widget.initialKeyword);
     }
+    _lastRawText = _controller.text;
     _controller.addListener(_onTextChanged);
   }
 
@@ -151,10 +153,14 @@ class _SearchPageState extends State<SearchPage> {
     if (mounted) setState(() => _searchHistory = history);
   }
 
+  String _lastRawText = '';
+
   void _onTextChanged() {
-    setState(() {});
+    final rawText = _controller.text;
+    if (rawText == _lastRawText) return;
+    _lastRawText = rawText;
     _debounce?.cancel();
-    final text = _controller.text.trim();
+    final text = rawText.trim();
     // 修改后再改回原词，也不能让旧请求回填结果或写入历史。光标移动不算修改。
     if (text.isEmpty || (_searched && text != _lastSearchedKeyword)) {
       _searchSerial++;
@@ -169,6 +175,8 @@ class _SearchPageState extends State<SearchPage> {
         _searchError = null;
       });
       if (text.isEmpty) return;
+    } else {
+      setState(() {});
     }
     _debounce = Timer(const Duration(milliseconds: 300), () {
       _fetchSuggestions(text);
@@ -322,12 +330,7 @@ class _SearchPageState extends State<SearchPage> {
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
-          playlist: PlaylistSummary(
-            id: album.id,
-            title: album.name,
-            subtitle: album.authorName ?? '',
-            coverUrl: album.coverUrl,
-          ),
+          playlist: PlaylistSummary.fromAlbum(album),
         ),
       ),
     );
@@ -488,12 +491,7 @@ class _SearchPageState extends State<SearchPage> {
               children: [
                 _buildCarSearchHeader(context, colorScheme),
                 const SizedBox(height: 16),
-                Expanded(
-                  child: AnimatedBuilder(
-                    animation: widget.auth,
-                    builder: (context, _) => _buildBody(context),
-                  ),
-                ),
+                Expanded(child: _buildBody(context)),
               ],
             ),
           ),
@@ -640,12 +638,7 @@ class _SearchPageState extends State<SearchPage> {
         body: AdaptiveContentPadding(
           child: Stack(
             children: [
-              Positioned.fill(
-                child: AnimatedBuilder(
-                  animation: widget.auth,
-                  builder: (context, _) => _buildBody(context),
-                ),
-              ),
+              Positioned.fill(child: _buildBody(context)),
               Positioned(
                 left: 0,
                 right: 0,
@@ -1040,56 +1033,14 @@ class _PlatformSelector extends StatelessWidget {
   }
 }
 
-class _HotSearchSkeleton extends StatelessWidget {
+class _HotSearchSkeleton extends StatefulWidget {
   const _HotSearchSkeleton();
 
   @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
-      children: [
-        _SkeletonBlock(height: 22, width: 80),
-        const SizedBox(height: 14),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: 6,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (_, _) =>
-                const _SkeletonBlock(height: 32, width: 72, radius: 16),
-          ),
-        ),
-        const SizedBox(height: 22),
-        for (var i = 0; i < 10; i++) ...[
-          Padding(
-            padding: EdgeInsets.only(bottom: i < 9 ? 10 : 0),
-            child: Row(
-              children: [
-                const _SkeletonBlock(height: 16, width: 22),
-                const SizedBox(width: 14),
-                const Expanded(child: _SkeletonBlock(height: 16)),
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-  }
+  State<_HotSearchSkeleton> createState() => _HotSearchSkeletonState();
 }
 
-class _SkeletonBlock extends StatefulWidget {
-  const _SkeletonBlock({this.height = 16, this.width, this.radius = 4});
-
-  final double height;
-  final double? width;
-  final double radius;
-
-  @override
-  State<_SkeletonBlock> createState() => _SkeletonBlockState();
-}
-
-class _SkeletonBlockState extends State<_SkeletonBlock>
+class _HotSearchSkeletonState extends State<_HotSearchSkeleton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _animation;
@@ -1101,8 +1052,9 @@ class _SkeletonBlockState extends State<_SkeletonBlock>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-    _animation = Tween(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOutSine),
+    _animation = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeInOutSine,
     );
   }
 
@@ -1115,23 +1067,75 @@ class _SkeletonBlockState extends State<_SkeletonBlock>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseColor = Theme.of(context).colorScheme.onSurface;
     return AnimatedBuilder(
       animation: _animation,
       builder: (context, _) {
         final alpha = isDark
             ? .06 + _animation.value * .08
             : .08 + _animation.value * .10;
-        return Container(
-          height: widget.height,
-          width: widget.width,
-          decoration: BoxDecoration(
-            color: Theme.of(
-              context,
-            ).colorScheme.onSurface.withValues(alpha: alpha),
-            borderRadius: BorderRadius.circular(widget.radius),
-          ),
+        final color = baseColor.withValues(alpha: alpha);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
+          children: [
+            _SkeletonBlock(height: 22, width: 80, color: color),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: 6,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (_, _) => _SkeletonBlock(
+                  height: 32,
+                  width: 72,
+                  radius: 16,
+                  color: color,
+                ),
+              ),
+            ),
+            const SizedBox(height: 22),
+            for (var i = 0; i < 10; i++) ...[
+              Padding(
+                padding: EdgeInsets.only(bottom: i < 9 ? 10 : 0),
+                child: Row(
+                  children: [
+                    _SkeletonBlock(height: 16, width: 22, color: color),
+                    const SizedBox(width: 14),
+                    Expanded(child: _SkeletonBlock(height: 16, color: color)),
+                  ],
+                ),
+              ),
+            ],
+          ],
         );
       },
+    );
+  }
+}
+
+class _SkeletonBlock extends StatelessWidget {
+  const _SkeletonBlock({
+    this.height = 16,
+    this.width,
+    this.radius = 4,
+    required this.color,
+  });
+
+  final double height;
+  final double? width;
+  final double radius;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      width: width,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(radius),
+      ),
     );
   }
 }
@@ -1393,8 +1397,10 @@ class _AlbumResults extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      MarqueeText(
-                        text: album.name,
+                      Text(
+                        album.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                           fontSize: 14.5,
@@ -1452,90 +1458,97 @@ class _SearchResults extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        return ListView.separated(
-          controller: controller,
-          padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-          itemCount: songs.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 2),
-          itemBuilder: (context, index) {
-            final song = songs[index];
-            final liked = isLiked(song);
-            // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
-            final isExternal = song.source != SongSource.kugou;
-            return AnimatedBuilder(
-              animation: player,
-              builder: (context, _) {
-                final active = player.currentSong?.hash == song.hash;
-                final activeColor = colorScheme.primary;
-                return InkWell(
+    return ListView.separated(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
+      itemCount: songs.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 2),
+      itemBuilder: (context, index) {
+        final song = songs[index];
+        // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
+        final isExternal = song.source != SongSource.kugou;
+        final artwork = SongArtwork(song: song, size: 58, borderRadius: 8);
+        return ListenableSelector<({bool active, bool playing})>(
+          listenable: player.playbackTrackNotifier,
+          selector: () {
+            final active = player.currentSong?.hash == song.hash;
+            return (active: active, playing: active && player.isPlaying);
+          },
+          child: artwork,
+          builder: (context, trackState, cachedArtwork) {
+            final active = trackState.active;
+            final activeColor = colorScheme.primary;
+            final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: active ? activeColor : null,
+              fontWeight: FontWeight.w700,
+              fontSize: 14.5,
+            );
+            return InkWell(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              onTap: () => onPlay(song),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 9,
+                  horizontal: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: active
+                      ? activeColor.withValues(alpha: .08)
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(AppRadius.lg),
-                  onTap: () => onPlay(song),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 9,
-                      horizontal: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: active
-                          ? activeColor.withValues(alpha: .08)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                    ),
-                    child: Row(
+                ),
+                child: Row(
+                  children: [
+                    Stack(
                       children: [
-                        Stack(
-                          children: [
-                            SongArtwork(song: song, size: 58, borderRadius: 8),
-                            if (active)
-                              Positioned(
-                                right: 5,
-                                bottom: 5,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(context).colorScheme.surface
-                                        .withValues(alpha: .88),
-                                    borderRadius: BorderRadius.circular(
-                                      AppRadius.sm,
-                                    ),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(3),
-                                    child: NowPlayingBadge(
-                                      active: active,
-                                      playing: player.isPlaying,
-                                      color: activeColor,
-                                      size: 14,
-                                    ),
-                                  ),
+                        cachedArtwork!,
+                        if (active)
+                          Positioned(
+                            right: 5,
+                            bottom: 5,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.surface
+                                    .withValues(alpha: .88),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.sm,
                                 ),
                               ),
-                          ],
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: NowPlayingBadge(
+                                  active: active,
+                                  playing: trackState.playing,
+                                  color: activeColor,
+                                  size: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: MarqueeText(
-                                      text: song.title,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleSmall
-                                          ?.copyWith(
-                                            color: active ? activeColor : null,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 14.5,
-                                          ),
-                                    ),
-                                  ),
+                              Flexible(
+                                child: active
+                                    ? MarqueeText(
+                                        text: song.title,
+                                        style: titleStyle,
+                                      )
+                                    : Text(
+                                        song.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: titleStyle,
+                                      ),
+                              ),
                                   if (song.needsVip) ...[
                                     const SizedBox(width: 6),
                                     Container(
@@ -1583,18 +1596,24 @@ class _SearchResults extends StatelessWidget {
                         ),
                         const SizedBox(width: 10),
                         if (!isExternal)
-                          IconButton(
-                            onPressed: () => onLikeTap(song),
-                            icon: Icon(
-                              liked
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded,
-                              color: liked
-                                  ? Colors.redAccent
-                                  : colorScheme.outline,
-                              size: 27,
-                            ),
-                            visualDensity: VisualDensity.compact,
+                          AnimatedBuilder(
+                            animation: auth,
+                            builder: (context, _) {
+                              final liked = isLiked(song);
+                              return IconButton(
+                                onPressed: () => onLikeTap(song),
+                                icon: Icon(
+                                  liked
+                                      ? Icons.favorite_rounded
+                                      : Icons.favorite_border_rounded,
+                                  color: liked
+                                      ? Colors.redAccent
+                                      : colorScheme.outline,
+                                  size: 27,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              );
+                            },
                           ),
                         // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
                         // 可下载（wyy /song/url 解析），不再「仅支持播放」。
@@ -1630,21 +1649,6 @@ class _SearchResults extends StatelessWidget {
                                     title: '查看歌手',
                                     onTap: () => onViewArtist(song),
                                   ),
-                                  if (player.downloadController != null)
-                                    SongSheetAction(
-                                      icon:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? Icons.download_done_rounded
-                                          : Icons.download_rounded,
-                                      title:
-                                          player.downloadController!
-                                              .isDownloaded(song)
-                                          ? '已下载'
-                                          : '下载',
-                                      onTap: () => player.downloadController!
-                                          .download(song, player.downloadQuality),
-                                    ),
                                 ],
                                 SongSheetAction(
                                   icon: Icons.info_outline_rounded,
@@ -1671,7 +1675,7 @@ class _SearchResults extends StatelessWidget {
                                         ? '已下载'
                                         : '下载',
                                     onTap: () => player.downloadController!
-                                        .download(song, player.audioQuality),
+                                        .download(song, player.downloadQuality),
                                   ),
                               ],
                             );
@@ -1687,8 +1691,6 @@ class _SearchResults extends StatelessWidget {
             );
           },
         );
-      },
-    );
   }
 }
 

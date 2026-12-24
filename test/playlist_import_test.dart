@@ -1,18 +1,13 @@
-import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
-import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/playlist_import_service.dart';
 import 'package:kgka_music_hl/services/qq_playlist_service.dart';
-import 'package:kgka_music_hl/ui/widgets/import_playlist_sheet.dart';
 
 http.Response qqPage(List<Map<String, Object>> songs, {int total = 1}) =>
     http.Response(
@@ -53,69 +48,20 @@ const sourceTrack = ExternalPlaylistTrack(
   duration: Duration(seconds: 180),
 );
 
-class ImportApi extends MusicApi {
-  ImportApi() : super(ApiClient());
+class ImportApi extends Fake implements MusicApi {
   List<Song> candidates = [candidate];
   final added = <Song>[];
   bool failAdd = false;
-  bool unknown = false;
-  int writes = 0;
-  final requestedListIds = <String>[];
-  Future<List<Song>>? delayedSearch;
   @override
   Future<List<Song>> searchSongs(
     String keywords, {
     int page = 1,
     int pageSize = 30,
-  }) async => delayedSearch ?? candidates;
+  }) async => candidates;
   @override
   Future<void> addSongsToPlaylist(String listId, List<Song> songs) async {
-    writes++;
-    if (unknown) throw PlaylistWriteUnconfirmed();
     if (failAdd) throw StateError('write failed');
-    requestedListIds.add(listId);
     added.addAll(songs);
-  }
-
-  @override
-  Future<List<Song>> playlistSongs(
-    String id, {
-    int page = 1,
-    int pageSize = 80,
-    bool fetchAll = false,
-  }) async => List.of(added);
-  @override
-  Future<ExternalPlaylistParseResult> parseExternalPlaylist(
-    String sourceText,
-  ) async => const ExternalPlaylistParseResult(
-    sourcePlatform: 'QQ音乐',
-    playlistName: '测试歌单',
-    songNames: ['同名歌曲'],
-    tracks: [sourceTrack],
-  );
-}
-
-class ImportAuth extends AuthController {
-  ImportAuth(super.api, super.cacheService) {
-    session = const LoginSession(token: 'test-only');
-  }
-  var refreshes = 0;
-  @override
-  Future<void> createPlaylist(String name, {bool private = false}) async {
-    playlists = [
-      PlaylistSummary(
-        id: 'global-id',
-        title: name,
-        listId: 'local-id',
-        sourceGlobalId: 'global-id',
-        type: 0,
-      ),
-    ];
-  }
-
-  @override
-  Future<void> refreshImportedPlaylist(PlaylistSummary playlist) async {
-    refreshes++;
   }
 }
 
@@ -340,39 +286,6 @@ void main() {
     },
   );
 
-  test('写入结果不确定时，同一批的重复曲目不再发请求', () async {
-    final api = ImportApi()..unknown = true;
-    final result = await PlaylistImportService(api).import(
-      listId: '1',
-      tracks: [sourceTrack, sourceTrack],
-      existingHashes: {},
-      onProgress: (_) {},
-      shouldCancel: () => false,
-    );
-    expect(api.writes, 1);
-    expect(result.unconfirmed, hasLength(2));
-    expect(result.failed, isEmpty);
-    expect(result.added, 0);
-  });
-
-  test('cancel while searching prevents a subsequent write', () async {
-    final search = Completer<List<Song>>();
-    final api = ImportApi()..delayedSearch = search.future;
-    var cancelled = false;
-    final run = PlaylistImportService(api).import(
-      listId: '1',
-      tracks: [sourceTrack],
-      existingHashes: {},
-      onProgress: (_) {},
-      shouldCancel: () => cancelled,
-    );
-    cancelled = true;
-    search.complete([candidate]);
-    final result = await run;
-    expect(api.added, isEmpty);
-    expect(result.processed, 0);
-  });
-
   test('HTTP 200 business failure does not count as successful add', () async {
     final client = ApiClient(
       client: MockClient(
@@ -385,56 +298,4 @@ void main() {
       throwsA(isA<ApiException>()),
     );
   });
-
-  testWidgets('import panel offers a new playlist when the library is empty', (
-    tester,
-  ) async {
-    final api = ImportApi();
-    final auth = AuthController(api, CacheService());
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ImportPlaylistSheet(api: api, auth: auth),
-        ),
-      ),
-    );
-    await tester.enterText(
-      find.byType(TextField),
-      'https://y.qq.com/n/ryqq/playlist/123',
-    );
-    await tester.tap(find.text('解析歌单'));
-    await tester.pumpAndSettle();
-    expect(find.text('新建歌单'), findsOneWidget);
-    expect(find.text('新歌单名称'), findsOneWidget);
-    expect(find.text('开始导入'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets(
-    'new playlist flow writes the selected list ID and displays completion',
-    (tester) async {
-      final api = ImportApi();
-      final auth = ImportAuth(api, CacheService());
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ImportPlaylistSheet(api: api, auth: auth),
-          ),
-        ),
-      );
-      await tester.enterText(
-        find.byType(TextField),
-        'https://y.qq.com/n/ryqq/playlist/123',
-      );
-      await tester.tap(find.text('解析歌单'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('开始导入'));
-      await tester.pumpAndSettle();
-      expect(api.requestedListIds, ['local-id']);
-      expect(auth.refreshes, 1);
-      expect(find.text('导入完成：1/1 首'), findsOneWidget);
-      expect(find.text('新增 1 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
 }

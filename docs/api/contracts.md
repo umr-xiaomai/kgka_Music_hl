@@ -23,7 +23,7 @@
 - **站内请求头**（`get`、`getEnvelope`、`post`、`postEnvelope`）：默认带 `Accept: application/json`、`Content-Type: application/json`。有 `token` 时写 `X-Kg-Session-Id: <token>`；有 `t1` 时写 `t1: <t1>`；有 `sessionId` 时写 `X-Kg-Session-Id: <sessionId>`（覆盖 `token`）。响应含 `x-kg-session-id` 头时自动更新内存会话。清除会话后旧请求不能再回写该头或继续重试。
 - **站外请求**（`getRaw`、`getRawEnvelope`）：不附带酷狗鉴权头，不更新站内会话。
 - **解包约定**：`get` / `post` / `getRaw` 自动解包顶层 `data`（当 `data != null`）；需要外层状态码、错误码或分页总数时使用 `getEnvelope` / `postEnvelope` / `getRawEnvelope`。非 2xx 抛 `ApiException`；空响应返回 `null`；非 JSON 文本原样返回字符串。
-- **重试约定**：默认在 HTTP `>= 500` 或 `http.ClientException` 时指数退避重试 2 次（500ms、1000ms，共 3 次尝试）；4xx、`FormatException`、`TimeoutException` 不重试。**所有歌单写接口强制 `postEnvelope(retry: false)` 禁用重试**。
+- **重试约定**：默认在 HTTP `>= 500` 或 `http.ClientException` 时退避重试 2 次（分别等待 500ms、1000ms，每次另加 0–149ms 随机延迟）；4xx、`FormatException`、`TimeoutException` 不重试。**所有歌单写接口强制 `postEnvelope(retry: false)` 禁用重试**。
 - **请求时限**　普通请求每次尝试默认 15 秒，包含读取响应体。到期后主动取消传输，提示超时，不追加重试。外部歌单解析保留 2 分钟时限。歌单写入不设客户端截止时间，等待服务端结果。业务层可另设更短的等待时限。
 
 ---
@@ -48,7 +48,7 @@
 | `dailyVip` | GET | `/youth/day/vip` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `upgradeVipReward` | GET | `/youth/day/vip/upgrade` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `latestListenSongs` | POST | `/lastest/songs/listen` | query: `pagesize` | 2 | 读取 `data` 作为无本地队列时的兜底，退出登录后丢弃在途响应 | [main.dart](../../lib/main.dart) |
-| `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 2 | 拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
+| `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 0 | 查询和上报各限时 10 秒。失败后播放器延后下次同步。拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
 | `latestAppVersion` | GET | `/mobile/app/versions/latest` | query: `platform`（`android`/`ios`/`hm`） | 2 | 解析 `AppVersionInfo` | [AppUpdateService](../../lib/services/app_update_service.dart) |
 
 ### 2.2 发现、推荐、榜单与电台
@@ -84,7 +84,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `userPlaylistsAll` | GET × N | `/user/playlist` | `page`(1..10), `pagesize`(100) | 2 | 缓存 `cache_user_playlists_<uid>`（TTL 24h）及旧偏好键；[AuthController](../../lib/controllers/auth_controller.dart) |
 | `playlistInfo` | GET | `/playlist/detail` | `ids` | 2 | 缓存 `cache_playlist_<id>`（TTL 24h）；[PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
-| `playlistSongPage` / `playlistSongs` | GET | `/playlist/track/all` | `id`, `page`, `pagesize`（全量拉取每页 200） | 2 | 缓存 `cache_playlist_<id>` / `_full`（TTL 24h）；歌单页、播放恢复、收藏同步、导入去重（30s 超时） |
+| `playlistSongPage` / `playlistSongs` | GET | `/playlist/track/all` | `id`, `page`, `pagesize`（全量拉取每页 200，最多 100 页，重复页或未完成时抛出异常） | 2 | 缓存 `cache_playlist_<id>` / `_full`（TTL 24h）；歌单页、播放恢复、收藏同步、导入去重（30s 超时） |
 | `playlistSongsForExport` | GET × N | `/playlist/track/all` | 每页 200；多页时末次复查 `page=1, pagesize=1` | 2 | 严格核对 `status`、`error_code`、`count`、`begin_idx` 与 `list_ver`，防止导出中途歌单变更 |
 | `similarPlaylists` | GET | `/playlist/similar` | `ids` | 2 | [PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
 | `parseExternalPlaylist`（非 QQ） | POST | `/playlist/external/parse` | body: `sourceText` | 2 | 网易云及其他链接走服务端解析；[ImportPlaylistSheet](../../lib/ui/widgets/import_playlist_sheet.dart)（总超时 2m） |
@@ -104,7 +104,7 @@
 | --- | --- | --- | --- | --- |
 | `searchHotKeywords` / `searchSuggest` | GET | `/search/hot`、`/search/suggest` | 无 / `keywords` | 无缓存；[SearchPage](../../lib/ui/pages/search_page.dart) |
 | `searchSongs` / `searchAlbums` | GET | `/search` | `keywords`, `page`, `pagesize`, `type`（`song`/`album`） | 无缓存；搜索页、歌手反查、歌单导入、本地歌词匹配（10s 超时）、深链 |
-| `songUrl` | GET | `/song/url` | `hash`, `quality`(`128`/`320`/`flac`), `free_part: false`；非 `hashOnly` 时附 `album_id` 及纯数字 `album_audio_id` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
+| `songUrl` | GET | `/song/url` | `hash`, `quality`(`128`/`320`/`flac`), `free_part: false`；优先使用对应的 SQ/HQ 或分档 Hash，空地址或音质不符时再用原 Hash 请求同档，20028 停止并提示验证；非 `hashOnly` 时附 `album_id` 及纯数字 `album_audio_id` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
 | `cloudDrive` / `cloudSongUrl` | GET | `/user/cloud`、`/user/cloud/url` | 分页参数 / `hash`, `album_audio_id`, `audio_id`, `name` | 无缓存；[CloudDrivePage](../../lib/ui/pages/cloud_drive_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
 | `lyrics`（酷狗路径） | GET | `/search/lyric` → `/lyric` | 先按 `hash`（失败改按关键词）检索候选，再取 `fmt=krc`（回退 `lrc`）`decode=true` | 播放缓存 `cache_lyric_<hash>`（TTL 30 天）；本地匹配缓存 `cache_local_lyric_v1_<path>`（按文件签名失效）；[PlayerController](../../lib/controllers/player_controller.dart)、[LocalLyricsService](../../lib/services/local_lyrics_service.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（8s 超时） |
 

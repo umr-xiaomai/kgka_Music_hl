@@ -31,6 +31,14 @@ class _Api extends Fake implements MusicApi {
   }) async => const [];
 
   @override
+  Future<SongPage> artistAudiosPage(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    String sort = 'hot',
+  }) async => const SongPage(songs: [], rawItemCount: 0);
+
+  @override
   Future<ArtistAlbumPage> artistAlbumsPage(
     String id, {
     int page = 1,
@@ -106,6 +114,11 @@ class _RaceApi extends Fake implements MusicApi {
 class _Auth extends Fake implements AuthController {}
 
 class _Player extends ChangeNotifier implements PlayerController {
+  @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+
   @override
   bool get isPlaying => false;
 

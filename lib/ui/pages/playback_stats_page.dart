@@ -53,10 +53,15 @@ class _PlaybackStatsPageState extends State<PlaybackStatsPage> {
         );
       },
     );
-    if (confirmed != true) return;
-    await widget.player.clearPlaybackStats();
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.player.clearPlaybackStats();
+    } catch (_) {
+      Toast.error('未能清空播放统计');
+      return;
+    }
     Toast.success('已清空播放统计');
-    _reload();
+    if (mounted) _reload();
   }
 
   @override
@@ -174,40 +179,48 @@ class _StatsContent extends StatelessWidget {
             ),
           ],
         ),
-        if (stats.topArtists.isNotEmpty) ...[
-          const SizedBox(height: 24),
-          _SectionHeader(title: '最常听歌手 Top 10'),
-          const SizedBox(height: 8),
-          _StatsCard(
-            children: [
-              for (var i = 0; i < stats.topArtists.length; i++) ...[
-                if (i > 0) const _StatsDivider(),
-                _RankRow(
-                  rank: i + 1,
-                  title: stats.topArtists[i].key,
-                  count: stats.topArtists[i].value,
-                ),
+        ...() {
+          final topArtists = stats.topArtists;
+          if (topArtists.isEmpty) return const <Widget>[];
+          return <Widget>[
+            const SizedBox(height: 24),
+            _SectionHeader(title: '最常听歌手 Top 10'),
+            const SizedBox(height: 8),
+            _StatsCard(
+              children: [
+                for (var i = 0; i < topArtists.length; i++) ...[
+                  if (i > 0) const _StatsDivider(),
+                  _RankRow(
+                    rank: i + 1,
+                    title: topArtists[i].key,
+                    count: topArtists[i].value,
+                  ),
+                ],
               ],
-            ],
-          ),
-        ],
-        if (stats.topSongs.isNotEmpty) ...[
-          const SizedBox(height: 24),
-          _SectionHeader(title: '最常听歌曲 Top 10'),
-          const SizedBox(height: 8),
-          _StatsCard(
-            children: [
-              for (var i = 0; i < stats.topSongs.length; i++) ...[
-                if (i > 0) const _StatsDivider(),
-                _RankRow(
-                  rank: i + 1,
-                  title: stats.topSongs[i].key,
-                  count: stats.topSongs[i].value,
-                ),
+            ),
+          ];
+        }(),
+        ...() {
+          final topSongs = stats.topSongs;
+          if (topSongs.isEmpty) return const <Widget>[];
+          return <Widget>[
+            const SizedBox(height: 24),
+            _SectionHeader(title: '最常听歌曲 Top 10'),
+            const SizedBox(height: 8),
+            _StatsCard(
+              children: [
+                for (var i = 0; i < topSongs.length; i++) ...[
+                  if (i > 0) const _StatsDivider(),
+                  _RankRow(
+                    rank: i + 1,
+                    title: topSongs[i].key,
+                    count: topSongs[i].value,
+                  ),
+                ],
               ],
-            ],
-          ),
-        ],
+            ),
+          ];
+        }(),
       ],
     );
   }

@@ -8,7 +8,7 @@
 PRODUCT_NAME = KA Music
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.example.kgkaMusicHl
+PRODUCT_BUNDLE_IDENTIFIER = com.hoilai.mm.music
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.example. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 KA Music. All rights reserved.
