@@ -6,6 +6,11 @@ import 'package:kgka_music_hl/services/playback_guard.dart';
 
 class IdlePlayer extends Fake implements PlayerController {
   @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+
+  @override
   Song? get currentSong => null;
 
   @override

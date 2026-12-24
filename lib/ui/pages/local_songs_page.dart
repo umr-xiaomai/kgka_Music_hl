@@ -15,6 +15,7 @@ import '../widgets/toast.dart';
 import '../widgets/artwork.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/status_bar_overlay.dart';
 
 class LocalSongsPage extends StatefulWidget {
@@ -751,12 +752,17 @@ class _LocalSongTile extends StatelessWidget {
           )
         : null;
     final artwork = Artwork(url: song.coverUrl, size: 44);
-    return ValueListenableBuilder<PlaybackTrackState>(
-      valueListenable: player.playbackTrackNotifier,
-      child: artwork,
-      builder: (context, track, cachedArtwork) {
+    return ListenableSelector<({bool isCurrent, bool isPlaying})>(
+      listenable: player.playbackTrackNotifier,
+      selector: () {
+        final track = player.playbackTrackNotifier.value;
         final isCurrent = track.key == key;
-        final isPlaying = isCurrent && track.isPlaying;
+        return (isCurrent: isCurrent, isPlaying: isCurrent && track.isPlaying);
+      },
+      child: artwork,
+      builder: (context, state, cachedArtwork) {
+        final isCurrent = state.isCurrent;
+        final isPlaying = state.isPlaying;
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 8,

@@ -126,6 +126,129 @@ void main() {
   }
 
   final view = find.byType(BlurredLyricView);
+  testWidgets('播放追上预选双语长句时，正文与高亮的字号、换行保持一致', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    player.lyrics = List.generate(
+      12,
+      (i) => LyricLine(
+        time: Duration(seconds: i * 3),
+        text: i == 4
+            ? "Samsara is over we're ready for the new life"
+            : 'Line $i',
+        translation: '第 $i 句',
+      ),
+    );
+    await player.seek(const Duration(milliseconds: 11700));
+    await swipe(tester, -310);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    player.isPlaying = true;
+    player.notifyListeners();
+    await tester.pump();
+    await tester.drag(view, const Offset(0, -124));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(controller.selectedIndexNotifier.value, 4);
+    expect(controller.activeIndexNotifiter.value, 3);
+
+    player.position = const Duration(seconds: 12);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.activeIndexNotifiter.value, 4);
+    expect(controller.isSelectingNotifier.value, isTrue);
+    expect(controller.selectedIndexNotifier.value, 4);
+    final layer = find.descendant(
+      of: view,
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is LyricPainter,
+      ),
+    );
+    final paint = tester.widget<CustomPaint>(layer).painter! as LyricPainter;
+    final metric = paint.layout.metrics[4];
+    expect(metric.activeHeight, greaterThan(metric.height));
+    final canvas = TestRecordingCanvas();
+    paint.paint(canvas, tester.getSize(layer));
+    final paragraphs = [
+      for (final call in canvas.invocations)
+        if (call.invocation.memberName == #drawParagraph)
+          call.invocation.positionalArguments.first as ui.Paragraph,
+    ];
+    expect(paragraphs.first.height, metric.activeTextPainter.height);
+    player.isPlaying = false;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('竖屏双语长句换行后高亮连续，切句与暂停缩放保持定位', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    const text = 'one two three four five six seven eight nine';
+    player.lyrics = List.generate(12, (i) {
+      final time = Duration(seconds: i * 3);
+      return LyricLine(
+        time: time,
+        text: text,
+        translation: '第 $i 句',
+        words: [
+          LyricWord(
+            text: text,
+            time: time,
+            duration: const Duration(seconds: 3),
+          ),
+        ],
+      );
+    });
+    await player.seek(const Duration(seconds: 9));
+    await swipe(tester, -310);
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    final state = tester.state(view) as dynamic;
+    expect(state.layout.metrics[3].activeMetrics.length, greaterThan(1));
+    final double width = state.layout.metrics[3].words.first.highlightWidth;
+    expect(width, greaterThan(0));
+
+    player.isPlaying = true;
+    player.notifyListeners();
+    await tester.pump();
+    for (var step = 1; step <= 12; step++) {
+      player.position = Duration(milliseconds: 9000 + step * 250);
+      await tester.pump(const Duration(milliseconds: 250));
+      if (step < 12) {
+        expect(controller.activeIndexNotifiter.value, 3);
+        expect(
+          state.activeHighlightWidthNotifier.value,
+          closeTo(width * step / 12, .1),
+        );
+      }
+    }
+    expect(controller.activeIndexNotifiter.value, 4);
+    final double before = state.scrollY;
+    for (var frame = 1; frame <= 32; frame++) {
+      player.position = Duration(milliseconds: 12000 + frame * 16);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.activeIndexNotifiter.value, 4);
+      expect(
+        state.activeHighlightWidthNotifier.value,
+        closeTo(width * frame * 16 / 3000, .1),
+      );
+    }
+    expect(state.scrollY, greaterThan(before));
+    player.isPlaying = false;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    final position = player.position;
+    await tester.drag(view, const Offset(0, -310));
+    await tester.pumpAndSettle();
+    final selected = controller.selectedIndexNotifier.value;
+    expect(selected, greaterThan(4));
+    await tester.tap(find.byTooltip('放大歌词'));
+    await tester.pumpAndSettle();
+    expect(controller.selectedIndexNotifier.value, selected);
+    await tester.tap(find.byTooltip('回到当前歌词'));
+    await tester.pumpAndSettle();
+    expect(controller.isSelectingNotifier.value, isFalse);
+    expect(controller.activeIndexNotifiter.value, 4);
+    expect(player.position, position);
+    expect(player.isPlaying, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('暂停时调整补偿，封面和歌词页同步换行且不改变播放进度', (tester) async {
     final player = await openPlayer(tester);
     const position = Duration(milliseconds: 30100);
@@ -315,17 +438,250 @@ void main() {
   final cover = find.byWidgetPredicate(
     (w) => w is Hero && w.tag == 'player_cover',
   );
+  for (final size in [const Size(360, 784), const Size(360, 640)]) {
+    testWidgets('切歌准备、暂无歌词和歌词到达时封面位置与大小稳定 $size', (tester) async {
+      final player = await openPlayer(tester, size: size);
+      final bounds = tester.getRect(cover);
+      player.currentSong = const Song(
+        id: 'next',
+        hash: 'next',
+        title: '下一曲',
+        artist: '歌手',
+      );
+      player.lyrics = const [];
+      player.isPreparing = true;
+      player.notifyListeners();
+      await tester.pump();
+      expect(find.text('歌词加载中...'), findsOneWidget);
+      expect(tester.getRect(cover), bounds);
+
+      player.isPreparing = false;
+      player.isPlaying = true;
+      player.notifyListeners();
+      await tester.pump();
+      expect(find.text('暂无歌词'), findsWidgets);
+      expect(tester.getRect(cover), bounds);
+
+      player.lyrics = [LyricLine(time: Duration.zero, text: '晚风')];
+      player.notifyListeners();
+      await tester.pump();
+      expect(tester.getRect(cover), bounds);
+      player.isPlaying = false;
+      player.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(tester.getRect(cover), bounds);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('主歌词与副行靠封面左边缘对齐，超宽歌词从行首滚动', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    const long = '沿着街角走向下一站等月光把远方的树影点亮';
+    player.lyrics = [
+      LyricLine(time: Duration.zero, text: '晚风', translation: 'Evening breeze'),
+      LyricLine(time: const Duration(seconds: 3), text: long),
+      LyricLine(time: const Duration(seconds: 6), text: '下一句'),
+    ];
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+    final left = tester.getTopLeft(cover).dx;
+    expect(tester.getTopLeft(find.text('晚风')).dx, closeTo(left, .1));
+    expect(
+      tester.getTopLeft(find.text('Evening breeze')).dx,
+      closeTo(left, .1),
+    );
+    await player.seek(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text(long)).dx, closeTo(left, .1));
+    expect(tester.getTopLeft(find.text('下一句')).dx, closeTo(left, .1));
+
+    tester.view.physicalSize = const Size(420, 580);
+    await tester.pumpAndSettle();
+    final resizedLeft = tester.getTopLeft(cover).dx;
+    expect(tester.getTopLeft(find.text(long)).dx, closeTo(resizedLeft, .1));
+    expect(tester.getTopLeft(find.text('下一句')).dx, closeTo(resizedLeft, .1));
+    player.isPlaying = true;
+    player.notifyListeners();
+    await tester.pump();
+    player.position = const Duration(milliseconds: 4500);
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(tester.getTopLeft(find.text(long)).dx, lessThan(resizedLeft));
+    player.position = const Duration(milliseconds: 5800);
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(
+      tester.getTopRight(find.text(long)).dx,
+      closeTo(tester.getTopRight(cover).dx, .1),
+    );
+    player.isPlaying = false;
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('封面长句跟随补偿后的进度，暂停、回拖、换句不沿用旧位置', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    const long = '一二三四五六七八九十一二三四五六七八九十';
+    const translation = 'A long translation that also exceeds the cover width';
+    player.lyrics = const [
+      LyricLine(
+        time: Duration.zero,
+        text: long,
+        translation: translation,
+        duration: Duration(seconds: 6),
+      ),
+      LyricLine(time: Duration(seconds: 2), text: '短句'),
+    ];
+    await player.setLyricOffsetMs(500);
+    await player.seek(const Duration(milliseconds: 2350));
+    await tester.pumpAndSettle();
+    final bounds = tester.getRect(cover);
+    for (final text in [long, translation]) {
+      expect(tester.getTopRight(find.text(text)).dx, closeTo(bounds.right, .1));
+    }
+    await player.seek(const Duration(milliseconds: 1500));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text(long)).dx, closeTo(bounds.center.dx, .1));
+    await tester.pump(const Duration(seconds: 4));
+    expect(tester.getCenter(find.text(long)).dx, closeTo(bounds.center.dx, .1));
+    await player.seek(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text(long)).dx, closeTo(bounds.left, .1));
+    await player.seek(const Duration(milliseconds: 2500));
+    await tester.pumpAndSettle();
+    expect(find.text(long), findsNothing);
+    expect(tester.getTopLeft(find.text('短句')).dx, closeTo(bounds.left, .1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('封面逐字长句跟随快唱、停顿和末词，回拖后回到行首', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    const first = '一二三四五六七八九十一二三四五六七八九十';
+    const last = '一二三四五六七八九十';
+    player.lyrics = const [
+      LyricLine(
+        time: Duration.zero,
+        text: first + last,
+        words: [
+          LyricWord(
+            text: first,
+            time: Duration.zero,
+            duration: Duration(seconds: 1),
+          ),
+          LyricWord(
+            text: last,
+            time: Duration(seconds: 3),
+            duration: Duration(seconds: 1),
+          ),
+        ],
+      ),
+      LyricLine(time: Duration(seconds: 4), text: '下一句'),
+    ];
+    Future<double> scrollAt(int ms) async {
+      await player.seek(Duration(milliseconds: ms));
+      await tester.pumpAndSettle();
+      final preview = find
+          .ancestor(of: find.text('下一句'), matching: find.byType(Column))
+          .first;
+      final layer = find.descendant(
+        of: preview,
+        matching: find.byType(CustomPaint),
+      );
+      final canvas = TestRecordingCanvas();
+      final size = tester.getSize(layer);
+      expect(size.width, closeTo(tester.getSize(cover).width, .1));
+      tester.widget<CustomPaint>(layer).painter!.paint(canvas, size);
+      final calls = canvas.invocations.map((call) => call.invocation);
+      final dx =
+          calls
+                  .firstWhere((call) => call.memberName == #translate)
+                  .positionalArguments
+                  .first
+              as double;
+      final paragraph =
+          calls
+                  .firstWhere((call) => call.memberName == #drawParagraph)
+                  .positionalArguments
+                  .first
+              as ui.Paragraph;
+      return -dx / (paragraph.longestLine - size.width);
+    }
+
+    final fast = await scrollAt(1000);
+    expect(fast, greaterThan(.5));
+    expect(await scrollAt(2900), closeTo(fast, .001));
+    expect(await scrollAt(3900), closeTo(1, .001));
+    expect(await scrollAt(0), closeTo(0, .001));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  void expectLyricInsets(WidgetTester tester, double width, double inset) {
+    final layers = find.descendant(
+      of: view,
+      matching: find.byType(CustomPaint),
+    );
+    expect(layers, findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      final rect = tester.getRect(layers.at(i));
+      expect(rect.left, closeTo(inset, .1));
+      expect(rect.right, closeTo(width - inset, .1));
+    }
+  }
+
+  for (final (platform, size, coverWidth) in [
+    (TargetPlatform.android, const Size(800, 1280), 400.0),
+    (TargetPlatform.iOS, const Size(768, 1024), 400.0),
+    (TargetPlatform.macOS, const Size(840, 1050), 400.0),
+    (TargetPlatform.windows, const Size(480, 920), 355.2),
+    (TargetPlatform.linux, const Size(800, 1000), 400.0),
+  ]) {
+    testWidgets('平板及桌面竖窗保留原版歌词边距 $platform $size', (tester) async {
+      await openPlayer(tester, size: size);
+      expect(tester.getSize(cover).width, closeTo(coverWidth, .1));
+      for (final line in ['Line 0', 'Line 1']) {
+        final label = find.text(line);
+        expect(tester.getTopLeft(label).dx, closeTo(28, .1));
+        final viewport = find.ancestor(
+          of: label,
+          matching: find.byWidgetPredicate(
+            (w) => w is Flow && w.clipBehavior != Clip.none,
+          ),
+        ).first;
+        expect(tester.getSize(viewport).width, closeTo(size.width - 56, .1));
+      }
+      await swipe(tester, -size.width * .8);
+      expectLyricInsets(tester, size.width, 40);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  testWidgets('竖屏窗口跨越平板分界时两页同步切换宽度', (tester) async {
+    await openPlayer(tester, size: const Size(599, 1000));
+    expect(
+      tester.getTopLeft(find.text('Line 0')).dx,
+      tester.getTopLeft(cover).dx,
+    );
+    await swipe(tester, -480);
+    expectLyricInsets(tester, 599, 599 * .075);
+    tester.view.physicalSize = const Size(600, 1000);
+    await tester.pumpAndSettle();
+    expectLyricInsets(tester, 600, 40);
+    await swipe(tester, 480);
+    expect(tester.getTopLeft(find.text('Line 0')).dx, closeTo(28, .1));
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(cover).width, closeTo(312, .1));
+    expect(tester.getTopLeft(find.text('Line 0')).dx, closeTo(39, .1));
+    await swipe(tester, -320);
+    expectLyricInsets(tester, 390, 390 * .075);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final size in [
     const Size(360, 784),
     const Size(360, 800),
     const Size(412, 915),
     const Size(448, 997),
   ]) {
-    testWidgets('长屏封面、评论对齐和播控位置 $size', (tester) async {
+    testWidgets('长屏封面、评论、播控及第二页歌词排版 $size', (tester) async {
       await openPlayer(tester, size: size);
       final artwork = tester.getSize(cover);
       expect(artwork.height, artwork.width);
-      expect(artwork.width / size.width, inInclusiveRange(.72, .76));
+      expect(artwork.width, closeTo(size.width * .8, .1));
+      expect(tester.getTopLeft(cover).dx, closeTo(size.width * .1, .1));
       final play = tester.getCenter(find.byTooltip('播放').first);
       expect(play.dy / size.height, inInclusiveRange(.81, .90));
       // 评论按钮紧贴进度条上方且与进度条右缘对齐，无多余中段空档。
@@ -333,7 +689,12 @@ void main() {
       final sliderRect = tester.getRect(find.byType(Slider).first);
       expect(sliderRect.top - commentRect.bottom, lessThan(24));
       expect((commentRect.right - sliderRect.right).abs(), lessThan(8));
-    });
+
+      await swipe(tester, -size.width * .8);
+      expectLyricInsets(tester, size.width, size.width * .075);
+      expect(find.byTooltip('放大歌词').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('继续播放').hitTestable(), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 
   for (final size in [const Size(320, 568), const Size(240, 240)]) {

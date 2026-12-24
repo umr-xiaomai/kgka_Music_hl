@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lyric/flutter_lyric.dart' as fl;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -22,6 +24,7 @@ import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/cover_service.dart';
 import 'package:kgka_music_hl/services/download_metadata_writer.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/lyric_converter.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/netease_image_provider.dart';
@@ -29,8 +32,11 @@ import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:kgka_music_hl/services/super_lyric_service.dart';
 import 'package:kgka_music_hl/services/widget_sync_service.dart';
+import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
+import 'package:kgka_music_hl/ui/widgets/favorite_button.dart';
 import 'package:kgka_music_hl/ui/widgets/marquee_text.dart';
 import 'package:kgka_music_hl/ui/widgets/scroll_to_top_button.dart';
+import 'package:kgka_music_hl/ui/widgets/state_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
@@ -348,8 +354,9 @@ void main() {
       const channel = MethodChannel(WidgetSyncService.channelName);
       final calls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'hasWidgets') return true;
         calls.add(call.method);
-        return null;
+        return true;
       });
       final player = _WidgetSyncPlayer()..setSong(songA);
       final auth = _WidgetSyncAuth();
@@ -406,7 +413,8 @@ void main() {
         expect(wholeNotifies, 1);
         await tester.pump(const Duration(seconds: 3));
         expect(wholeNotifies, 1);
-        expect(timerTicks, greaterThanOrEqualTo(3));
+        expect(timerTicks, 4); // 初始值及三次逐秒更新。
+        expect(rig.player.sleepTimerRemaining, const Duration(seconds: 27));
 
         // 2. 拖动进度条：仅进入 scrubbing 态触发 1 次，后续连续拖动只推 positionNotifier
         rig.player.duration = const Duration(minutes: 3);
@@ -1189,5 +1197,325 @@ void main() {
       theme.dispose();
       expect(ThemeController.maybeInstance, isNull);
     });
+
+    test('运行时 Logo 与高清母版分离且已移除无引用依赖 liquid_glass_easy', () async {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(pubspec, isNot(contains('liquid_glass_easy')));
+      expect(pubspec, contains('lib/assets/logo_app.png'));
+      expect(pubspec, isNot(contains('- lib/assets/logo.png')));
+
+      final master = File('lib/assets/logo.png');
+      final runtime = File('lib/assets/logo_app.png');
+      expect(master.existsSync(), isTrue);
+      expect(runtime.existsSync(), isTrue);
+      expect(runtime.lengthSync(), lessThan(200 * 1024));
+      expect(runtime.lengthSync(), lessThan(master.lengthSync() ~/ 5));
+
+      final bytes = await runtime.readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      try {
+        expect(frame.image.width, 256);
+        expect(frame.image.height, 256);
+      } finally {
+        frame.image.dispose();
+        codec.dispose();
+      }
+    });
+
+    testWidgets('ListenableSelector 与 FavoriteIconButton 过滤无关状态广播，仅重建受影响项', (tester) async {
+      final auth = _SelectiveAuth();
+      addTearDown(auth.dispose);
+      var songABuilds = 0;
+      var songBBuilds = 0;
+      var unrelatedBuilds = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ListenableSelector<bool>(
+                  listenable: auth,
+                  selector: () => auth.isLoggedIn,
+                  builder: (context, loggedIn, _) {
+                    unrelatedBuilds++;
+                    return Text('logged=$loggedIn');
+                  },
+                ),
+                ListenableSelector<({bool liked, bool enabled})>(
+                  listenable: auth,
+                  selector: () => (
+                    liked: auth.isLiked(songA),
+                    enabled: !auth.isLikePending(songA),
+                  ),
+                  builder: (context, _, _) {
+                    songABuilds++;
+                    return FavoriteIconButton(song: songA, auth: auth);
+                  },
+                ),
+                ListenableSelector<({bool liked, bool enabled})>(
+                  listenable: auth,
+                  selector: () => (
+                    liked: auth.isLiked(songB),
+                    enabled: !auth.isLikePending(songB),
+                  ),
+                  builder: (context, _, _) {
+                    songBBuilds++;
+                    return FavoriteIconButton(song: songB, auth: auth);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(unrelatedBuilds, 1);
+      expect(songABuilds, 1);
+      expect(songBBuilds, 1);
+
+      // 只切换 songA 收藏：songB 与登录门禁均不应重建
+      auth.toggleMockLike(songA);
+      await tester.pump();
+      expect(songABuilds, 2);
+      expect(songBBuilds, 1);
+      expect(unrelatedBuilds, 1);
+
+      // 无关 auth 广播：三者均不重建
+      auth.bumpUnrelated();
+      await tester.pump();
+      expect(songABuilds, 2);
+      expect(songBBuilds, 1);
+      expect(unrelatedBuilds, 1);
+    });
+
+    testWidgets('TickerMode 关闭时不可见页暂停高频刷新，恢复可见立即同步最新值', (tester) async {
+      final position = ValueNotifier<int>(0);
+      final visible = ValueNotifier<bool>(true);
+      addTearDown(position.dispose);
+      addTearDown(visible.dispose);
+
+      var builderBuilds = 0;
+      var selectorBuilds = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (context, enabled, _) => TickerMode(
+              enabled: enabled,
+              child: Column(
+                children: [
+                  TickerAwareListenableBuilder(
+                    listenable: position,
+                    builder: (context, _) {
+                      builderBuilds++;
+                      return Text('pos=${position.value}');
+                    },
+                  ),
+                  ListenableSelector<int>(
+                    listenable: position,
+                    selector: () => position.value,
+                    builder: (context, v, _) {
+                      selectorBuilds++;
+                      return Text('sel=$v');
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(builderBuilds, 1);
+      expect(selectorBuilds, 1);
+
+      // 可见期间正常响应
+      position.value = 1;
+      await tester.pump();
+      expect(builderBuilds, 2);
+      expect(selectorBuilds, 2);
+
+      // 被遮挡（TickerMode=false）后连续 20 次高频进度变化均不触发重建
+      visible.value = false;
+      await tester.pump();
+      final pausedBuilderBuilds = builderBuilds;
+      final pausedSelectorBuilds = selectorBuilds;
+      for (var i = 2; i <= 21; i++) {
+        position.value = i;
+        await tester.pump();
+      }
+      expect(builderBuilds, pausedBuilderBuilds);
+      expect(selectorBuilds, pausedSelectorBuilds);
+
+      // 恢复可见后立即显示最新值 21
+      visible.value = true;
+      await tester.pump();
+      expect(find.text('pos=21'), findsOneWidget);
+      expect(find.text('sel=21'), findsOneWidget);
+    });
+
+    testWidgets(
+      'BlurredLyricView 逐字高亮推进不触发静态层重绘与组件重建，滚动期间命中模糊位图缓存且卸载安全释放',
+      (tester) async {
+        final controller = fl.LyricController();
+        addTearDown(controller.dispose);
+
+        final lyrics = List.generate(14, (i) {
+          final start = Duration(seconds: i * 4);
+          return LyricLine(
+            time: start,
+            text: '第 ${i + 1} 句逐字高亮与远端模糊测试歌词',
+            translation: 'Line ${i + 1} translated subtitle',
+            words: [
+              LyricWord(
+                text: '第 ${i + 1} 句',
+                time: start,
+                duration: const Duration(milliseconds: 1200),
+              ),
+              LyricWord(
+                text: '逐字高亮',
+                time: start + const Duration(milliseconds: 1200),
+                duration: const Duration(milliseconds: 1400),
+              ),
+              LyricWord(
+                text: '与远端模糊测试歌词',
+                time: start + const Duration(milliseconds: 2600),
+                duration: const Duration(milliseconds: 1400),
+              ),
+            ],
+          );
+        });
+        controller.loadLyricModel(
+          convertToFlutterLyricModel(lyrics, showTranslation: true),
+        );
+
+        var staticPaints = 0;
+        var activePaints = 0;
+        var blurCacheHits = 0;
+        var blurCreates = 0;
+        BlurredLyricView.debugOnStaticPaint = () => staticPaints++;
+        BlurredLyricView.debugOnActivePaint = () => activePaints++;
+        BlurredLyricView.debugOnBlurCacheHit = () => blurCacheHits++;
+        BlurredLyricView.debugOnBlurCacheCreate = () => blurCreates++;
+        addTearDown(() {
+          BlurredLyricView.debugOnStaticPaint = null;
+          BlurredLyricView.debugOnActivePaint = null;
+          BlurredLyricView.debugOnBlurCacheHit = null;
+          BlurredLyricView.debugOnBlurCacheCreate = null;
+        });
+
+        final style = fl.LyricStyles.default1.copyWith(
+          textStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.42),
+            fontSize: 24,
+            height: 1.24,
+          ),
+          activeStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.55),
+            fontSize: 30,
+            height: 1.24,
+          ),
+          translationStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.40),
+            fontSize: 16,
+            height: 1.3,
+          ),
+          translationActiveColor: Colors.white.withValues(alpha: 0.95),
+          fadeRange: fl.FadeRange(top: 40, bottom: 40),
+          activeHighlightColor: Colors.white,
+          enableSwitchAnimation: true,
+          scrollDuration: const Duration(milliseconds: 480),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 700,
+                child: BlurredLyricView(
+                  controller: controller,
+                  playing: true,
+                  style: style,
+                  maxBlurSigma: 2.2,
+                  blurStep: 0.45,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final paintsBefore = tester
+            .widgetList<CustomPaint>(
+              find.descendant(
+                of: find.byType(BlurredLyricView),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .toList();
+        expect(paintsBefore, hasLength(2));
+
+        // 在同一句内连续推进 20 帧逐字进度：仅活跃层重绘，静态层零重绘且 CustomPaint 不重建。
+        final staticBefore = staticPaints;
+        final activeBefore = activePaints;
+        for (var step = 1; step <= 20; step++) {
+          controller.setProgress(Duration(milliseconds: step * 150));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final paintsAfter = tester
+            .widgetList<CustomPaint>(
+              find.descendant(
+                of: find.byType(BlurredLyricView),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .toList();
+        expect(staticPaints, staticBefore);
+        expect(activePaints, greaterThan(activeBefore));
+        expect(identical(paintsBefore[0], paintsAfter[0]), isTrue);
+        expect(identical(paintsBefore[1], paintsAfter[1]), isTrue);
+
+        // 切至第 5 句触发 480ms 滚动动画：后续滚动帧命中模糊行位图缓存。
+        blurCacheHits = 0;
+        blurCreates = 0;
+        controller.setProgress(const Duration(seconds: 20, milliseconds: 200));
+        for (var frame = 0; frame < 15; frame++) {
+          final before = blurCreates;
+          await tester.pump(const Duration(milliseconds: 32));
+          expect(blurCreates - before, lessThanOrEqualTo(1));
+        }
+        expect(blurCreates, greaterThan(1));
+        expect(blurCacheHits, greaterThan(0));
+
+        // 卸载组件安全释放所有缓存的 ui.Image 与 TextPainter，无异常。
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
   });
+}
+
+class _SelectiveAuth extends Fake with ChangeNotifier implements AuthController {
+  final Set<String> _liked = {};
+
+  @override
+  bool get isLoggedIn => true;
+
+  @override
+  bool isLiked(Song song) => _liked.contains(song.hash);
+
+  @override
+  bool isLikePending(Song song) => false;
+
+  void toggleMockLike(Song song) {
+    if (!_liked.remove(song.hash)) {
+      _liked.add(song.hash);
+    }
+    notifyListeners();
+  }
+
+  void bumpUnrelated() => notifyListeners();
 }

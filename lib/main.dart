@@ -35,6 +35,7 @@ import 'ui/app_theme.dart';
 import 'ui/pages/app_shell.dart';
 import 'ui/pages/login_page.dart';
 import 'ui/widgets/macos_window_drag_area.dart';
+import 'ui/widgets/state_selector.dart';
 import 'ui/widgets/toast.dart';
 
 Future<void> main() async {
@@ -106,6 +107,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   late final AuthController _auth;
   late final PlayerController _player;
   late final ThemeController _theme;
+  Color? _cachedThemeSeed;
+  bool? _cachedThemeTransparent;
+  ThemeData? _cachedLightTheme;
+  ThemeData? _cachedDarkTheme;
   late final WidgetSyncService _widgetSync;
   late final LocalMusicController _localMusic;
   late final Future<void> _playbackRestored;
@@ -375,6 +380,27 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     }
   }
 
+  void _ensureThemes() {
+    final seed = _theme.seedColor;
+    final transparent = _theme.backgroundEnabled;
+    if (_cachedLightTheme != null &&
+        _cachedDarkTheme != null &&
+        _cachedThemeSeed == seed &&
+        _cachedThemeTransparent == transparent) {
+      return;
+    }
+    _cachedThemeSeed = seed;
+    _cachedThemeTransparent = transparent;
+    _cachedLightTheme = AppTheme.light(
+      seedColor: seed,
+      transparentBackground: transparent,
+    );
+    _cachedDarkTheme = AppTheme.dark(
+      seedColor: seed,
+      transparentBackground: transparent,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _theme.applyOrientations(AdaptiveLayout.isTablet(context));
@@ -382,6 +408,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: _theme,
       builder: (context, _) {
+        _ensureThemes();
         return MaterialApp(
           title: AppConfig.appName,
           debugShowCheckedModeBanner: false,
@@ -391,14 +418,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           scrollBehavior: desktop ? const _AppScrollBehavior() : null,
           themeMode: _theme.themeMode,
-          theme: AppTheme.light(
-            seedColor: _theme.seedColor,
-            transparentBackground: _theme.backgroundEnabled,
-          ),
-          darkTheme: AppTheme.dark(
-            seedColor: _theme.seedColor,
-            transparentBackground: _theme.backgroundEnabled,
-          ),
+          theme: _cachedLightTheme,
+          darkTheme: _cachedDarkTheme,
           builder: (context, child) {
             // 全局字体大小（保留系统无障碍缩放）。
             final baseScale = MediaQuery.textScalerOf(context).scale(1.0);
@@ -429,10 +450,12 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
                   : background,
             );
           },
-          home: AnimatedBuilder(
-            animation: _auth,
-            builder: (context, _) {
-              if (!_auth.isRestoring && !_auth.isLoggedIn) {
+          home: ListenableSelector<bool>(
+            listenable: _auth,
+            pauseWhenTickerDisabled: false,
+            selector: () => !_auth.isRestoring && !_auth.isLoggedIn,
+            builder: (context, showLogin, _) {
+              if (showLogin) {
                 return LoginPage(auth: _auth, api: _api);
               }
 

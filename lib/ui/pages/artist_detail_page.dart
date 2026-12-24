@@ -15,6 +15,7 @@ import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/song_action_sheets.dart';
+import '../widgets/state_selector.dart';
 import '../adaptive_layout.dart';
 import 'artist_albums_page.dart';
 import 'playlist_detail_page.dart';
@@ -346,10 +347,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                         // 底部留白：播放中时为 MiniPlayer 预留空间，
                         // 防止卡片遮挡导致用户点不到最底部的几首歌。
                         SliverToBoxAdapter(
-                          child: AnimatedBuilder(
-                            animation: widget.player,
-                            builder: (context, _) {
-                              final hasSong = widget.player.currentSong != null;
+                          child: ListenableSelector<bool>(
+                            listenable: widget.player.playbackTrackNotifier,
+                            selector: () => widget.player.currentSong != null,
+                            builder: (context, hasSong, _) {
                               return SizedBox(
                                 height: hasSong ? miniPlayerSpace : 0,
                               );
@@ -579,10 +580,16 @@ class _ArtistSongRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
+    final artwork = Artwork(url: song.coverUrl, size: 50, borderRadius: 9);
+    return ListenableSelector<({bool active, bool playing})>(
+      listenable: player.playbackTrackNotifier,
+      selector: () {
         final active = player.currentSong?.hash == song.hash;
+        return (active: active, playing: active && player.isPlaying);
+      },
+      child: artwork,
+      builder: (context, trackState, cachedArtwork) {
+        final active = trackState.active;
         final activeColor = colorScheme.primary;
 
         return InkWell(
@@ -601,7 +608,7 @@ class _ArtistSongRow extends StatelessWidget {
               children: [
                 Stack(
                   children: [
-                    Artwork(url: song.coverUrl, size: 50, borderRadius: 9),
+                    cachedArtwork!,
                     if (active)
                       Positioned(
                         right: 4,
@@ -615,7 +622,7 @@ class _ArtistSongRow extends StatelessWidget {
                             padding: const EdgeInsets.all(3),
                             child: NowPlayingBadge(
                               active: active,
-                              playing: player.isPlaying,
+                              playing: trackState.playing,
                               color: activeColor,
                               size: 14,
                             ),

@@ -41,6 +41,8 @@ class WidgetSyncService {
   bool _pushQueued = false;
   bool _forcePendingPush = false;
   bool _started = false;
+  bool? _hasWidgets;
+  int _presenceRevision = 0;
   String? _lastPushedSignature;
   int? _lastPushedPositionMs;
 
@@ -60,21 +62,88 @@ class WidgetSyncService {
       return;
     }
     _started = true;
+    _hasWidgets = null;
+    _channel.setMethodCallHandler(_handleNativeCall);
     player.addListener(_onSourceChanged);
     auth.addListener(_onSourceChanged);
-    _progressTimer = Timer.periodic(_progressInterval, (_) {
-      if (player.isPlaying) _schedulePush(force: true);
-    });
-    _schedulePush(force: true);
+    unawaited(_probeWidgetPresence());
   }
 
   void dispose() {
     if (!_started) return;
     _started = false;
+    _presenceRevision++;
+    _hasWidgets = null;
+    _channel.setMethodCallHandler(null);
     player.removeListener(_onSourceChanged);
     auth.removeListener(_onSourceChanged);
     _debounce?.cancel();
     _progressTimer?.cancel();
+    _progressTimer = null;
+  }
+
+  Future<void> _probeWidgetPresence() async {
+    final revision = _presenceRevision;
+    bool present = true;
+    try {
+      final result = await _channel.invokeMethod<bool>('hasWidgets');
+      present = result ?? true;
+    } on MissingPluginException {
+      present = true;
+    } catch (_) {
+      present = true;
+    }
+    // 若在探测期间已收到原生推送的 onWidgetsChanged，以最新状态为准。
+    if (_started && revision == _presenceRevision) {
+      _applyWidgetPresence(present);
+    }
+  }
+
+  Future<void> _handleNativeCall(MethodCall call) async {
+    if (!_started) return;
+    if (call.method == 'onWidgetsChanged') {
+      final present = call.arguments == true;
+      _applyWidgetPresence(present);
+    }
+  }
+
+  void _applyWidgetPresence(bool present) {
+    final previous = _hasWidgets;
+    // 快速移除再添加时，原生可能只发来新的 true，旧请求同样失效。
+    _presenceRevision++;
+    _hasWidgets = present;
+    if (!present) {
+      _debounce?.cancel();
+      _debounce = null;
+      _progressTimer?.cancel();
+      _progressTimer = null;
+      _pushQueued = false;
+      _forcePendingPush = false;
+      _lastPushedSignature = null;
+      _lastPushedPositionMs = null;
+      _clearOwnedCover();
+      return;
+    }
+    _progressTimer ??= Timer.periodic(_progressInterval, (_) {
+      if (_hasWidgets == true && player.isPlaying) {
+        _schedulePush(force: true);
+      }
+    });
+    if (previous != true || _pushing) {
+      _schedulePush(force: true);
+    }
+  }
+
+  void _clearOwnedCover() {
+    final old = _coverPath;
+    final owned = _ownsCoverFile;
+    _coverSongKey = null;
+    _coverPath = null;
+    _ownsCoverFile = false;
+    _resetCoverFailure();
+    if (owned && old != null) {
+      unawaited(File(old).delete().then<void>((_) {}, onError: (_) {}));
+    }
   }
 
   String _stateSignature(Song? song, int durationMs, bool liked) {
@@ -96,6 +165,7 @@ class WidgetSyncService {
   }
 
   void _onSourceChanged() {
+    if (_hasWidgets != true) return;
     final song = player.systemMediaSong;
     final durationMs = player.duration.inMilliseconds;
     final liked = song != null && auth.isLiked(song);
@@ -116,18 +186,21 @@ class WidgetSyncService {
   }
 
   void _schedulePush({bool force = false}) {
+    if (_hasWidgets != true) return;
     if (force) _forcePendingPush = true;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 120), _push);
   }
 
   Future<void> _push() async {
+    if (!_started || _hasWidgets != true) return;
     // 切歌瞬间若上一首封面仍在下载，丢弃本次会造成小部件封面/标题停在上一首。
     // 排队标记保证当前完成后立即再推一次。
     if (_pushing) {
       _pushQueued = true;
       return;
     }
+    final revision = _presenceRevision;
     final forced = _forcePendingPush;
     _forcePendingPush = false;
     _pushing = true;
@@ -149,6 +222,10 @@ class WidgetSyncService {
       }
       final coverPath = song == null ? null : await _ensureCover(song);
       if (!_started) return;
+      if (revision != _presenceRevision) {
+        if (_hasWidgets == false) _clearOwnedCover();
+        return;
+      }
       if (!identical(player.systemMediaSong, song)) {
         // 封面准备期间已切歌，放弃推送过期曲目并立即重排最新曲目。
         _pushQueued = true;
@@ -162,7 +239,7 @@ class WidgetSyncService {
       );
       final finalLiked = song != null && auth.isLiked(song);
       final finalSignature = _stateSignature(song, finalDurationMs, finalLiked);
-      await _channel.invokeMethod<void>('update', {
+      final applied = await _channel.invokeMethod<bool>('update', {
         'hasSong': song != null,
         'title': song?.title ?? '',
         'artist': song?.artist ?? '',
@@ -174,6 +251,12 @@ class WidgetSyncService {
         'liked': finalLiked,
         'loggedIn': auth.isLoggedIn,
       });
+      // 移除后重新添加时，旧 update 的结果不能停掉新定时器或覆盖新状态。
+      if (!_started || revision != _presenceRevision) return;
+      if (applied == false) {
+        _applyWidgetPresence(false);
+        return;
+      }
       _lastPushedSignature = finalSignature;
       _lastPushedPositionMs = finalClampedPos;
     } catch (e) {

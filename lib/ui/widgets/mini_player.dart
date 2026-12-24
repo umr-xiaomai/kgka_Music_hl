@@ -10,6 +10,7 @@ import '../design_tokens.dart';
 import '../pages/player_page.dart';
 import 'favorite_button.dart';
 import 'song_artwork.dart';
+import 'state_selector.dart';
 
 /// 全局紧凑迷你播放器。
 ///
@@ -38,9 +39,29 @@ class MiniPlayer extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
+    return ListenableSelector<
+      ({
+        String songKey,
+        bool isPlaying,
+        bool isBuffering,
+        bool isPreparing,
+        bool showFavorite,
+      })?
+    >(
+      listenable: player,
+      selector: () {
+        final song = player.currentSong;
+        if (song == null) return null;
+        return (
+          songKey:
+              '${song.source.name}|${song.id}|${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          isPlaying: player.isPlaying,
+          isBuffering: player.isBuffering,
+          isPreparing: player.isPreparing,
+          showFavorite: player.showMiniPlayerFavorite,
+        );
+      },
+      builder: (context, _, _) {
         final song = player.currentSong;
         if (song == null) {
           return const SizedBox.shrink();
@@ -200,7 +221,7 @@ class MiniPlayer extends StatelessWidget {
                               right: 26,
                               bottom: 3,
                               child: RepaintBoundary(
-                                child: ListenableBuilder(
+                                child: TickerAwareListenableBuilder(
                                   listenable: player.positionNotifier,
                                   builder: (context, _) {
                                     final durationMs =

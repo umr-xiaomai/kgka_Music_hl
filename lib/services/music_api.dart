@@ -780,6 +780,8 @@ class MusicApi {
       title: song.title,
       artist: asString(item['singername']) ?? song.artist,
       hash: song.hash,
+      highHash: song.highHash,
+      losslessHash: song.losslessHash,
       albumId: albumId,
       albumAudioId:
           asString(item['album_audio_id']) ?? song.albumAudioId,
@@ -1118,22 +1120,41 @@ class MusicApi {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
   }) async {
-    // `album_audio_id` 必须是数字 ID；旧缓存里可能残留用 hash 冒充的值，
-    // 直接传给 `/song/url` 会让服务端解析失败、返回空地址，这种情况下
-    // 省略该参数（只带 hash），避免把整首歌的解析都带坏。
-    final json = asMap(
-      await _client.get('/song/url', {
-        'hash': song.hash,
-        'quality': quality.apiValue,
-        if (!hashOnly) ...{
-          'album_id': song.albumId,
-          if (song.hasNumericAlbumAudioId)
-            'album_audio_id': song.albumAudioId,
-        },
-        'free_part': false,
-      }),
-    );
-    return PlayUrl.fromJson(json);
+    final resource = song.resourceHash(quality);
+    Future<PlayUrl> resolve(String hash) async {
+      // `album_audio_id` 必须是数字 ID；旧缓存里可能残留用 hash 冒充的值，
+      // 直接传给 `/song/url` 会让服务端解析失败、返回空地址，这种情况下
+      // 省略该参数（只带 hash），避免把整首歌的解析都带坏。
+      final json = asMap(
+        await _client.get('/song/url', {
+          'hash': hash,
+          'quality': quality.apiValue,
+          if (!hashOnly) ...{
+            'album_id': song.albumId,
+            if (song.hasNumericAlbumAudioId)
+              'album_audio_id': song.albumAudioId,
+          },
+          'free_part': false,
+        }),
+      );
+      if (asInt(json['errcode'] ?? json['error_code']) == 20028) {
+        throw ApiException('酷狗要求验证，请完成验证后重试');
+      }
+      return PlayUrl.fromJson(json);
+    }
+
+    final first = await resolve(resource);
+    if (resource.toLowerCase() == song.hash.toLowerCase() ||
+        (first.url.isNotEmpty && first.labelFor(quality).isEmpty)) {
+      return first;
+    }
+    final original = await resolve(song.hash);
+    if (original.url.isEmpty) return first;
+    if (first.url.isNotEmpty && original.labelFor(quality).isNotEmpty &&
+        (first.kbps ?? 0) > (original.kbps ?? 0)) {
+      return first;
+    }
+    return original;
   }
 
   /// 获取云盘歌曲列表（分页）。

@@ -22,6 +22,7 @@ import '../widgets/artwork.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/cover_palette.dart';
 import '../widgets/now_playing_badge.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
@@ -1006,18 +1007,29 @@ class _FeatureShelf extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
-        final currentFmSong = player.isPersonalFmActive
+    return ListenableSelector<
+      ({bool fmActive, String? fmSongKey, bool fmLoading, bool fmPlaying})
+    >(
+      listenable: player,
+      selector: () {
+        final fmActive = player.isPersonalFmActive;
+        final song = fmActive ? player.currentSong : null;
+        return (
+          fmActive: fmActive,
+          fmSongKey: song == null ? null : '${song.hash}|${song.coverUrl}',
+          fmLoading: player.isLoadingPersonalFm,
+          fmPlaying: fmActive && player.isPlaying,
+        );
+      },
+      builder: (context, state, _) {
+        final currentFmSong = state.fmActive
             ? player.currentSong
             : personalFmPreviewSong;
         final heroImageUrl =
             currentFmSong?.coverUrl ??
             (albums.isNotEmpty ? albums.first.coverUrl : null);
-        final personalFmLoading =
-            isPersonalFmLoading || player.isLoadingPersonalFm;
-        final personalFmPlaying = player.isPersonalFmActive && player.isPlaying;
+        final personalFmLoading = isPersonalFmLoading || state.fmLoading;
+        final personalFmPlaying = state.fmPlaying;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -1472,21 +1484,47 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.player,
-      builder: (context, _) {
-        final currentFmSong = widget.player.isPersonalFmActive
-            ? widget.player.currentSong
-            : null;
+    final carousel = Positioned(
+      left: 178 - 75,
+      right: 0,
+      top: 0,
+      bottom: 0,
+      child: _SongCoverCarousel(
+        songs: widget.songs,
+        onSelected: (index) {
+          if (index != _selectedIndex) {
+            setState(() => _selectedIndex = index);
+          }
+        },
+        onPlay: widget.onPlay,
+      ),
+    );
+    return ListenableSelector<
+      ({bool fmActive, String? fmSongKey, bool fmLoading, bool fmPlaying})
+    >(
+      listenable: widget.player,
+      selector: () {
+        final fmActive = widget.player.isPersonalFmActive;
+        final song = fmActive ? widget.player.currentSong : null;
+        return (
+          fmActive: fmActive,
+          fmSongKey: song == null
+              ? null
+              : '${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          fmLoading: widget.player.isLoadingPersonalFm,
+          fmPlaying: fmActive && widget.player.isPlaying,
+        );
+      },
+      child: carousel,
+      builder: (context, state, cachedCarousel) {
+        final currentFmSong = state.fmActive ? widget.player.currentSong : null;
         final selectedSong = widget.songs.isEmpty
             ? null
             : widget.songs[_selectedIndex.clamp(0, widget.songs.length - 1)];
         final heroSong =
             currentFmSong ?? selectedSong ?? widget.personalFmPreviewSong;
-        final fmLoading =
-            widget.isPersonalFmLoading || widget.player.isLoadingPersonalFm;
-        final fmPlaying =
-            widget.player.isPersonalFmActive && widget.player.isPlaying;
+        final fmLoading = widget.isPersonalFmLoading || state.fmLoading;
+        final fmPlaying = state.fmPlaying;
 
         return SizedBox(
           height: 150,
@@ -1495,21 +1533,7 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
             children: [
               // 左侧红心 Radio 卡片固定不动；右侧歌曲封面卡片可横向滑动，
               // 第一张圆形封面有一半压在卡片下方，卡片右侧磨砂透出模糊封面。
-              Positioned(
-                left: 178 - 75,
-                right: 0,
-                top: 0,
-                bottom: 0,
-                child: _SongCoverCarousel(
-                  songs: widget.songs,
-                  onSelected: (index) {
-                    if (index != _selectedIndex) {
-                      setState(() => _selectedIndex = index);
-                    }
-                  },
-                  onPlay: widget.onPlay,
-                ),
-              ),
+              cachedCarousel!,
               Positioned(
                 left: 0,
                 top: 0,
@@ -2007,12 +2031,22 @@ class _DiscoverySongRow extends StatelessWidget {
     final reason = albumName.isEmpty ? '每日推荐 · 为你精选' : '每日推荐 · $albumName';
 
     // 与旧首页歌曲行一致：响应 player 重建，同时排除语义树规避 Windows AXTree 竞态。
+    final artwork = Artwork(
+      url: song.coverUrl,
+      size: 56,
+      borderRadius: AppRadius.md,
+    );
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: player,
-        builder: (context, _) {
+      child: ListenableSelector<({bool active, bool playing})>(
+        listenable: player.playbackTrackNotifier,
+        selector: () {
           final active =
               song.hash.isNotEmpty && player.currentSong?.hash == song.hash;
+          return (active: active, playing: active && player.isPlaying);
+        },
+        child: artwork,
+        builder: (context, trackState, cachedArtwork) {
+          final active = trackState.active;
           final activeColor = colorScheme.primary;
           return Material(
             color: Colors.transparent,
@@ -2033,11 +2067,7 @@ class _DiscoverySongRow extends StatelessWidget {
                   children: [
                     Stack(
                       children: [
-                        Artwork(
-                          url: song.coverUrl,
-                          size: 56,
-                          borderRadius: AppRadius.md,
-                        ),
+                        cachedArtwork!,
                         if (active)
                           Positioned(
                             right: 5,
@@ -2055,7 +2085,7 @@ class _DiscoverySongRow extends StatelessWidget {
                                 padding: const EdgeInsets.all(3),
                                 child: NowPlayingBadge(
                                   active: active,
-                                  playing: player.isPlaying,
+                                  playing: trackState.playing,
                                   color: activeColor,
                                   size: 14,
                                 ),

@@ -9,6 +9,7 @@ import 'favorite_button.dart';
 import 'marquee_text.dart';
 import 'scroll_to_list_row.dart';
 import 'song_artwork.dart';
+import 'state_selector.dart';
 import 'toast.dart';
 
 void showPlayerQueue(
@@ -142,9 +143,38 @@ class _PlayerQueueViewState extends State<PlayerQueueView> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return ListenableSelector<
+      ({
+        int queueId,
+        int queueLen,
+        int pendingId,
+        int pendingLen,
+        int currentIndex,
+        String? currentSongKey,
+        bool isPlaying,
+        bool isFm,
+      })
+    >(
       listenable: widget.player,
-      builder: (context, _) {
+      selector: () {
+        final player = widget.player;
+        final queue = player.queue;
+        final pending = player.pendingSongs;
+        final song = player.currentSong;
+        return (
+          queueId: identityHashCode(queue),
+          queueLen: queue.length,
+          pendingId: identityHashCode(pending),
+          pendingLen: pending.length,
+          currentIndex: player.currentIndex,
+          currentSongKey: song == null
+              ? null
+              : '${song.source.name}|${song.id}|${song.hash}|${song.coverUrl}',
+          isPlaying: player.isPlaying,
+          isFm: player.isPersonalFmActive,
+        );
+      },
+      builder: (context, _, _) {
         final player = widget.player;
         final queue = player.queue;
         final pending = player.pendingSongs;

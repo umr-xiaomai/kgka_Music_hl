@@ -108,6 +108,10 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
     _timer?.cancel();
     _timer = null;
     _isAnimating = false;
+    if (_scrollController.hasClients &&
+        _scrollController.position.isScrollingNotifier.value) {
+      _scrollController.jumpTo(_scrollController.offset);
+    }
   }
 
   void _startAnimation(double maxScroll) {

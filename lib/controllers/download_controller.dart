@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import '../models/download_models.dart';
 import '../models/music_models.dart';
+import '../services/audio_file_format.dart';
 import '../services/download_file_verifier.dart';
 import '../services/download_index.dart';
 import '../services/download_scheduler.dart';
@@ -496,6 +497,14 @@ class DownloadController extends ChangeNotifier {
           await _persistPlayCache();
         }
         return null;
+      }
+      if (quality == AudioQuality.lossless) {
+        try {
+          final ext = await audioExtension(File(cache.filePath));
+          if (!const {'flac', 'ape', 'wav'}.contains(ext)) return null;
+        } on FileSystemException {
+          return null;
+        }
       }
       final size = await _files.size(cache.filePath);
       if (!identical(_index.playCache[key], cache)) return null;

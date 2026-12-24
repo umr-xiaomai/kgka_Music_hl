@@ -494,6 +494,8 @@ class Song {
     required this.title,
     required this.artist,
     required this.hash,
+    this.highHash,
+    this.losslessHash,
     this.albumId,
     this.albumAudioId,
     this.albumName,
@@ -510,6 +512,30 @@ class Song {
   final String title;
   final String artist;
   final String hash;
+  final String? highHash;
+  final String? losslessHash;
+
+  // 资源 Hash 仅用于取链。收藏、队列、下载和歌词仍按原歌曲身份关联。
+  String resourceHash(AudioQuality quality) => switch (quality) {
+    AudioQuality.standard => hash,
+    AudioQuality.high => highHash ?? hash,
+    AudioQuality.lossless => losslessHash ?? hash,
+  };
+
+  static String? _variant(Map<String, dynamic> json, bool lossless) {
+    final keys = lossless
+        ? const ['hash_flac', 'hashflac', 'losslessHash']
+        : const ['hash_320', '320hash', 'highHash'];
+    for (final row in [json, asMap(json['audio_info'])]) {
+      for (final key in keys) {
+        final value = asString(row[key])?.trim();
+        if (value != null && value.isNotEmpty) return value;
+      }
+      final nested = asString(asMap(row[lossless ? 'SQ' : 'HQ'])['Hash'])?.trim();
+      if (nested != null && nested.isNotEmpty) return nested;
+    }
+    return null;
+  }
   final String? albumId;
   final String? albumAudioId;
   final String? albumName;
@@ -623,6 +649,8 @@ class Song {
     }
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: songId ?? hash,
       title: title ?? '未知歌曲',
       artist: resolvedArtist,
@@ -655,6 +683,8 @@ class Song {
         asString(json['filename']) ??
         '未知歌曲';
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: audioId ?? hash,
       title: stripArtistNamePrefix(rawTitle, author),
       artist: author,
@@ -691,6 +721,8 @@ class Song {
         asString(audioInfo['hash_128']) ?? asString(deprecated['hash']) ?? '';
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id:
           asString(json['audio_id']) ??
           asString(json['album_audio_id']) ??
@@ -726,6 +758,8 @@ class Song {
     final rawTitle = asString(json['songname']) ?? '未知歌曲';
     final hash = asString(json['hash']) ?? '';
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: mixSongId ?? songId ?? hash,
       title: stripArtistNamePrefix(rawTitle, resolvedArtist),
       artist: resolvedArtist,
@@ -759,6 +793,8 @@ class Song {
     final rawTitle =
         asString(json['songname']) ?? asString(json['audio_name']) ?? '未知歌曲';
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: asString(json['mixsongid']) ?? songId ?? asString(json['hash']) ?? '',
       title: stripArtistNamePrefix(rawTitle, resolvedArtist),
       artist: resolvedArtist,
@@ -796,6 +832,8 @@ class Song {
     final rawTitle = asString(json['songname']) ?? '未知歌曲';
     final transParam = asMap(json['trans_param']);
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: songId ?? mixSongId ?? asString(json['hash']) ?? '',
       title: stripArtistNamePrefix(rawTitle, resolvedArtist),
       artist: resolvedArtist,
@@ -819,6 +857,8 @@ class Song {
     final albumMap = albumInfo is Map<String, dynamic> ? albumInfo : null;
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: asString(json['fileid']) ?? asString(json['hash']) ?? '',
       title: stripArtistNamePrefix(rawTitle, resolvedArtist),
       artist: resolvedArtist,
@@ -862,6 +902,8 @@ class Song {
     final transParam = asMap(json['trans_param']);
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id:
           asString(json['album_audio_id']) ??
           asString(json['audio_id']) ??
@@ -903,6 +945,8 @@ class Song {
     final transParam = asMap(json['trans_param']);
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id:
           asString(json['album_audio_id']) ??
           asString(json['audio_id']) ??
@@ -963,6 +1007,8 @@ class Song {
     final rawTitle = asString(base['audio_name']) ?? '未知歌曲';
 
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id:
           asString(audioInfo['hash']) ??
           asString(base['album_id']) ??
@@ -991,6 +1037,8 @@ class Song {
       title: title,
       artist: artist,
       hash: hash,
+      highHash: highHash,
+      losslessHash: losslessHash,
       albumId: albumId,
       albumAudioId: albumAudioId ?? this.albumAudioId,
       albumName: albumName,
@@ -1009,6 +1057,8 @@ class Song {
         'title': title,
         'artist': artist,
         'hash': hash,
+        if (highHash != null) 'highHash': highHash,
+        if (losslessHash != null) 'losslessHash': losslessHash,
         'albumId': albumId,
         'albumAudioId': albumAudioId,
         'albumName': albumName,
@@ -1033,6 +1083,8 @@ class Song {
   factory Song.fromCache(Map<String, dynamic> json) {
     final cachedSource = asString(json['source']);
     return Song(
+      highHash: _variant(json, false),
+      losslessHash: _variant(json, true),
       id: asString(json['id']) ?? '',
       title: asString(json['title']) ?? '未知歌曲',
       artist: asString(json['artist']) ?? '未知艺人',
@@ -1612,9 +1664,9 @@ class PlayUrl {
 
   /// 根据实际码率推断人类可读的音质档位。
   String get actualQualityLabel =>
-      qualityLabelFor(br: actualBr, format: null, requested: null);
+      actualBr == null ? '' : qualityLabelFor(br: actualBr, format: actualFormat, requested: null);
 
-  /// 实际音质标签：优先用服务端回传码率，缺失时退化为容器格式判断。
+  /// 无损格式不按码率降档，缺少格式时不由码率推断编码。
   String labelFor(AudioQuality requested) =>
       qualityLabelFor(br: actualBr, format: actualFormat, requested: requested);
 
@@ -1634,29 +1686,28 @@ class PlayUrl {
     if (normalizedBr != null && normalizedBr >= 10000) {
       normalizedBr = normalizedBr ~/ 1000;
     }
-    if (normalizedBr != null) {
-      final label = normalizedBr >= 900
-          ? 'FLAC'
-          : (normalizedBr >= 300 ? '320K' : '${normalizedBr}K');
-      // 只在「实际低于请求」时提示；相等或更好都不该占据副标题。
-      if (requested != null && _qualityRank(label) >= _qualityRank(requested.badge)) {
+    final fmt = format?.toLowerCase();
+    if (fmt == 'flac' || fmt == 'ape' || fmt == 'wav') {
+      return requested == null ? fmt!.toUpperCase() : '';
+    }
+    if (normalizedBr != null && normalizedBr > 0) {
+      final label = '${normalizedBr}K';
+      if (requested == AudioQuality.standard ||
+          (requested == AudioQuality.high && normalizedBr >= 320)) {
         return '';
       }
       return label;
     }
-    final fmt = format?.toLowerCase();
-    if (fmt == null || fmt.isEmpty) return '';
-    // 无码率时只能判断容器格式，仅「请求无损却拿到非无损容器」才有信息量。
     if (requested != AudioQuality.lossless) return '';
-    return fmt == 'flac' ? '' : fmt.toUpperCase();
+    return fmt == 'mp3' || fmt == 'aac' ? fmt!.toUpperCase() : '';
   }
 
-  /// 档位排序：无损 > 320K > 其它。
-  static int _qualityRank(String label) {
-    final upper = label.toUpperCase();
-    if (upper == 'FLAC') return 3;
-    if (upper == '320K') return 2;
-    return 1;
+  bool get isLossy => const {'mp3', 'aac'}.contains(actualFormat?.toLowerCase());
+
+  int? get kbps {
+    final value = actualBr;
+    if (value == null || value <= 0) return null;
+    return value >= 10000 ? value ~/ 1000 : value;
   }
 
   /// 从播放直链后缀推断容器格式。
@@ -1672,6 +1723,7 @@ class PlayUrl {
     return switch (ext) {
       'flac' => 'flac',
       'mp3' => 'mp3',
+      'aac' => 'aac',
       'm4a' || 'mp4' => 'm4a',
       'wav' => 'wav',
       'ape' => 'ape',
@@ -1682,13 +1734,14 @@ class PlayUrl {
   factory PlayUrl.fromJson(Map<String, dynamic> json) {
     final urls = asList(json['url']).whereType<String>().toList();
     final url = urls.isNotEmpty ? urls.first : '';
+    final declared = asString(json['ext'] ?? json['format'] ?? json['type'])?.toLowerCase();
     return PlayUrl(
       url: url,
       hash: asString(json['hash']) ?? '',
       actualBr: asInt(json['br'] ?? json['bitrate']),
       actualFormat:
-          asString(json['ext'] ?? json['format'] ?? json['type']) ??
-          formatFromUrl(url),
+          const {'flac', 'ape', 'mp3', 'wav', 'aac', 'm4a'}.contains(declared)
+              ? declared : formatFromUrl(url),
     );
   }
 }

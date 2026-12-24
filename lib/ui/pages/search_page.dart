@@ -23,6 +23,7 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/scroll_to_top_button.dart';
+import '../widgets/state_selector.dart';
 import '../adaptive_layout.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
@@ -1032,56 +1033,14 @@ class _PlatformSelector extends StatelessWidget {
   }
 }
 
-class _HotSearchSkeleton extends StatelessWidget {
+class _HotSearchSkeleton extends StatefulWidget {
   const _HotSearchSkeleton();
 
   @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
-      children: [
-        _SkeletonBlock(height: 22, width: 80),
-        const SizedBox(height: 14),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: 6,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (_, _) =>
-                const _SkeletonBlock(height: 32, width: 72, radius: 16),
-          ),
-        ),
-        const SizedBox(height: 22),
-        for (var i = 0; i < 10; i++) ...[
-          Padding(
-            padding: EdgeInsets.only(bottom: i < 9 ? 10 : 0),
-            child: Row(
-              children: [
-                const _SkeletonBlock(height: 16, width: 22),
-                const SizedBox(width: 14),
-                const Expanded(child: _SkeletonBlock(height: 16)),
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-  }
+  State<_HotSearchSkeleton> createState() => _HotSearchSkeletonState();
 }
 
-class _SkeletonBlock extends StatefulWidget {
-  const _SkeletonBlock({this.height = 16, this.width, this.radius = 4});
-
-  final double height;
-  final double? width;
-  final double radius;
-
-  @override
-  State<_SkeletonBlock> createState() => _SkeletonBlockState();
-}
-
-class _SkeletonBlockState extends State<_SkeletonBlock>
+class _HotSearchSkeletonState extends State<_HotSearchSkeleton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _animation;
@@ -1093,8 +1052,9 @@ class _SkeletonBlockState extends State<_SkeletonBlock>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-    _animation = Tween(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOutSine),
+    _animation = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeInOutSine,
     );
   }
 
@@ -1107,23 +1067,75 @@ class _SkeletonBlockState extends State<_SkeletonBlock>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseColor = Theme.of(context).colorScheme.onSurface;
     return AnimatedBuilder(
       animation: _animation,
       builder: (context, _) {
         final alpha = isDark
             ? .06 + _animation.value * .08
             : .08 + _animation.value * .10;
-        return Container(
-          height: widget.height,
-          width: widget.width,
-          decoration: BoxDecoration(
-            color: Theme.of(
-              context,
-            ).colorScheme.onSurface.withValues(alpha: alpha),
-            borderRadius: BorderRadius.circular(widget.radius),
-          ),
+        final color = baseColor.withValues(alpha: alpha);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
+          children: [
+            _SkeletonBlock(height: 22, width: 80, color: color),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: 6,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (_, _) => _SkeletonBlock(
+                  height: 32,
+                  width: 72,
+                  radius: 16,
+                  color: color,
+                ),
+              ),
+            ),
+            const SizedBox(height: 22),
+            for (var i = 0; i < 10; i++) ...[
+              Padding(
+                padding: EdgeInsets.only(bottom: i < 9 ? 10 : 0),
+                child: Row(
+                  children: [
+                    _SkeletonBlock(height: 16, width: 22, color: color),
+                    const SizedBox(width: 14),
+                    Expanded(child: _SkeletonBlock(height: 16, color: color)),
+                  ],
+                ),
+              ),
+            ],
+          ],
         );
       },
+    );
+  }
+}
+
+class _SkeletonBlock extends StatelessWidget {
+  const _SkeletonBlock({
+    this.height = 16,
+    this.width,
+    this.radius = 4,
+    required this.color,
+  });
+
+  final double height;
+  final double? width;
+  final double radius;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      width: width,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(radius),
+      ),
     );
   }
 }
@@ -1455,10 +1467,16 @@ class _SearchResults extends StatelessWidget {
         final song = songs[index];
         // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
         final isExternal = song.source != SongSource.kugou;
-        return AnimatedBuilder(
-          animation: player,
-          builder: (context, _) {
+        final artwork = SongArtwork(song: song, size: 58, borderRadius: 8);
+        return ListenableSelector<({bool active, bool playing})>(
+          listenable: player.playbackTrackNotifier,
+          selector: () {
             final active = player.currentSong?.hash == song.hash;
+            return (active: active, playing: active && player.isPlaying);
+          },
+          child: artwork,
+          builder: (context, trackState, cachedArtwork) {
+            final active = trackState.active;
             final activeColor = colorScheme.primary;
             final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
               color: active ? activeColor : null,
@@ -1484,7 +1502,7 @@ class _SearchResults extends StatelessWidget {
                   children: [
                     Stack(
                       children: [
-                        SongArtwork(song: song, size: 58, borderRadius: 8),
+                        cachedArtwork!,
                         if (active)
                           Positioned(
                             right: 5,
@@ -1501,7 +1519,7 @@ class _SearchResults extends StatelessWidget {
                                 padding: const EdgeInsets.all(3),
                                 child: NowPlayingBadge(
                                   active: active,
-                                  playing: player.isPlaying,
+                                  playing: trackState.playing,
                                   color: activeColor,
                                   size: 14,
                                 ),

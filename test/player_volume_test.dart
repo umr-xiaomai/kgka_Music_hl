@@ -606,6 +606,7 @@ void main() {
             await prefs.setInt('playback.current_position', 45000);
             expect(await p.restoreQueueState(), isTrue);
           } else {
+            await p.setAudioQuality(AudioQuality.high);
             p.restoreFromServerQueue(const [a]);
             await p.prepareRestoredSong();
             await p.seek(const Duration(seconds: 12));
@@ -677,7 +678,7 @@ void main() {
       );
       addTearDown(p.dispose);
       await p.settingsRestored;
-      expect(p.audioQuality, AudioQuality.high);
+      expect(p.audioQuality, AudioQuality.lossless);
       expect(p.downloadQuality, AudioQuality.lossless);
       const x = Song(id: 'x', title: 'X', artist: '歌手', hash: 'HASH_X');
       const y = Song(id: 'y', title: 'Y', artist: '歌手', hash: 'HASH_Y');
@@ -1098,6 +1099,27 @@ void main() {
     });
   }
 
+  test('酷狗一次降档不影响同曲重播，手动重试恢复无损', () async {
+    target(TargetPlatform.macOS);
+    final api = _ConfigurableMusicApi()..failLossless = true;
+    final p = PlayerController(api, _FakeHandler(),
+      audioSessionProvider: () async => _FakeSession());
+    addTearDown(p.dispose);
+    await p.settingsRestored;
+    expect(p.adaptiveQualityEnabled, isFalse);
+    expect(p.allowLosslessOnBluetooth, isTrue);
+    await p.playSong(a);
+    expect(p.activeAudioQuality, AudioQuality.high);
+    api.failLossless = false;
+    await p.retryOnlineQuality();
+    expect(p.activeAudioQuality, AudioQuality.lossless);
+    await p.playSong(a);
+    expect(api.requestedQualities, [
+      AudioQuality.lossless, AudioQuality.high,
+      AudioQuality.lossless, AudioQuality.lossless,
+    ]);
+  });
+
   test('macOS 在线降档显示实际码率，偏好和独立下载音质不被覆盖', () async {
     target(TargetPlatform.macOS);
     final api = _ConfigurableMusicApi()..actualBr = 128000;
@@ -1109,7 +1131,7 @@ void main() {
     addTearDown(p.dispose);
     await p.settingsRestored;
     await p.playSong(a);
-    expect(p.audioQuality, AudioQuality.high);
+    expect(p.audioQuality, AudioQuality.lossless);
     expect(p.downloadQuality, AudioQuality.lossless);
     expect(p.playbackQualityBadge, '128K');
     api.actualBr = 320000;

@@ -91,6 +91,7 @@ internal class KaMusicEnginePlugin :
     private var bluetoothLyricsChannel: MethodChannel? = null
     private var deepLinkChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
+    private var mediaSessionChannel: MethodChannel? = null
 
     @Volatile
     private var superLyricRegistered = false
@@ -253,6 +254,7 @@ internal class KaMusicEnginePlugin :
         }
 
         // 桌面小部件状态同步：放后台队列执行磁盘读图与 Binder 推送，避免卡住 UI 线程。
+        // 无小部件时跳过落盘与推送，并通过 onWidgetsChanged 双向感知添加/移除。
         widgetChannel = MethodChannel(
             messenger,
             "kgka_music_hl/widget",
@@ -261,15 +263,34 @@ internal class KaMusicEnginePlugin :
         ).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "hasWidgets" -> {
+                        val hasWidgets = !isDetached && BaseMusicWidgetProvider.hasAnyWidgets(appContext)
+                        result.success(hasWidgets)
+                    }
                     "update" -> {
                         val args = call.arguments as? Map<*, *>
                         if (args != null && !isDetached) {
+                            if (!BaseMusicWidgetProvider.hasAnyWidgets(appContext)) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
                             WidgetStateStore.save(appContext, args)
                             BaseMusicWidgetProvider.updateAll(appContext)
+                            result.success(true)
+                        } else {
+                            result.success(false)
                         }
-                        result.success(null)
                     }
                     else -> result.notImplemented()
+                }
+            }
+        }
+        BaseMusicWidgetProvider.onWidgetsPresenceChanged = { hasWidgets ->
+            if (!isDetached) {
+                mainHandler.post {
+                    if (!isDetached) {
+                        widgetChannel?.invokeMethod("onWidgetsChanged", hasWidgets)
+                    }
                 }
             }
         }
@@ -298,6 +319,32 @@ internal class KaMusicEnginePlugin :
                 }
             }
         }
+
+        // 系统媒体会话自愈通道：修复 audio_service 在 AudioService.onDestroy 后保留引擎
+        // 却永久清空静态 listener 的缺陷，并在服务重建后通知 Flutter 补推元数据与播控状态。
+        mediaSessionChannel = MethodChannel(messenger, "kgka_music_hl/media_session").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "ensureListenerBound" -> {
+                        val repaired = if (!isDetached) {
+                            AudioServiceListenerGuard.ensureListenerBound("dart_sync")
+                        } else {
+                            false
+                        }
+                        result.success(repaired)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        AudioServiceListenerGuard.setRecoveryCallback {
+            mainHandler.post {
+                if (!isDetached) {
+                    mediaSessionChannel?.invokeMethod("onServiceRecovered", null)
+                }
+            }
+        }
+        AudioServiceListenerGuard.ensureListenerBound("engine_attached")
 
         // 音效参数设置涉及多次 AudioFlinger Binder IPC，放后台队列避免切歌/拖滑块掉帧。
         audioEffectsChannel = MethodChannel(
@@ -904,6 +951,7 @@ internal class KaMusicEnginePlugin :
         downloadDigestChannel = null
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
+        BaseMusicWidgetProvider.onWidgetsPresenceChanged = null
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         screenChannel?.setMethodCallHandler(null)
@@ -920,6 +968,9 @@ internal class KaMusicEnginePlugin :
         superLyricChannel = null
         bluetoothLyricsChannel?.setMethodCallHandler(null)
         bluetoothLyricsChannel = null
+        AudioServiceListenerGuard.onEngineDetached()
+        mediaSessionChannel?.setMethodCallHandler(null)
+        mediaSessionChannel = null
 
         localMusicExecutor.shutdownNow()
         albumArtExecutor.shutdownNow()
@@ -967,6 +1018,9 @@ internal class KaMusicEnginePlugin :
         binding.addRequestPermissionsResultListener(this)
         binding.addOnNewIntentListener(this)
         applyKeepScreenOn(currentActivity)
+        AudioServiceListenerGuard.ensureListenerBound(
+            if (isConfigChange) "activity_reattached" else "activity_attached"
+        )
 
         if (!isConfigChange) {
             val intent = binding.activity.intent

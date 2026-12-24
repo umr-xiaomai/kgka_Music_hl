@@ -31,6 +31,7 @@ import '../widgets/marquee_text.dart';
 import '../adaptive_layout.dart';
 import '../widgets/scroll_to_list_row.dart';
 import '../widgets/scroll_to_top_button.dart';
+import '../widgets/state_selector.dart';
 import 'artist_detail_page.dart';
 
 /// 缓存中完整歌单歌曲列表的 key 后缀。
@@ -1745,10 +1746,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                         AppLayout.miniPlayerHeight +
                         AppLayout.miniPlayerGap +
                         8,
-                    child: ListenableBuilder(
-                      listenable: widget.player,
-                      builder: (context, _) {
-                        if (widget.player.currentSong == null) {
+                    child: ListenableSelector<bool>(
+                      listenable: widget.player.playbackTrackNotifier,
+                      selector: () => widget.player.currentSong != null,
+                      builder: (context, hasSong, _) {
+                        if (!hasSong) {
                           return const SizedBox.shrink();
                         }
                         return FloatingGlassButton(
@@ -2569,12 +2571,18 @@ class _SongRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     // 歌曲行响应 player 重建，高频更新会触发 Windows AXTree 竞态崩溃
+    final artwork = SongArtwork(song: song, size: 46, borderRadius: 8);
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: player,
-        builder: (context, _) {
+      child: ListenableSelector<({bool active, bool playing})>(
+        listenable: player.playbackTrackNotifier,
+        selector: () {
           final active =
               player.currentSong?.matchesPlaybackTrack(song) ?? false;
+          return (active: active, playing: active && player.isPlaying);
+        },
+        child: artwork,
+        builder: (context, trackState, cachedArtwork) {
+          final active = trackState.active;
           final activeColor = colorScheme.primary;
           final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
             fontWeight: FontWeight.w700,
@@ -2666,7 +2674,7 @@ class _SongRow extends StatelessWidget {
                     dimension: 46,
                     child: Stack(
                       children: [
-                        SongArtwork(song: song, size: 46, borderRadius: 8),
+                        cachedArtwork!,
                         if (active)
                           Positioned(
                             right: 3,
@@ -2682,7 +2690,7 @@ class _SongRow extends StatelessWidget {
                                 padding: const EdgeInsets.all(2.5),
                                 child: NowPlayingBadge(
                                   active: active,
-                                  playing: player.isPlaying,
+                                  playing: trackState.playing,
                                   color: activeColor,
                                   size: 13,
                                 ),
@@ -2771,10 +2779,11 @@ class _DownloadedIndicator extends StatelessWidget {
     final downloads = player.downloadController;
     if (downloads == null) return const SizedBox.shrink();
 
-    return AnimatedBuilder(
-      animation: downloads,
-      builder: (context, _) {
-        if (!downloads.isDownloaded(song)) {
+    return ListenableSelector<bool>(
+      listenable: downloads,
+      selector: () => downloads.isDownloaded(song),
+      builder: (context, downloaded, _) {
+        if (!downloaded) {
           return const SizedBox.shrink();
         }
         return Tooltip(

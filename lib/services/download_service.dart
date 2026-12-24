@@ -481,6 +481,12 @@ class DownloadService {
         await part.delete();
         throw const FormatException('下载内容不是可识别的音频');
       }
+      if (task.kind == DownloadTaskKind.playCache &&
+          task.quality == AudioQuality.lossless &&
+          !const {'flac', 'ape', 'wav'}.contains(ext)) {
+        await part.delete();
+        throw const FormatException('返回的文件未确认无损，请选择其他音质重试');
+      }
       final stem = target.substring(0, target.lastIndexOf('.'));
       final activeTargets = task.kind == DownloadTaskKind.download
           ? _activeDownloadPaths

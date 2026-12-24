@@ -104,7 +104,7 @@
 | --- | --- | --- | --- | --- |
 | `searchHotKeywords` / `searchSuggest` | GET | `/search/hot`、`/search/suggest` | 无 / `keywords` | 无缓存；[SearchPage](../../lib/ui/pages/search_page.dart) |
 | `searchSongs` / `searchAlbums` | GET | `/search` | `keywords`, `page`, `pagesize`, `type`（`song`/`album`） | 无缓存；搜索页、歌手反查、歌单导入、本地歌词匹配（10s 超时）、深链 |
-| `songUrl` | GET | `/song/url` | `hash`, `quality`(`128`/`320`/`flac`), `free_part: false`；非 `hashOnly` 时附 `album_id` 及纯数字 `album_audio_id` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
+| `songUrl` | GET | `/song/url` | `hash`, `quality`(`128`/`320`/`flac`), `free_part: false`；优先使用对应的 SQ/HQ 或分档 Hash，空地址或音质不符时再用原 Hash 请求同档，20028 停止并提示验证；非 `hashOnly` 时附 `album_id` 及纯数字 `album_audio_id` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
 | `cloudDrive` / `cloudSongUrl` | GET | `/user/cloud`、`/user/cloud/url` | 分页参数 / `hash`, `album_audio_id`, `audio_id`, `name` | 无缓存；[CloudDrivePage](../../lib/ui/pages/cloud_drive_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
 | `lyrics`（酷狗路径） | GET | `/search/lyric` → `/lyric` | 先按 `hash`（失败改按关键词）检索候选，再取 `fmt=krc`（回退 `lrc`）`decode=true` | 播放缓存 `cache_lyric_<hash>`（TTL 30 天）；本地匹配缓存 `cache_local_lyric_v1_<path>`（按文件签名失效）；[PlayerController](../../lib/controllers/player_controller.dart)、[LocalLyricsService](../../lib/services/local_lyrics_service.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（8s 超时） |
 

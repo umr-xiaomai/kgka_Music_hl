@@ -115,6 +115,11 @@ class _Auth extends Fake implements AuthController {}
 
 class _Player extends ChangeNotifier implements PlayerController {
   @override
+  final ValueNotifier<PlaybackTrackState> playbackTrackNotifier = ValueNotifier(
+    (key: null, isPlaying: false),
+  );
+
+  @override
   bool get isPlaying => false;
 
   @override

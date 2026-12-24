@@ -25,6 +25,7 @@ import '../widgets/mini_player.dart';
 import '../widgets/artwork.dart';
 import '../widgets/car_left_player_panel.dart';
 import '../widgets/player_queue_view.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
 import 'home_page.dart';
@@ -67,8 +68,10 @@ class _AppShellState extends State<AppShell>
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   // 播放页覆盖层与桌面右侧队列抽屉
-  bool _playerVisible = false;
-  bool _shellOccluded = false;
+  final ValueNotifier<({bool visible, bool occluded})> _playerOverlayState =
+      ValueNotifier((visible: false, occluded: false));
+  bool get _playerVisible => _playerOverlayState.value.visible;
+  bool get _shellOccluded => _playerOverlayState.value.occluded;
   bool _waitingForPlayback = false;
   PlayerRoute? _linkedPlayerRoute;
   Route<void>? _settingsRoute;
@@ -78,10 +81,55 @@ class _AppShellState extends State<AppShell>
   double _playerDragStartValue = 1.0; // 手势开始时动画值
   double _playerDragDistance = 0; // 跟随手指的累计拖动距离
   double _playerScreenWidth = 1;
+  late List<Widget> _portraitPages;
+  late List<Widget> _carPages;
+
+  void _switchToMyTab() => setState(() => _index = 0);
+
+  void _rebuildCachedPages() {
+    final homePage = HomePage(
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      cache: widget.cache,
+      theme: widget.theme,
+      downloads: widget.downloads,
+      localMusic: widget.localMusic,
+      onSwitchToMyTab: _switchToMyTab,
+    );
+    final radioPage = RadioPage(api: widget.api, player: widget.player);
+    final rankPage = RankPage(
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      embedded: true,
+    );
+    final libraryPage = LibraryPage(
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      downloads: widget.downloads,
+      theme: widget.theme,
+      localMusic: widget.localMusic,
+    );
+    _portraitPages = [homePage, rankPage, radioPage, libraryPage];
+    _carPages = [homePage, libraryPage, radioPage, rankPage];
+  }
+
+  void _setOverlayState({bool? visible, bool? occluded}) {
+    final next = (
+      visible: visible ?? _playerVisible,
+      occluded: occluded ?? _shellOccluded,
+    );
+    if (_playerOverlayState.value != next) {
+      _playerOverlayState.value = next;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _rebuildCachedPages();
     _playerController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -196,6 +244,26 @@ class _AppShellState extends State<AppShell>
   }
 
   @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api ||
+        oldWidget.auth != widget.auth ||
+        oldWidget.player != widget.player ||
+        oldWidget.cache != widget.cache ||
+        oldWidget.downloads != widget.downloads ||
+        oldWidget.theme != widget.theme ||
+        oldWidget.localMusic != widget.localMusic) {
+      if (oldWidget.auth != widget.auth) {
+        oldWidget.auth.removeListener(_onSearchRequest);
+        oldWidget.auth.removeListener(_onOpenPlayerRequest);
+        widget.auth.addListener(_onSearchRequest);
+        widget.auth.addListener(_onOpenPlayerRequest);
+      }
+      _rebuildCachedPages();
+    }
+  }
+
+  @override
   void dispose() {
     widget.auth.removeListener(_onSearchRequest);
     widget.auth.removeListener(_onOpenPlayerRequest);
@@ -205,13 +273,14 @@ class _AppShellState extends State<AppShell>
     AppEvents.escapeRequest.removeListener(_onEscapeRequest);
     _playerController.removeListener(_syncShellOccluded);
     _playerController.dispose();
+    _playerOverlayState.dispose();
     super.dispose();
   }
 
   void _syncShellOccluded() {
     final occluded = _playerVisible && _playerController.value >= 1.0;
     if (occluded != _shellOccluded && mounted) {
-      setState(() => _shellOccluded = occluded);
+      _setOverlayState(occluded: occluded);
     }
   }
 
@@ -220,10 +289,7 @@ class _AppShellState extends State<AppShell>
       Toast.info('当前暂无正在播放的歌曲');
       return;
     }
-    setState(() {
-      _playerVisible = true;
-      _shellOccluded = false;
-    });
+    _setOverlayState(visible: true, occluded: false);
     _playerController.forward(from: 0);
   }
 
@@ -234,41 +300,44 @@ class _AppShellState extends State<AppShell>
       return;
     }
     if (_shellOccluded) {
-      setState(() => _shellOccluded = false);
+      _setOverlayState(occluded: false);
     }
     _playerController.reverse().then((_) {
       if (mounted && _playerController.isDismissed) {
-        setState(() {
-          _playerVisible = false;
-          _shellOccluded = false;
-        });
+        _setOverlayState(visible: false, occluded: false);
       }
     });
   }
 
   Widget _wrapPlayerOverlay(Widget shell) {
-    return Stack(
-      children: [
-        // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层；
-        // 完全展开遮挡后关闭底层 Ticker 与 Offstage，避免黑胶旋转、进度环和模糊底栏空转。
-        ExcludeSemantics(
-          excluding: _playerVisible,
-          child: TickerMode(
-            enabled: !_shellOccluded,
-            child: Offstage(
-              offstage: _shellOccluded,
-              child: RepaintBoundary(child: shell),
+    return ValueListenableBuilder<({bool visible, bool occluded})>(
+      valueListenable: _playerOverlayState,
+      child: RepaintBoundary(child: shell),
+      builder: (context, overlay, cachedShell) {
+        return Stack(
+          children: [
+            // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层；
+            // 完全展开遮挡后关闭底层 Ticker 与 Offstage，避免黑胶旋转、进度环和模糊底栏空转。
+            ExcludeSemantics(
+              excluding: overlay.visible,
+              child: TickerMode(
+                enabled: !overlay.occluded,
+                child: Offstage(
+                  offstage: overlay.occluded,
+                  child: cachedShell,
+                ),
+              ),
             ),
-          ),
-        ),
-        if (_playerVisible)
-          Positioned.fill(
-            child: PlayerRouteSemantics(
-              animation: _playerController,
-              child: _buildPlayerOverlay(),
-            ),
-          ),
-      ],
+            if (overlay.visible)
+              Positioned.fill(
+                child: PlayerRouteSemantics(
+                  animation: _playerController,
+                  child: _buildPlayerOverlay(),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -486,44 +555,6 @@ class _AppShellState extends State<AppShell>
                       onGenerateRoute: (settings) {
                         return MaterialPageRoute(
                           builder: (navContext) {
-                            final homePage = HomePage(
-                              api: widget.api,
-                              auth: widget.auth,
-                              player: widget.player,
-                              cache: widget.cache,
-                              theme: widget.theme,
-                              downloads: widget.downloads,
-                              localMusic: widget.localMusic,
-                              onSwitchToMyTab: () => setState(() => _index = 0),
-                            );
-
-                            final radioPage = RadioPage(
-                              api: widget.api,
-                              player: widget.player,
-                            );
-
-                            final rankPage = RankPage(
-                              api: widget.api,
-                              auth: widget.auth,
-                              player: widget.player,
-                              embedded: true,
-                            );
-
-                            final libraryPage = LibraryPage(
-                              api: widget.api,
-                              auth: widget.auth,
-                              player: widget.player,
-                              downloads: widget.downloads,
-                              theme: widget.theme,
-                              localMusic: widget.localMusic,
-                            );
-
-                            final pages = [
-                              homePage,
-                              libraryPage,
-                              radioPage,
-                              rankPage,
-                            ];
                             final activePageIndex = switch (_index) {
                               0 => 1,
                               2 => 2,
@@ -539,7 +570,7 @@ class _AppShellState extends State<AppShell>
                                   Expanded(
                                     child: _LazyIndexedStack(
                                       index: activePageIndex,
-                                      children: pages,
+                                      children: _carPages,
                                     ),
                                   ),
                                 ],
@@ -563,41 +594,13 @@ class _AppShellState extends State<AppShell>
     final useDesktopBar = useNavRail && AdaptiveLayout.isDesktop;
     final portraitIndex = _getPortraitIndex();
 
-    final homePage = HomePage(
-      api: widget.api,
-      auth: widget.auth,
-      player: widget.player,
-      cache: widget.cache,
-      theme: widget.theme,
-      downloads: widget.downloads,
-      localMusic: widget.localMusic,
-      onSwitchToMyTab: () => setState(() => _index = 0),
-    );
-
-    final radioPage = RadioPage(api: widget.api, player: widget.player);
-
-    final rankPage = RankPage(
-      api: widget.api,
-      auth: widget.auth,
-      player: widget.player,
-      embedded: true,
-    );
-
-    final libraryPage = LibraryPage(
-      api: widget.api,
-      auth: widget.auth,
-      player: widget.player,
-      downloads: widget.downloads,
-      theme: widget.theme,
-      localMusic: widget.localMusic,
-    );
-
-    final pages = [homePage, rankPage, radioPage, libraryPage];
-
     Widget pageArea = Stack(
       children: [
         Positioned.fill(
-          child: _LazyIndexedStack(index: portraitIndex, children: pages),
+          child: _LazyIndexedStack(
+            index: portraitIndex,
+            children: _portraitPages,
+          ),
         ),
         if (useNavRail && !useDesktopBar)
           Positioned(
@@ -697,14 +700,16 @@ class _AppShellState extends State<AppShell>
     }
 
     return _wrapPlayerOverlay(
-      PopScope(
-        canPop: !_playerVisible,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          if (_playerVisible) {
-            _closePlayer();
-          }
-        },
+      // 底层 Scaffold 会被缓存，返回拦截仍须随浮层开关同步更新。
+      ValueListenableBuilder<({bool visible, bool occluded})>(
+        valueListenable: _playerOverlayState,
+        builder: (context, overlay, child) => PopScope(
+          canPop: !overlay.visible,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _playerVisible) _closePlayer();
+          },
+          child: child!,
+        ),
         child: Scaffold(
           extendBody: true,
           backgroundColor: Colors.transparent,
@@ -1220,7 +1225,7 @@ class _KaNavigationRail extends StatelessWidget {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(AppRadius.lg),
                   child: Image.asset(
-                    'lib/assets/logo.png',
+                    'lib/assets/logo_app.png',
                     width: 44,
                     height: 44,
                     cacheWidth: 128,
@@ -1494,7 +1499,9 @@ class _CenterPlayerDisc extends StatefulWidget {
 class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _rotationController;
+  late Listenable _progressListenable;
   bool _appInBackground = false;
+  bool _tickerEnabled = true;
 
   @override
   void initState() {
@@ -1503,8 +1510,23 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
       vsync: this,
       duration: const Duration(seconds: 24),
     );
+    _progressListenable = Listenable.merge([
+      widget.player,
+      widget.player.positionNotifier,
+    ]);
+    widget.player.addListener(_syncRotation);
     WidgetsBinding.instance.addObserver(this);
     _syncRotation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled != _tickerEnabled) {
+      _tickerEnabled = enabled;
+      _syncRotation();
+    }
   }
 
   @override
@@ -1516,18 +1538,27 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   @override
   void didUpdateWidget(covariant _CenterPlayerDisc oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_syncRotation);
+      widget.player.addListener(_syncRotation);
+      _progressListenable = Listenable.merge([
+        widget.player,
+        widget.player.positionNotifier,
+      ]);
+    }
     _syncRotation();
   }
 
   @override
   void dispose() {
+    widget.player.removeListener(_syncRotation);
     WidgetsBinding.instance.removeObserver(this);
     _rotationController.dispose();
     super.dispose();
   }
 
   void _syncRotation() {
-    if (widget.player.isPlaying && !_appInBackground) {
+    if (widget.player.isPlaying && !_appInBackground && _tickerEnabled) {
       if (!_rotationController.isAnimating) {
         _rotationController.repeat();
       }
@@ -1540,12 +1571,15 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    return AnimatedBuilder(
-      animation: widget.player,
-      builder: (context, _) {
-        _syncRotation();
+    return ListenableSelector<({bool hasSong, String? coverUrl})>(
+      listenable: widget.player,
+      selector: () {
         final song = widget.player.currentSong;
-        final hasSong = song != null;
+        return (hasSong: song != null, coverUrl: song?.coverUrl);
+      },
+      builder: (context, discState, _) {
+        final hasSong = discState.hasSong;
+        final coverUrl = discState.coverUrl;
 
         return RepaintBoundary(
           child: GestureDetector(
@@ -1569,11 +1603,8 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                       // 1. 外圈环形播放进度条（仅显示已播放进度弧线）
                       // 高频 position 独立订阅，避免整条底栏随进度重建；
                       // 联合 player：暂停期间新歌 duration 解析完成也能刷新。
-                      ListenableBuilder(
-                        listenable: Listenable.merge([
-                          widget.player,
-                          widget.player.positionNotifier,
-                        ]),
+                      TickerAwareListenableBuilder(
+                        listenable: _progressListenable,
                         builder: (context, _) {
                           final position = widget.player.positionNotifier.value;
                           final durationMs =
@@ -1612,7 +1643,7 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
                                       alignment: Alignment.center,
                                       children: [
                                         Artwork(
-                                          url: song.coverUrl,
+                                          url: coverUrl,
                                           size: 38,
                                           borderRadius: 38,
                                         ),

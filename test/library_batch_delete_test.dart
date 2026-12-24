@@ -190,23 +190,9 @@ void main() {
     expect(deletedListIds, ['202']);
   });
 
-  testWidgets('LibraryPage 最近卡片封面以真实播放历史为准，点播失败不提前覆盖', (tester) async {
-    const playedSong = Song(
-      id: 'h1',
-      hash: 'HIST_A',
-      title: '历史已播曲',
-      artist: '歌手A',
-      coverUrl: 'https://cover.invalid/history_a.jpg',
-    );
-    const failedSong = Song(
-      id: 'f1',
-      hash: 'FAIL_B',
-      title: '点播失败曲',
-      artist: '歌手B',
-      coverUrl: 'https://cover.invalid/failed_b.jpg',
-    );
-    await PlaybackHistoryService().record(playedSong);
-
+  Future<(PlayerController, _LibraryDownloads)> openLibrary(
+    WidgetTester tester,
+  ) async {
     final client = ApiClient(
       client: MockClient((_) async => http.Response('{}', 200)),
     );
@@ -219,7 +205,7 @@ void main() {
     addTearDown(player.dispose);
     final downloadService = DownloadService();
     addTearDown(downloadService.dispose);
-    final downloads = DownloadController(downloadService, api);
+    final downloads = _LibraryDownloads(downloadService, api);
     addTearDown(downloads.dispose);
     final localMusic = LocalMusicController(autoInit: false);
     addTearDown(localMusic.dispose);
@@ -242,6 +228,51 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+
+    return (player, downloads);
+  }
+
+  testWidgets('已下载卡片始终取第一首已下载歌曲的封面，首曲无图时保留占位', (tester) async {
+    final (_, downloads) = await openLibrary(tester);
+    const url = 'https://cover.invalid/second.jpg';
+    const first = DownloadEntry(
+      song: Song(id: '1', title: '无封面', artist: '歌手', hash: 'A'),
+      quality: AudioQuality.standard,
+      status: DownloadStatus.downloaded,
+    );
+    const second = DownloadEntry(
+      song: Song(id: '2', title: '有封面', artist: '歌手', hash: 'B', coverUrl: url),
+      quality: AudioQuality.standard,
+      status: DownloadStatus.downloaded,
+    );
+    final cover = find.byWidgetPredicate((w) => w is Artwork && w.url == url);
+    downloads.show([first, second]);
+    await tester.pumpAndSettle();
+    expect(find.text('2 首'), findsOneWidget);
+    expect(cover, findsNothing);
+    downloads.show([second, first]);
+    await tester.pumpAndSettle();
+    expect(cover, findsOneWidget);
+  });
+
+  testWidgets('LibraryPage 最近卡片封面以真实播放历史为准，点播失败不提前覆盖', (tester) async {
+    const playedSong = Song(
+      id: 'h1',
+      hash: 'HIST_A',
+      title: '历史已播曲',
+      artist: '歌手A',
+      coverUrl: 'https://cover.invalid/history_a.jpg',
+    );
+    const failedSong = Song(
+      id: 'f1',
+      hash: 'FAIL_B',
+      title: '点播失败曲',
+      artist: '歌手B',
+      coverUrl: 'https://cover.invalid/failed_b.jpg',
+    );
+    await PlaybackHistoryService().record(playedSong);
+
+    final (player, _) = await openLibrary(tester);
 
     expect(
       find.byWidgetPredicate(
@@ -302,4 +333,16 @@ void main() {
       findsNothing,
     );
   });
+}
+
+class _LibraryDownloads extends DownloadController {
+  _LibraryDownloads(super.service, super.api);
+
+  @override
+  List<DownloadEntry> downloadEntries = const [];
+
+  void show(List<DownloadEntry> entries) {
+    downloadEntries = entries;
+    notifyListeners();
+  }
 }

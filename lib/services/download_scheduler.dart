@@ -2,10 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../core/api_client.dart';
 import '../models/download_models.dart';
 import '../models/music_models.dart';
 import 'download_file_verifier.dart';
@@ -13,6 +11,7 @@ import 'download_index.dart';
 import 'download_metadata_writer.dart';
 import 'download_ownership.dart';
 import 'download_service.dart';
+import 'kugou_quality.dart';
 import 'music_api.dart';
 
 enum _Admission { skipped, cancelled, failed, enqueued }
@@ -96,30 +95,6 @@ class DownloadScheduler {
 
   /// 下载降级链：无损 → 320K → 128K。
   /// 请求高质却无资源时逐级回退，记录实际成功档位。
-  AudioQuality? _nextLowerQuality(AudioQuality quality) {
-    switch (quality) {
-      case AudioQuality.lossless:
-        return AudioQuality.high;
-      case AudioQuality.high:
-        return AudioQuality.standard;
-      case AudioQuality.standard:
-        return null;
-    }
-  }
-
-  static bool _isNonFallbackTransportError(Object error) {
-    if (error is SocketException ||
-        error is TimeoutException ||
-        error is http.ClientException) {
-      return true;
-    }
-    if (error is ApiException) {
-      final code = error.statusCode;
-      return code == null || code >= 500;
-    }
-    return false;
-  }
-
   /// 解析下载地址并自动降级（lossless → high → standard）。
   /// 云盘歌曲走 [MusicApi.cloudSongUrl]（不参与公共音质降级）；
   /// 无地址或音质不可用时尝试下一档；网络断线/超时或网易云明确无版权/VIP试听直接中止。
@@ -138,34 +113,14 @@ class DownloadScheduler {
       final playUrl = await _resolveNeteaseDownloadUrl(song, quality);
       return (quality: quality, url: playUrl.url);
     }
-    var effectiveQuality = quality;
-    while (true) {
-      try {
-        final playUrl = await _api.songUrl(song, quality: effectiveQuality);
-        if (playUrl.url.isNotEmpty) {
-          return (quality: effectiveQuality, url: playUrl.url);
-        }
-      } catch (error) {
-        if (_isNonFallbackTransportError(error)) rethrow;
-        final fallback = _nextLowerQuality(effectiveQuality);
-        if (fallback == null) rethrow;
-        debugPrint(
-          '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 解析失败，'
-          '降级为 ${fallback.badge}',
-        );
-        effectiveQuality = fallback;
-        continue;
-      }
-      final fallback = _nextLowerQuality(effectiveQuality);
-      if (fallback == null) {
-        throw Exception('这首歌暂时没有可播放地址');
-      }
-      debugPrint(
-        '[KaMusic][download] ${song.title} ${effectiveQuality.badge} 无地址，'
-        '降级为 ${fallback.badge}',
-      );
-      effectiveQuality = fallback;
+    final (playUrl, tier) = await _api.resolveKugou(song, quality);
+    if (playUrl.url.isEmpty) throw Exception('这首歌暂时没有可播放地址');
+    if (tier == AudioQuality.lossless && playUrl.isLossy) {
+      throw Exception('无损音源不可用，请选择其他下载音质');
     }
+    final actual = playUrl.isLossy && (playUrl.kbps ?? 320) <= 128
+        ? AudioQuality.standard : tier;
+    return (quality: actual, url: playUrl.url);
   }
 
   Future<_Admission> _submit(
@@ -604,6 +559,8 @@ class DownloadScheduler {
           title: song.title,
           artist: song.artist,
           hash: song.hash,
+          highHash: song.highHash,
+          losslessHash: song.losslessHash,
           albumId: detail.albumId ?? song.albumId,
           albumAudioId: detail.albumAudioId ?? song.albumAudioId,
           albumName: detail.albumName?.isNotEmpty == true

@@ -77,6 +77,8 @@ class DownloadMetadataWriter {
               title: song.title,
               artist: song.artist,
               hash: song.hash,
+              highHash: song.highHash,
+              losslessHash: song.losslessHash,
               albumName: original.album,
               albumId: song.albumId,
               albumAudioId: song.albumAudioId,

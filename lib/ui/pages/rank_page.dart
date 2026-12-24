@@ -12,6 +12,7 @@ import '../widgets/now_playing_badge.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/song_action_sheets.dart';
 import '../widgets/song_artwork.dart';
+import '../widgets/state_selector.dart';
 import '../widgets/status_bar_overlay.dart';
 import '../widgets/toast.dart';
 
@@ -644,11 +645,17 @@ class _RankSongRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     // 歌曲行随 player 重建，排除语义树避免 Windows AXTree 竞态崩溃。
+    final artwork = SongArtwork(song: song, size: 50, borderRadius: 9);
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: player,
-        builder: (context, _) {
+      child: ListenableSelector<({bool active, bool playing})>(
+        listenable: player.playbackTrackNotifier,
+        selector: () {
           final active = player.currentSong?.hash == song.hash;
+          return (active: active, playing: active && player.isPlaying);
+        },
+        child: artwork,
+        builder: (context, trackState, cachedArtwork) {
+          final active = trackState.active;
           final activeColor = colorScheme.primary;
           return InkWell(
             borderRadius: BorderRadius.circular(AppRadius.lg),
@@ -668,7 +675,7 @@ class _RankSongRow extends StatelessWidget {
                     dimension: 50,
                     child: Stack(
                       children: [
-                        SongArtwork(song: song, size: 50, borderRadius: 9),
+                        cachedArtwork!,
                         Positioned(
                           left: 4,
                           top: 4,

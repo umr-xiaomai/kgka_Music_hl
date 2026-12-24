@@ -11,6 +11,7 @@ import 'artwork.dart';
 import 'favorite_button.dart';
 import 'marquee_text.dart';
 import 'player_queue_view.dart';
+import 'state_selector.dart';
 
 class CarLeftPlayerPanel extends StatelessWidget {
   const CarLeftPlayerPanel({
@@ -433,6 +434,27 @@ class _CarProgressBar extends StatefulWidget {
 class _CarProgressBarState extends State<_CarProgressBar> {
   Song? _draggingSong;
   int? _draggingRequestSerial;
+  late Listenable _progressListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _progressListenable = Listenable.merge([
+      widget.player,
+      widget.player.positionNotifier,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CarProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      _progressListenable = Listenable.merge([
+        widget.player,
+        widget.player.positionNotifier,
+      ]);
+    }
+  }
 
   bool _sameTrack(Song? a, Song? b) {
     if (a == null || b == null) return false;
@@ -454,8 +476,8 @@ class _CarProgressBarState extends State<_CarProgressBar> {
   Widget build(BuildContext context) {
     final player = widget.player;
     return RepaintBoundary(
-      child: ListenableBuilder(
-        listenable: Listenable.merge([player, player.positionNotifier]),
+      child: TickerAwareListenableBuilder(
+        listenable: _progressListenable,
         builder: (context, _) {
           final position = player.positionNotifier.value;
           final duration = player.duration;
