@@ -28,6 +28,13 @@ class _RecordingClient extends http.BaseClient {
 }
 
 void main() {
+  test('直链仅提供 AAC 后缀时也能识别有损音源', () {
+    final url = PlayUrl.fromJson({
+      'url': ['https://example.invalid/song.AAC?preview=0'],
+    });
+    expect(url.isLossy, isTrue);
+  });
+
   test('搜索 SQ/HQ 经缓存恢复后按档位取链，低码率 FLAC 不误降，歌曲身份不变', () async {
     final song = Song.fromCache(
       Song.fromSearch({

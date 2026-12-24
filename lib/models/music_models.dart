@@ -1723,6 +1723,7 @@ class PlayUrl {
     return switch (ext) {
       'flac' => 'flac',
       'mp3' => 'mp3',
+      'aac' => 'aac',
       'm4a' || 'mp4' => 'm4a',
       'wav' => 'wav',
       'ape' => 'ape',

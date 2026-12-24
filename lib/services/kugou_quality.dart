@@ -56,10 +56,11 @@ extension KugouQuality on MusicApi {
       }
     }
     if (substitute != null) {
-      final kbps = substitute.kbps;
+      // 高品请求未能提供更好的地址时，保留已有的有损音源。
+      // 未提供码率时按标准档处理，避免误入无损缓存或被下载器拒绝。
       return (
         substitute,
-        kbps != null && kbps <= 128 ? AudioQuality.standard : requested,
+        (substitute.kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard,
       );
     }
     return (PlayUrl(url: '', hash: song.hash), requested);
