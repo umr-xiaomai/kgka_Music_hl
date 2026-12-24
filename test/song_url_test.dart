@@ -109,6 +109,61 @@ void main() {
     expect(calls, ['base', 'hq', 'base', 'base']);
   });
 
+  test('关闭自动降档时拒绝无后缀无格式的 128K 替代音源，保留明确 FLAC 的低码率结果', () async {
+    const song = Song(
+      id: '1',
+      title: '测试曲',
+      artist: '测试歌手',
+      hash: 'base',
+      losslessHash: 'sq',
+    );
+    late Map<String, Object?> payload;
+    final api = MusicApi(
+      ApiClient(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(payload), 200),
+        ),
+      ),
+    );
+
+    // 无后缀、无格式、br 为 128000：isLosslessSubstitute 为 true，禁止降档时必须拒绝
+    payload = {
+      'url': ['https://example.org/stream/opaque-track'],
+      'br': 128000,
+    };
+    await expectLater(
+      api.resolveKugou(song, AudioQuality.lossless, allowFallback: false),
+      throwsA(isA<ApiException>()),
+    );
+
+    // 明确声明 ext: flac（即使 URL 无后缀且 br 为 128000）应保留为无损
+    payload = {
+      'url': ['https://example.org/stream/opaque-flac'],
+      'ext': 'flac',
+      'br': 128000,
+    };
+    final (declaredFlac, declaredTier) = await api.resolveKugou(
+      song,
+      AudioQuality.lossless,
+      allowFallback: false,
+    );
+    expect(declaredTier, AudioQuality.lossless);
+    expect(declaredFlac.actualFormat, 'flac');
+
+    // URL 后缀明确为 .flac 的低码率音源同样保留为无损
+    payload = {
+      'url': ['https://example.org/stream/quiet.flac'],
+      'br': 96,
+    };
+    final (extFlac, extTier) = await api.resolveKugou(
+      song,
+      AudioQuality.lossless,
+      allowFallback: false,
+    );
+    expect(extTier, AudioQuality.lossless);
+    expect(extFlac.actualFormat, 'flac');
+  });
+
   group('MusicApi.songUrl', () {
     test('不把 hash 等非数字 albumAudioId 传给播放接口', () async {
       final httpClient = _RecordingClient();

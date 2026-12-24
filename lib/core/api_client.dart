@@ -34,12 +34,15 @@ class ApiClient {
   int _sessionGeneration = 0;
   int get sessionGeneration => _sessionGeneration;
 
-  void clearSession() {
+  void replaceSession({String? token, String? t1, String? sessionId}) {
     _sessionGeneration++;
-    token = null;
-    t1 = null;
-    sessionId = null;
+    this.token = token;
+    this.t1 = t1;
+    this.sessionId =
+        (sessionId != null && sessionId.isNotEmpty) ? sessionId : null;
   }
+
+  void clearSession() => replaceSession();
 
   // 覆盖连接和读取响应体。到期后中止底层传输，晚到的响应也不能更新会话。
   Future<http.Response> _request(
@@ -74,6 +77,20 @@ class ApiClient {
   Future<dynamic> get(String path, [Map<String, Object?> query = const {}]) {
     return _sendWithRetry(
       () => _get(AppConfig.apiUri(path, query), headers: _headers),
+    );
+  }
+
+  /// 使用独立候选凭据发送 GET，不读取也不改写全局活跃会话，返回解包数据与响应会话头。
+  Future<({dynamic data, String? sessionId})> getCandidate(
+    String path, {
+    Map<String, Object?> query = const {},
+    String? token,
+    String? t1,
+    String? sessionId,
+  }) {
+    final headers = _headersFor(token: token, t1: t1, sessionId: sessionId);
+    return _sendCandidate(
+      () => _get(AppConfig.apiUri(path, query), headers: headers),
     );
   }
 
@@ -129,6 +146,28 @@ class ApiClient {
     );
   }
 
+  /// 使用独立候选凭据发送 POST，不读取也不改写全局活跃会话，返回解包数据与响应会话头。
+  Future<({dynamic data, String? sessionId})> postCandidate(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+    String? token,
+    String? t1,
+    String? sessionId,
+    Duration? timeout,
+  }) {
+    final headers = _headersFor(token: token, t1: t1, sessionId: sessionId);
+    return _sendCandidate(
+      () => _request(
+        'POST',
+        AppConfig.apiUri(path, query),
+        headers: headers,
+        body: body,
+        timeout: timeout,
+      ),
+    );
+  }
+
   /// POST 并保留响应外层结构（不剥离 `data`）。
   ///
   /// 需要读取顶层 `status` / `error_code` 判断结果是否被服务端接受的接口用这个。
@@ -160,7 +199,14 @@ class ApiClient {
     );
   }
 
-  Map<String, String> get _headers {
+  Map<String, String> get _headers =>
+      _headersFor(token: token, t1: t1, sessionId: sessionId);
+
+  Map<String, String> _headersFor({
+    String? token,
+    String? t1,
+    String? sessionId,
+  }) {
     final headers = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json',
@@ -177,6 +223,26 @@ class ApiClient {
     }
 
     return headers;
+  }
+
+  Future<({dynamic data, String? sessionId})> _sendCandidate(
+    Future<http.Response> Function() request, {
+    int maxRetries = 2,
+    bool unwrap = true,
+  }) async {
+    String? capturedSessionId;
+    final data = await _sendWithRetry(
+      () async {
+        final response = await request();
+        final sid = response.headers['x-kg-session-id'];
+        capturedSessionId = (sid != null && sid.isNotEmpty) ? sid : null;
+        return response;
+      },
+      maxRetries: maxRetries,
+      unwrap: unwrap,
+      updateSession: false,
+    );
+    return (data: data, sessionId: capturedSessionId);
   }
 
   /// 带自动重试的请求发送。

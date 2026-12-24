@@ -2202,15 +2202,24 @@ class SearchHotCategory {
 }
 
 class QrCodeInfo {
-  const QrCodeInfo({required this.key, required this.imageUrl});
+  const QrCodeInfo({
+    required this.key,
+    required this.imageUrl,
+    this.sessionId,
+  });
 
   final String key;
   final String imageUrl;
+  final String? sessionId;
 
-  factory QrCodeInfo.fromJson(Map<String, dynamic> json) {
+  factory QrCodeInfo.fromJson(
+    Map<String, dynamic> json, {
+    String? sessionId,
+  }) {
     return QrCodeInfo(
       key: asString(json['qrcode']) ?? '',
       imageUrl: asString(json['qrcode_img']) ?? '',
+      sessionId: sessionId,
     );
   }
 }
@@ -2220,6 +2229,7 @@ class QrCheckResult {
     required this.status,
     this.token,
     this.userId,
+    this.sessionId,
     this.nickname,
     this.avatar,
   });
@@ -2227,6 +2237,7 @@ class QrCheckResult {
   final int status;
   final String? token;
   final String? userId;
+  final String? sessionId;
   final String? nickname;
   final String? avatar;
 
@@ -2236,11 +2247,15 @@ class QrCheckResult {
   bool get isExpired => status == 0;
   bool get isSuccess => status == 4 && token != null && token!.isNotEmpty;
 
-  factory QrCheckResult.fromJson(Map<String, dynamic> json) {
+  factory QrCheckResult.fromJson(
+    Map<String, dynamic> json, {
+    String? sessionId,
+  }) {
     return QrCheckResult(
       status: asInt(json['status']) ?? 0,
       token: asString(json['token']),
       userId: asString(json['userid']),
+      sessionId: sessionId,
       nickname: asString(json['nickname']),
       avatar: asString(json['pic']),
     );

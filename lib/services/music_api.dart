@@ -29,22 +29,25 @@ class MusicApi {
   /// 暴露 ApiClient 当前持有的后端 session key（由响应 header 自动保存）。
   String? get clientSessionId => _client.sessionId;
 
-  void setSession(LoginSession? session) {
+  void setSession(LoginSession? session, {bool isRenewal = false}) {
     if (session == null) {
       _client.clearSession();
       _userId.value = null;
       return;
     }
-    _client.token = session.token;
-    _client.t1 = session.t1;
-    // 扫码/手机号登录返回的 session 不携带 sessionId，
-    // 此时 _client.sessionId 已由 ApiClient._processResponse 从
-    // 登录请求的响应 header (X-Kg-Session-Id) 中保存。
-    // 不能用 null 覆盖，否则后续请求无法关联到后端 session，
-    // 导致 /user/detail、/user/playlist 等接口拿不到登录态。
-    final sid = session.sessionId;
-    if (sid != null && sid.isNotEmpty) {
-      _client.sessionId = sid;
+    if (isRenewal) {
+      _client.token = session.token;
+      _client.t1 = session.t1;
+      final sid = session.sessionId;
+      if (sid != null && sid.isNotEmpty) {
+        _client.sessionId = sid;
+      }
+    } else {
+      _client.replaceSession(
+        token: session.token,
+        t1: session.t1,
+        sessionId: session.sessionId,
+      );
     }
     final id = session.userId?.trim();
     _userId.value = session.isValid && id != null && id.isNotEmpty && id != '0'
@@ -66,16 +69,15 @@ class MusicApi {
     required String code,
     String? userId,
   }) async {
-    final json = asMap(
-      await _client.post(
-        '/login/cellphone',
-        body: {
-          'mobile': mobile,
-          'code': code,
-          if (userId != null && userId.isNotEmpty) 'userId': userId,
-        },
-      ),
+    final response = await _client.postCandidate(
+      '/login/cellphone',
+      body: {
+        'mobile': mobile,
+        'code': code,
+        if (userId != null && userId.isNotEmpty) 'userId': userId,
+      },
     );
+    final json = asMap(response.data);
     if (_requiresUserSelection(json)) {
       final accounts = asList(json['accounts'])
           .whereType<Map>()
@@ -98,14 +100,18 @@ class MusicApi {
         userId: session.userId,
         token: session.token,
         t1: session.t1,
-        sessionId: _client.sessionId,
+        sessionId: response.sessionId,
       ),
     );
   }
 
   Future<LoginSession> refreshToken({LoginSession? current}) async {
     final query = <String, Object?>{};
-    final token = current?.token ?? _client.token;
+    final useCandidate = current != null;
+    final token = useCandidate ? current.token : _client.token;
+    final t1 = useCandidate ? current.t1 : _client.t1;
+    final currentSessionId =
+        useCandidate ? current.sessionId : _client.sessionId;
     final userId = current?.userId;
     if (token != null && token.isNotEmpty) {
       query['token'] = token;
@@ -113,7 +119,14 @@ class MusicApi {
     if (userId != null && userId.isNotEmpty && userId != '0') {
       query['userid'] = userId;
     }
-    final json = asMap(await _client.post('/login/token', query: query));
+    final response = await _client.postCandidate(
+      '/login/token',
+      query: query,
+      token: token,
+      t1: t1,
+      sessionId: currentSessionId,
+    );
+    final json = asMap(response.data);
     final session = LoginSession.fromJson(json);
     if (session.token == null || session.token!.isEmpty) {
       throw ApiException('刷新登录凭证失败${_failureSuffix(json)}');
@@ -125,8 +138,8 @@ class MusicApi {
       token: session.token,
       t1: (session.t1 != null && session.t1!.isNotEmpty)
           ? session.t1
-          : current?.t1 ?? _client.t1,
-      sessionId: _client.sessionId,
+          : t1,
+      sessionId: response.sessionId ?? currentSessionId,
       nickname: current?.nickname,
       avatarUrl: current?.avatarUrl,
     );
@@ -137,13 +150,26 @@ class MusicApi {
   }
 
   Future<QrCodeInfo> getQrCode() async {
-    final json = asMap(await _client.get('/login/qr/key'));
-    return QrCodeInfo.fromJson(json);
+    final response = await _client.getCandidate('/login/qr/key');
+    return QrCodeInfo.fromJson(
+      asMap(response.data),
+      sessionId: response.sessionId,
+    );
   }
 
-  Future<QrCheckResult> checkQrStatus(String key) async {
-    final json = asMap(await _client.get('/login/qr/check', {'key': key}));
-    return QrCheckResult.fromJson(json);
+  Future<QrCheckResult> checkQrStatus(
+    String key, {
+    String? sessionId,
+  }) async {
+    final response = await _client.getCandidate(
+      '/login/qr/check',
+      query: {'key': key},
+      sessionId: sessionId,
+    );
+    return QrCheckResult.fromJson(
+      asMap(response.data),
+      sessionId: response.sessionId ?? sessionId,
+    );
   }
 
   Future<UserProfile> userDetail() async {

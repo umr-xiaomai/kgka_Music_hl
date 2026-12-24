@@ -32,7 +32,7 @@ class _FakeQrApi extends Fake implements MusicApi {
   }
 
   @override
-  Future<QrCheckResult> checkQrStatus(String key) {
+  Future<QrCheckResult> checkQrStatus(String key, {String? sessionId}) {
     checkQrCalls++;
     final completer = pollCompleter ?? Completer<QrCheckResult>();
     pollCompleter = completer;
@@ -42,9 +42,13 @@ class _FakeQrApi extends Fake implements MusicApi {
 
 class _RecordingAuth extends Fake implements AuthController {
   int loginWithSessionCalls = 0;
+  int cancelPendingLoginCalls = 0;
 
   @override
   bool get isLoading => false;
+
+  @override
+  bool get isLoggedIn => false;
 
   @override
   String? get errorMessage => null;
@@ -56,7 +60,15 @@ class _RecordingAuth extends Fake implements AuthController {
   void removeListener(VoidCallback listener) {}
 
   @override
-  Future<void> loginWithSession(LoginSession session) async {
+  void cancelPendingLogin() {
+    cancelPendingLoginCalls++;
+  }
+
+  @override
+  Future<void> loginWithSession(
+    LoginSession session, {
+    bool Function()? isCancelled,
+  }) async {
     loginWithSessionCalls++;
   }
 }
@@ -268,6 +280,270 @@ void main() {
 
       expect(auth.loginWithSessionCalls, 0);
       expect(qrApi.checkQrCalls, 1);
+    });
+
+    for (final bFinishesFirst in [true, false]) {
+      testWidgets(
+        '连续扫码确认 A 与 B（${bFinishesFirst ? "B 先完成" : "A 先完成"}），卸载登录页后账号、偏好与请求头均属于 B',
+        (tester) async {
+          final theme = ThemeController();
+          addTearDown(theme.dispose);
+
+          var qrCount = 0;
+          final tokenStartedA = Completer<void>();
+          final tokenStartedB = Completer<void>();
+          final tokenRefreshA = Completer<http.Response>();
+          final tokenRefreshB = Completer<http.Response>();
+          final detailSessionHeaders = <String?>[];
+          final detailT1Headers = <String?>[];
+
+          final client = ApiClient(
+            client: MockClient((request) async {
+              switch (request.url.path) {
+                case '/login/qr/key':
+                  qrCount++;
+                  final tag = qrCount == 1 ? 'A' : 'B';
+                  return jsonResponse(
+                    {
+                      'status': 1,
+                      'data': {
+                        'qrcode': 'qr-$tag',
+                        'qrcode_img': 'https://example.invalid/$tag.png',
+                      },
+                    },
+                    headers: {'x-kg-session-id': 'qr-key-$tag'},
+                  );
+                case '/login/qr/check':
+                  final key = request.url.queryParameters['key'];
+                  if (key == 'qr-A') {
+                    expect(request.headers['x-kg-session-id'], 'qr-key-A');
+                    return jsonResponse(
+                      {
+                        'status': 1,
+                        'data': {
+                          'status': 4,
+                          'userid': '101',
+                          'token': 'qr-tok-A',
+                          'nickname': '用户A',
+                        },
+                      },
+                      headers: {'x-kg-session-id': 'qr-check-A'},
+                    );
+                  }
+                  expect(key, 'qr-B');
+                  expect(request.headers['x-kg-session-id'], 'qr-key-B');
+                  return jsonResponse(
+                    {
+                      'status': 1,
+                      'data': {
+                        'status': 4,
+                        'userid': '202',
+                        'token': 'qr-tok-B',
+                        'nickname': '用户B',
+                      },
+                    },
+                    headers: {'x-kg-session-id': 'qr-check-B'},
+                  );
+                case '/login/token':
+                  final uid = request.url.queryParameters['userid'];
+                  if (uid == '101') {
+                    expect(request.headers['x-kg-session-id'], 'qr-check-A');
+                    if (!tokenStartedA.isCompleted) tokenStartedA.complete();
+                    return tokenRefreshA.future;
+                  }
+                  expect(uid, '202');
+                  expect(request.headers['x-kg-session-id'], 'qr-check-B');
+                  if (!tokenStartedB.isCompleted) tokenStartedB.complete();
+                  return tokenRefreshB.future;
+                case '/user/detail':
+                  detailSessionHeaders.add(request.headers['x-kg-session-id']);
+                  detailT1Headers.add(request.headers['t1']);
+                  return jsonResponse({
+                    'status': 1,
+                    'data': {'nickname': '正式用户B'},
+                  });
+                default:
+                  return jsonResponse({'status': 1, 'data': {}});
+              }
+            }),
+          );
+          addTearDown(client.close);
+
+          final api = MusicApi(client);
+          final auth = AuthController(api, CacheService(store: NoDiskStore()));
+          addTearDown(auth.dispose);
+          await auth.vipClaim.setAutoEnabled(false);
+
+          final observedListeningUsers = <String?>[];
+          api.userId.addListener(() {
+            observedListeningUsers.add(api.userId.value);
+          });
+
+          await tester.pumpWidget(
+            AnimatedBuilder(
+              animation: auth,
+              builder: (context, _) => MaterialApp(
+                home: auth.isLoggedIn
+                    ? const Scaffold(body: Text('已进入主页'))
+                    : LoginPage(auth: auth, api: api),
+              ),
+            ),
+          );
+
+          // 1. 扫码确认账号 A，暂缓 /login/token
+          await tester.tap(find.text('扫码登录'));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 2));
+          await tokenStartedA.future;
+          await tester.pump();
+          expect(client.sessionId, isNull);
+          expect(auth.isLoggedIn, isFalse);
+
+          // 2. 切到手机号页再返回扫码页，取消 A 的待确认流程并确认账号 B
+          await tester.tap(find.text('手机号登录'));
+          await tester.pump();
+          expect(auth.isLoading, isFalse);
+
+          await tester.tap(find.text('扫码登录'));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 2));
+          await tokenStartedB.future;
+          await tester.pump();
+          expect(client.sessionId, isNull);
+          expect(auth.isLoading, isTrue);
+
+          final responseA = jsonResponse(
+            {
+              'status': 1,
+              'data': {'userid': '101', 'token': 'tok-A', 't1': 't1-A'},
+            },
+            headers: {'x-kg-session-id': 'sess-A'},
+          );
+          final responseB = jsonResponse(
+            {
+              'status': 1,
+              'data': {'userid': '202', 'token': 'tok-B', 't1': 't1-B'},
+            },
+            headers: {'x-kg-session-id': 'sess-B'},
+          );
+
+          // 3. 按两种顺序放行，登录成功后立即卸载 LoginPage
+          if (bFinishesFirst) {
+            tokenRefreshB.complete(responseB);
+            await tester.pumpAndSettle();
+            expect(find.text('已进入主页'), findsOneWidget);
+            expect(find.byType(LoginPage), findsNothing);
+
+            tokenRefreshA.complete(responseA);
+            await tester.pumpAndSettle();
+          } else {
+            tokenRefreshA.complete(responseA);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 50));
+            expect(auth.isLoggedIn, isFalse);
+            expect(auth.isLoading, isTrue);
+            expect(client.sessionId, isNull);
+            expect(find.byType(LoginPage), findsOneWidget);
+
+            tokenRefreshB.complete(responseB);
+            await tester.pumpAndSettle();
+            expect(find.text('已进入主页'), findsOneWidget);
+            expect(find.byType(LoginPage), findsNothing);
+          }
+
+          // 4. 核对控制器、持久化、听歌账号及退出登录页后的下一次请求头全部属于 B
+          expect(auth.isLoggedIn, isTrue);
+          expect(auth.session?.userId, '202');
+          expect(auth.session?.token, 'tok-B');
+          expect(auth.session?.t1, 't1-B');
+          expect(auth.session?.sessionId, 'sess-B');
+          expect(api.userId.value, '202');
+          expect(observedListeningUsers, ['202']);
+          expect(client.sessionId, 'sess-B');
+
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString('ka_music_user_id'), '202');
+          expect(prefs.getString('ka_music_token'), 'tok-B');
+          expect(prefs.getString('ka_music_t1'), 't1-B');
+          expect(prefs.getString('ka_music_session_id'), 'sess-B');
+
+          expect(detailSessionHeaders, isNotEmpty);
+          expect(detailSessionHeaders, everyElement('sess-B'));
+
+          detailSessionHeaders.clear();
+          detailT1Headers.clear();
+          await auth.refreshUserInfo();
+          expect(detailSessionHeaders, ['sess-B']);
+          expect(detailT1Headers, ['t1-B']);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+
+    testWidgets('扫码确认后在刷新返回前离开页面，迟到响应不发布会话也不写入请求头', (
+      tester,
+    ) async {
+      final theme = ThemeController();
+      addTearDown(theme.dispose);
+      final tokenStarted = Completer<void>();
+      final tokenRefresh = Completer<http.Response>();
+
+      final client = ApiClient(
+        client: MockClient((request) async {
+          switch (request.url.path) {
+            case '/login/qr/key':
+              return jsonResponse({
+                'status': 1,
+                'data': {'qrcode': 'qr-1', 'qrcode_img': 'https://example.com'},
+              });
+            case '/login/qr/check':
+              return jsonResponse(
+                {
+                  'status': 1,
+                  'data': {'status': 4, 'userid': '101', 'token': 'qr-tok'},
+                },
+                headers: {'x-kg-session-id': 'qr-sess'},
+              );
+            case '/login/token':
+              tokenStarted.complete();
+              return tokenRefresh.future;
+            default:
+              return jsonResponse({'status': 1, 'data': {}});
+          }
+        }),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final auth = AuthController(api, CacheService(store: NoDiskStore()));
+      addTearDown(auth.dispose);
+
+      await tester.pumpWidget(MaterialApp(home: LoginPage(auth: auth, api: api)));
+      await tester.tap(find.text('扫码登录'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await tokenStarted.future;
+      await tester.pump();
+
+      // 卸载登录页后再放行 /login/token
+      await tester.pumpWidget(const SizedBox.shrink());
+      tokenRefresh.complete(
+        jsonResponse(
+          {
+            'status': 1,
+            'data': {'userid': '101', 'token': 'tok-101', 't1': 't1-101'},
+          },
+          headers: {'x-kg-session-id': 'sess-101'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(auth.isLoggedIn, isFalse);
+      expect(api.userId.value, isNull);
+      expect(client.sessionId, isNull);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('ka_music_user_id'), isNull);
+      expect(prefs.getString('ka_music_session_id'), isNull);
     });
   });
 

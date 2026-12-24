@@ -34,9 +34,11 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   var _tabIndex = 0;
   QrCodeInfo? _qrCode;
+  String? _qrSessionId;
   String _qrStatusText = '';
   bool _qrLoading = false;
   bool _qrExpired = false;
+  bool _qrSubmitting = false;
   Timer? _qrPollTimer;
   int _qrSessionGeneration = 0;
   bool _qrPollInFlight = false;
@@ -77,6 +79,10 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     _qrPollInFlight = false;
     _qrPollTimer?.cancel();
     _qrPollTimer = null;
+    if (_qrSubmitting) {
+      _qrSubmitting = false;
+      widget.auth.cancelPendingLogin();
+    }
   }
 
   Future<void> _showErrorDialog(String message) async {
@@ -379,6 +385,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     final generation = _qrSessionGeneration;
     setState(() {
       _qrCode = null;
+      _qrSessionId = null;
       _qrStatusText = '获取二维码中...';
       _qrLoading = true;
       _qrExpired = false;
@@ -390,6 +397,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       }
       setState(() {
         _qrCode = qr;
+        _qrSessionId = qr.sessionId;
         _qrLoading = false;
         _qrStatusText = '请使用酷狗音乐App扫码';
       });
@@ -426,32 +434,61 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     }
     _qrPollInFlight = true;
     try {
-      final result = await widget.api.checkQrStatus(key);
+      final result = await widget.api.checkQrStatus(
+        key,
+        sessionId: _qrSessionId,
+      );
       if (!mounted || generation != _qrSessionGeneration || _tabIndex != 1) {
         return;
       }
+      if (result.sessionId != null && result.sessionId!.isNotEmpty) {
+        _qrSessionId = result.sessionId;
+      }
       if (result.isSuccess) {
+        final candidateSessionId = _qrSessionId;
         _stopQrPolling();
         final submitting = _qrSessionGeneration;
+        _qrSubmitting = true;
+        setState(() {
+          _qrLoading = true;
+          _qrExpired = false;
+          _qrStatusText = '正在验证登录信息...';
+        });
         final session = LoginSession(
           userId: result.userId ?? '',
           token: result.token ?? '',
+          sessionId: candidateSessionId,
           nickname: result.nickname,
           avatarUrl: result.avatar,
         );
         try {
-          await widget.auth.loginWithSession(session);
+          await widget.auth.loginWithSession(
+            session,
+            isCancelled: () => !mounted || submitting != _qrSessionGeneration,
+          );
           if (!mounted || submitting != _qrSessionGeneration) return;
+          _qrSubmitting = false;
           if (widget.auth.errorMessage != null &&
               widget.auth.errorMessage!.isNotEmpty) {
             setState(() {
+              _qrLoading = false;
               _qrExpired = true;
               _qrStatusText = '登录失败，请刷新二维码后重试';
             });
             _showErrorDialog(widget.auth.errorMessage!);
+          } else if (!widget.auth.isLoggedIn) {
+            setState(() {
+              _qrLoading = false;
+            });
           }
         } catch (e) {
-          if (!mounted) return;
+          if (!mounted || submitting != _qrSessionGeneration) return;
+          _qrSubmitting = false;
+          setState(() {
+            _qrLoading = false;
+            _qrExpired = true;
+            _qrStatusText = '登录失败，请刷新二维码后重试';
+          });
           _showErrorDialog('扫码登录处理失败：$e');
         }
         return;

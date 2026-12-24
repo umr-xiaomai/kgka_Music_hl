@@ -145,7 +145,7 @@ class DownloadScheduler {
       cancelled: () => _downloadAttempts[key] != attempt,
     );
     if (playUrl.url.isEmpty) throw Exception('这首歌暂时没有可播放地址');
-    if (tier == AudioQuality.lossless && playUrl.isLossy) {
+    if (tier == AudioQuality.lossless && playUrl.isLosslessSubstitute) {
       throw Exception('无损音源不可用，请选择其他下载音质');
     }
     final actual = playUrl.isStandardBitrate ? AudioQuality.standard : tier;

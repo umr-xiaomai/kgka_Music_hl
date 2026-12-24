@@ -40,8 +40,7 @@ extension KugouQuality on MusicApi {
           if (!allowFallback || substitute?.isStandardBitrate == true) break;
           continue;
         }
-        if (quality == AudioQuality.lossless &&
-            (allowFallback ? result.isLosslessSubstitute : result.isLossy)) {
+        if (quality == AudioQuality.lossless && result.isLosslessSubstitute) {
           if (!allowFallback) throw ApiException('未取得无损音源');
           substitute = result;
           if ((result.kbps ?? 0) >= 320) return (result, AudioQuality.high);
