@@ -120,6 +120,15 @@ class CaptionService {
 
   bool _handlerRegistered = false;
 
+  /// 注销静态通道上的回调（见 WindowService.dispose 的说明）。
+  void dispose() {
+    if (_handlerRegistered) {
+      _channel.setMethodCallHandler(null);
+      _handlerRegistered = false;
+    }
+  }
+
+
   /// 窗口最大化状态变化回调。
   ///
   /// 原生侧在 WM_SIZE 里判断状态是否**真的**变了才推送，因此这里不会收到

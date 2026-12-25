@@ -90,6 +90,9 @@ class TrayController {
     _tray.onUnavailable = _handleUnavailable;
 
     final available = await _tray.initialize();
+    // 初始化是异步的：等待期间控制器可能已被 dispose（页面卸载、托盘重建）。
+    // 此时不能再挂监听或刷菜单，否则会在已释放的控制器上派发。
+    if (_disposed) return false;
     if (!available) return false;
     _trayInitialized = true;
 
@@ -98,7 +101,7 @@ class TrayController {
     _auth.addListener(_scheduleRefresh);
 
     await _refresh(force: true);
-    return true;
+    return !_disposed;
   }
 
   void _handleUnavailable() {

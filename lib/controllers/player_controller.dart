@@ -4837,6 +4837,13 @@ class PlayerController extends ChangeNotifier {
 
   /// 是否应保留磁盘上的待恢复状态、不写当前内存状态。
   ///
+  /// 判定依据是「有没有可落盘的变化」，不是「有没有尝试过」：点「私人 FM」
+  /// 后请求还在路上、或点播失联本地文件时预检失败提前返回，队列与当前曲
+  /// 都没变，但 [_playAttemptSerial] 已自增。按「尝试过就不再保护」判断，
+  /// 随后的失焦/退出仍会把空队列写进磁盘并清掉进度。因此只认真正改变了
+  /// 队列内容或已发起加载的信号：[_queueEditSerial]、[_queueStateVersion]、
+  /// [_playRequestSerial]。
+  ///
   /// 条件：本地恢复还没完成，且用户尚未做任何会取消恢复的操作。这里的
   /// 判定与 [restoreQueueState] 里的 superseded 同源：点歌、切歌、编辑
   /// 队列或开始加载私人 FM 后，恢复会被取消，用户已经产生了新状态，此时
@@ -4847,7 +4854,7 @@ class PlayerController extends ChangeNotifier {
   bool get _shouldPreserveUnrestoredState =>
       !_queueStateRestored &&
       _queueEditSerial == 0 &&
-      _playAttemptSerial == 0 &&
+      _queueStateVersion == 1 &&
       _playRequestSerial == 0 &&
       !_isLoadingPersonalFm;
 

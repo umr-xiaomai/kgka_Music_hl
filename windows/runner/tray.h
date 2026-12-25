@@ -107,6 +107,8 @@ class TrayIcon {
  private:
   void AddOrUpdateIcon();
   void DestroyMenu();
+  // 按 items_ 重建弹出菜单；菜单展开期间不要调用（见 menu_open_）。
+  void RebuildMenu();
 
   HWND window_ = nullptr;
   HICON icon_ = nullptr;
@@ -123,6 +125,23 @@ class TrayIcon {
   MenuClickCallback menu_click_callback_;
   ActivateCallback activate_callback_;
   UnavailableCallback unavailable_callback_;
+
+  // 右键菜单是否正处在阻塞式 TrackPopupMenu 循环里。
+  //
+  // 菜单展开期间，Dart 通道消息和窗口消息仍在派发：切歌会触发 setMenu，
+  // 若此时直接 DestroyMenu() 重建，正在显示的菜单会被销毁（菜单中途消失、
+  // 返回后下标错位）。因此菜单打开期间只记下待更新的项，等关闭后再重建。
+  bool menu_open_ = false;
+  bool menu_dirty_ = false;
+  std::vector<MenuEntry> pending_items_;
+
+  // 存活标记：TrackPopupMenu 返回后用它确认本对象仍在。
+  //
+  // 菜单展开期间窗口可能被销毁（WM_DESTROY → FlutterWindow::OnDestroy()
+  // 释放 tray_），TrackPopupMenu 返回后若继续访问 window_/items_/
+  // menu_click_callback_ 就是 Use-After-Free。回调里只持有 weak_ptr，
+  // 对象已销毁时直接放弃。
+  std::shared_ptr<int> life_ = std::make_shared<int>(0);
 };
 
 // 把 TrayIcon 接到 Flutter 引擎上：

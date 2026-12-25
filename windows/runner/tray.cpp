@@ -153,7 +153,18 @@ void TrayIcon::DestroyMenu() {
 }
 
 void TrayIcon::SetMenuItems(std::vector<MenuEntry> items) {
+  // 菜单正在显示时不能重建：DestroyMenu() 会销毁正在被 TrackPopupMenu
+  // 使用的句柄。先记下来，等菜单关闭后由 ShowContextMenu 补建。
+  if (menu_open_) {
+    pending_items_ = std::move(items);
+    menu_dirty_ = true;
+    return;
+  }
   items_ = std::move(items);
+  RebuildMenu();
+}
+
+void TrayIcon::RebuildMenu() {
   DestroyMenu();
   menu_ = ::CreatePopupMenu();
   if (menu_ == nullptr) {
@@ -185,22 +196,49 @@ void TrayIcon::ShowContextMenu() {
   if (menu_ == nullptr || window_ == nullptr) {
     return;
   }
+  // 防止重入：菜单已经打开时再点托盘不再叠一层。
+  if (menu_open_) {
+    return;
+  }
 
   POINT cursor{};
   if (!::GetCursorPos(&cursor)) {
     return;
   }
 
+  // TrackPopupMenu 是阻塞式模态循环：期间窗口消息、Dart 通道消息都会派发，
+  // 本对象可能在返回前就被销毁（WM_DESTROY 释放 tray_）。因此只把需要的
+  // 值拷到局部，返回后用存活标记确认对象仍在，再派发回调。
+  const HWND host = window_;
+  const HMENU menu = menu_;
+  std::weak_ptr<int> life = life_;
+  menu_open_ = true;
+
   // TrackPopupMenu 的经典要求：先把窗口设为前台，菜单关闭后再补一条无害
   // 消息。缺了这两步，点在菜单外面时菜单不会消失，会一直挂在屏幕上。
-  ::SetForegroundWindow(window_);
+  ::SetForegroundWindow(host);
   const UINT command = ::TrackPopupMenu(
-      menu_,
+      menu,
       // 右键菜单从光标位置向左上展开，与系统其它托盘菜单一致。
       TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN |
           TPM_BOTTOMALIGN,
-      cursor.x, cursor.y, 0, window_, nullptr);
-  ::PostMessageW(window_, WM_NULL, 0, 0);
+      cursor.x, cursor.y, 0, host, nullptr);
+  ::PostMessageW(host, WM_NULL, 0, 0);
+
+  // 对象已销毁：菜单句柄和回调都随之失效，直接返回。
+  if (life.expired()) {
+    return;
+  }
+
+  menu_open_ = false;
+
+  // 菜单展开期间收到的新菜单项，现在补建。
+  if (menu_dirty_) {
+    menu_dirty_ = false;
+    items_ = std::move(pending_items_);
+    pending_items_.clear();
+    RebuildMenu();
+  }
 
   if (command >= kMenuCommandBase && command <= kMenuCommandMax) {
     const size_t index = static_cast<size_t>(command - kMenuCommandBase);
@@ -552,12 +590,19 @@ void WindowHost::HandleMethodCall(
     //
     // 不用 PostMessage(WM_CLOSE)：那会再走一遍关闭策略判定，
     // 而「Dart 已经落盘完毕，现在退出」的语义是无条件的。
+    //
+    // 顺序必须是「先应答，后销毁」：DestroyWindow 会同步派发 WM_DESTROY，
+    // 在返回前就执行 FlutterWindow::OnDestroy() 里的 window_host_.reset()
+    // 与 flutter_controller_ = nullptr —— 也就是销毁 this 和引擎。若先销毁，
+    // 后面的 result->Success() 就是在已释放的对象上调用（UAF）。
     ::KillTimer(window_, kQuitFallbackTimerId);
     awaiting_dart_quit_ = false;
-    if (window_ != nullptr) {
-      ::DestroyWindow(window_);
-    }
+    HWND target = window_;
     result->Success();
+    // 从此处起不能再访问任何成员。
+    if (target != nullptr) {
+      ::DestroyWindow(target);
+    }
     return;
   }
 

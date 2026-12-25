@@ -71,6 +71,20 @@ class WindowService {
 
   bool _handlerRegistered = false;
 
+  /// 注销静态通道上的回调。
+  ///
+  /// `_channel` 是 static 的，handler 也是静态注册的；不摘掉的话，页面销毁
+  /// 后原生侧仍会把 onCloseRequested 送进已释放的 State（访问已 dispose 的
+  /// 控制器）。应用退出或 State 卸载时必须调用。
+  void dispose() {
+    onCloseRequested = null;
+    if (_handlerRegistered) {
+      _channel.setMethodCallHandler(null);
+      _handlerRegistered = false;
+    }
+  }
+
+
   Future<dynamic> _handleCall(MethodCall call) async {
     switch (call.method) {
       case 'onCloseRequested':

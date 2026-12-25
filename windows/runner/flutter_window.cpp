@@ -111,6 +111,28 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 关闭与退出兜底必须排在引擎之前。
+  //
+  // 引擎只在「进程最后一个顶层窗口」时才把 WM_CLOSE 交回 Dart
+  // （didRequestAppExit）。just_audio_windows 的 MediaPlayer 会额外创建一个
+  // 顶层 SMTC 窗口，所以在已经加载过音源时这个判定为假、WM_CLOSE 会落到
+  // 引擎之外；而在还没加载音源（SMTC 窗口尚不存在）时判定为真，引擎会先
+  // 把消息消费掉 —— 于是 WindowHost 既不做 SW_HIDE（关闭到托盘失效），也
+  // 没有 3 秒兜底定时器与防重入标记。两种时机必须走同一条路径，所以统一
+  // 在引擎之前接管。
+  if (message == WM_TIMER && wparam == WindowHost::kQuitFallbackTimerId) {
+    if (window_host_) {
+      window_host_->OnQuitFallbackTimer();
+    }
+    return 0;
+  }
+
+  if (message == WM_CLOSE) {
+    if (window_host_ && window_host_->HandleClose()) {
+      return 0;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -122,8 +144,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   // 托盘先看：图标回调消息和它自己的菜单 WM_COMMAND 都在这里消化掉，
-  // 不能落到 DefWindowProc 之后。放在 HandleTopLevelWindowProc 之后是因为
-  // 引擎要先看到 WM_CLOSE，托盘菜单的命令 ID 与引擎无关、互不干扰。
+  // 不能落到 DefWindowProc 之后。关闭消息已在引擎之前接管（见函数开头），
+  // 所以这里的先后只影响托盘菜单命令与引擎的无关消息。
   if (tray_ && tray_->HandleMessage(message, wparam, lparam)) {
     return 0;
   }
@@ -131,9 +153,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // 原生标题栏下沉：处理 WM_NCCALCSIZE（去 caption）、WM_NCHITTEST
   // （左右下缩放边框）与 WM_SIZE（最大化状态通知）。
   //
-  // 必须放在引擎之后、WM_CLOSE 之前：
-  //   * 放引擎之后 —— 让插件仍有机会先看这些消息；
-  //   * 放 WM_CLOSE 之前 —— 关闭消息不能在这里被吞掉。
+  // 放在引擎之后：让插件仍有机会先看这些消息。关闭与退出兜底已在引擎
+  // 之前处理，不受这里影响。
   if (caption_host_) {
     if (const std::optional<LRESULT> result =
             caption_host_->HandleMessage(message, wparam, lparam)) {
@@ -148,26 +169,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (activate_message != 0 && message == activate_message) {
     RestoreAndFocus();
     return 0;
-  }
-
-  // 「退出」的兜底定时器到点：Dart 没能在期限内完成落盘并回调 close。
-  if (message == WM_TIMER && wparam == WindowHost::kQuitFallbackTimerId) {
-    if (window_host_) {
-      window_host_->OnQuitFallbackTimer();
-    }
-    return 0;
-  }
-
-  // 关闭按钮。
-  //
-  // 必须在引擎之前接管：引擎只在「进程最后一个顶层窗口」时才向 Dart 询问
-  // 是否退出，而 just_audio_windows 的 MediaPlayer 会额外产生一个顶层
-  // SMTC 窗口，使这个判定永远为假（详见 tray.h 的说明）。因此要不要退出、
-  // 退出前要不要落盘，全部由这里的 WindowHost 决定。
-  if (message == WM_CLOSE) {
-    if (window_host_ && window_host_->HandleClose()) {
-      return 0;
-    }
   }
 
   switch (message) {

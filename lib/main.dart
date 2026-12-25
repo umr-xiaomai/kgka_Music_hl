@@ -281,6 +281,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 等图标确实可用后再按设置打开隐藏。
     _hideOnClose = false;
     await _window.setClosePolicy(hideOnClose: false);
+    if (!mounted) return;
 
     // 托盘总开关关闭时完全不挂图标：既不建菜单，也不占通知区域。
     // 关掉总开关的人要的就是「没有托盘」，这时候还留一个图标是最糟的体验。
@@ -296,6 +297,13 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     );
     _tray = tray;
     final ready = await tray.initialize();
+    if (!mounted) {
+      // 初始化期间页面已卸载：刚建好的控制器要立即释放，不能挂在已销毁的
+      // State 上（它的定时器与监听会在触发时访问已释放的控制器）。
+      _tray = null;
+      await tray.dispose();
+      return;
+    }
     if (!ready) {
       // 安装失败：托盘不可用，回退到「窗口可见 + 关闭即正常退出」。
       // 控制器若已订阅了播放器事件也要一并释放。
@@ -308,6 +316,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 图标确实挂上了，才允许按设置隐藏。本次启动生效的策略在这里定下来，
     // 关闭回调与 didRequestAppExit 都只读这个字段。
     final hideOnClose = await WindowService.isCloseToTrayEnabled();
+    if (!mounted) return;
     _hideOnClose = hideOnClose;
     await _window.setClosePolicy(hideOnClose: hideOnClose);
   }
@@ -336,6 +345,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       await _window.hide();
       return;
     }
+
+    // 与托盘「退出」、didRequestAppExit 共用防重入：原生侧可能重复转发关闭，
+    // 走两遍会重复落盘并二次销毁窗口。
+    if (_quitting) return;
+    _quitting = true;
 
     // 退出前落盘：dispose 里的保存是 fire-and-forget，进程随后结束时会丢失。
     // 这是「重开软件能接着播」的保证。原生侧有 3 秒兜底，正常情况下足够。
@@ -569,6 +583,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       await _window.hide();
       return AppExitResponse.cancel;
     }
+
+    // 与关闭按钮、托盘退出共用防重入（三处入口同一语义）。
+    if (_quitting) return AppExitResponse.exit;
+    _quitting = true;
 
     await _player.persistCurrentStateAndWait();
     await _tray?.dispose();
