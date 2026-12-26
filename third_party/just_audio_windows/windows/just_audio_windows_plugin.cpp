@@ -84,21 +84,23 @@ JustAudioWindowsPlugin::~JustAudioWindowsPlugin() {
   // them down here instead, while the dispatcher is still alive, then release it.
   // The plugin is destroyed as the engine shuts down, when the messenger can no
   // longer take calls, so the players must not unregister their channels.
-  // Teardown must happen on the player thread: Close() is a MediaPlayer call and
-  // is only safe from the apartment that owns it.
+  //
+  // Teardown must happen HERE, on the platform thread, not on the player
+  // thread: MediaPlayer and the SMTC window it creates belong to this
+  // apartment (see AudioPlayer's constructor). Close() sends a message to that
+  // window and waits for its owner to pump it; from the player thread that is
+  // this thread, which PostAndWait() blocks without pumping. Observed: the
+  // 10 s PostAndWait() timeout fires twice, then ~PlayerThread's join() never
+  // returns and the process lingers with no window (2026-12-26).
+  // The barrier first lets an in-flight Source() finish before its MediaPlayer
+  // goes away; every other call already runs inline on this thread.
   if (player_thread_) {
-    player_thread_->PostAndWait([this] {
-      for (auto& player : players_) {
-        player->DisposeForEngineShutdown();
-      }
-      players_.clear();
-    });
-  } else {
-    for (auto& player : players_) {
-      player->DisposeForEngineShutdown();
-    }
-    players_.clear();
+    player_thread_->PostAndWait([] {});
   }
+  for (auto& player : players_) {
+    player->DisposeForEngineShutdown();
+  }
+  players_.clear();
   player_thread_.reset();
   dispatcher_.reset();
 }
@@ -124,13 +126,16 @@ void JustAudioWindowsPlugin::HandleMethodCall(
         return result->Error("argument_error", "id argument missing");
       }
       const std::string player_id = *id;
-      // Destroying the player closes the MediaPlayer, so it runs on the owner.
-      player_thread_->PostAndWait([this, player_id] {
-        DisposePlayerByPlayerId(player_id);
-      });
+      // Destroying the player closes the MediaPlayer, which belongs to this
+      // (platform) thread's apartment -- so Close() must run here, with the
+      // message loop alive. See the destructor for why the player thread
+      // deadlocks. The barrier waits for an in-flight Source() first.
+      player_thread_->PostAndWait([] {});
+      DisposePlayerByPlayerId(player_id);
       result->Success(flutter::EncodableMap());
     } else if (method_call.method_name().compare("disposeAllPlayers") == 0) {
-      player_thread_->PostAndWait([this] { players_.clear(); });
+      player_thread_->PostAndWait([] {});
+      players_.clear();
       result->Success(flutter::EncodableMap());
     } else {
       result->NotImplemented();

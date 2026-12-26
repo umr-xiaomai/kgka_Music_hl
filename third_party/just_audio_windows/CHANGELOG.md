@@ -1,3 +1,8 @@
+## Local patches (vendored copy)
+
+* [fix]: `disposePlayer` / `disposeAllPlayers` / the plugin destructor destroy players inline on the platform thread, after draining the player thread. `MediaPlayer` and the SMTC window it creates belong to the platform apartment, so `Close()` must run there with the message loop alive: from the player thread it waits for a message the blocked platform thread never pumps (two 10 s `PostAndWait` timeouts, then `~PlayerThread`'s join never returns and the process lingers without a window).
+* [fix]: `loadSource()` runs on a dedicated STA player thread, and WinRT event callbacks no longer read `MediaPlayer` from the platform thread's nested pump. Fixes the window "not responding" on rapid track switching (kgka_Music_hl#232).
+
 ## 0.2.4
 
 * [fix]: Closing the app after playing audio no longer crashes in `FlutterDesktopMessengerSetCallback` ([#70](https://github.com/bdlukaa/just_audio_windows/pull/70))
