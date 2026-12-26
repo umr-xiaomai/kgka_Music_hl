@@ -600,6 +600,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     } catch (error) {
       debugPrint('[KA Music][window] player dispose during exit failed: $error');
     }
+    await _flushLogsBeforeExit();
     return AppExitResponse.exit;
   }
 
@@ -646,7 +647,19 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     } catch (error) {
       debugPrint('[KA Music][window] player dispose during quit failed: $error');
     }
+    await _flushLogsBeforeExit();
     await _window.close();
+  }
+
+  /// 退出前把缓冲里的日志刷到磁盘。
+  ///
+  /// 日志写入有 1 秒防抖，而退出全程只要 0.5 秒：不刷的话最后几行（包括
+  /// 「close requested」和播放器释放的记录）永远到不了磁盘，事后排查就断了。
+  /// 刷失败不拦退出。
+  Future<void> _flushLogsBeforeExit() async {
+    try {
+      await LogService.instance.flush();
+    } catch (_) {}
   }
 
   @override
