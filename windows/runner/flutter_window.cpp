@@ -211,7 +211,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       // 最小化同样要并入：否则「最小化到托盘」时框架仍以为窗口可见，
       // 帧继续跑（实测最小化时 GPU 为 0 —— DWM 不合成 —— 但 CPU 与帧
       // 调度都没有停下）。
-      if (flutter_controller_ && flutter_controller_->view()) {
+      // 只在「最小化」或窗口确实可见时转发。隐藏到托盘后若发生分辨率/
+      // DPI 变化触发 SIZE_RESTORED，无条件转发会把已经停下的渲染重新唤醒。
+      if ((wparam == SIZE_MINIMIZED || ::IsWindowVisible(hwnd)) &&
+          flutter_controller_ && flutter_controller_->view()) {
         flutter_controller_->engine()->ProcessExternalWindowMessage(
             flutter_controller_->view()->GetNativeWindow(), WM_SIZE, wparam,
             lparam);

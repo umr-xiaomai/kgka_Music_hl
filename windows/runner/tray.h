@@ -142,6 +142,20 @@ class TrayIcon {
   // menu_click_callback_ 就是 Use-After-Free。回调里只持有 weak_ptr，
   // 对象已销毁时直接放弃。
   std::shared_ptr<int> life_ = std::make_shared<int>(0);
+
+  // 最近一次下发的 tooltip。
+  //
+  // Explorer 重启后重建图标时必须一起带上：NOTIFYICONDATA 每次都是新填的，
+  // 不缓存的话重建出来的图标悬停提示是空的。
+  std::wstring tooltip_;
+
+  // 是否被主动 Remove 过（或从未安装成功）。
+  //
+  // 与 installed_ 的区别：installed_ 描述「当前有没有图标」，这个描述
+  // 「该不该有」。没有它的话，一次失败的安装或主动移除之后，后续
+  // Explorer 重启的 TaskbarCreated 会无条件把图标挂回去，留下一个没有
+  // 控制器接管的僵尸图标。
+  bool removed_ = false;
 };
 
 // 把 TrayIcon 接到 Flutter 引擎上：

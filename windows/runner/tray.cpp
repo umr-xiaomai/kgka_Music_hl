@@ -57,6 +57,8 @@ bool TrayIcon::Install(HWND window) {
     return false;
   }
   window_ = window;
+  // 显式安装表示「应该有图标」，覆盖之前的主动移除。
+  removed_ = false;
 
   // 任务栏重建消息的编号每个会话可能不同，必须运行时查询。
   if (taskbar_created_message_ == 0) {
@@ -94,6 +96,11 @@ void TrayIcon::AddOrUpdateIcon() {
     data.uFlags |= NIF_ICON;
     data.hIcon = icon_;
   }
+  // 重建（Explorer 重启后）也带上缓存过的 tooltip，否则悬停提示会变空。
+  if (!tooltip_.empty()) {
+    data.uFlags |= NIF_TIP;
+    wcsncpy_s(data.szTip, tooltip_.c_str(), _TRUNCATE);
+  }
 
   const UINT action = installed_ ? NIM_MODIFY : NIM_ADD;
   if (::Shell_NotifyIconW(action, &data) != FALSE) {
@@ -105,7 +112,12 @@ void TrayIcon::AddOrUpdateIcon() {
   // 退回到 NIM_ADD 重新挂一遍。
   if (installed_ && ::Shell_NotifyIconW(NIM_ADD, &data) != FALSE) {
     installed_ = true;
+    return;
   }
+
+  // 两种方式都失败：图标确实不在了。必须把 installed_ 置回 false，否则
+  // 后续调用会一直走 NIM_MODIFY 而不重新 NIM_ADD，图标再也回不来。
+  installed_ = false;
 }
 
 void TrayIcon::Remove() {
@@ -118,9 +130,14 @@ void TrayIcon::Remove() {
   data.uID = 1;
   ::Shell_NotifyIconW(NIM_DELETE, &data);
   installed_ = false;
+  // 记住这是主动移除：之后 Explorer 重启不该把图标挂回去。
+  removed_ = true;
 }
 
 void TrayIcon::SetToolTip(const std::wstring& tooltip) {
+  // 先缓存再判 installed_：图标此刻不在（安装失败或 Explorer 正在重启）时
+  // 也要记住文案，重建时才能带上。
+  tooltip_ = tooltip;
   if (!installed_ || window_ == nullptr) {
     return;
   }
@@ -281,6 +298,10 @@ bool TrayIcon::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
   }
 
   if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
+    // 主动移除过、或从未安装成功过：不该有图标，别把僵尸图标挂回去。
+    if (removed_ || window_ == nullptr) {
+      return false;
+    }
     // Explorer 重启后通知区域被清空，系统广播这条消息。
     // 不补挂的话图标永久消失，用户只能重启应用。
     installed_ = false;

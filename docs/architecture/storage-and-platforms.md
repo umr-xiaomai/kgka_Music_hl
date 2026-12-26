@@ -58,7 +58,7 @@
 
 ## 3. 原生 MethodChannel 契约表
 
-当前仓库共定义 **12 条**自定义 `MethodChannel`（无 `EventChannel` / `BasicMessageChannel`）：10 条 Android 通道（其中 3 条在 macOS 上已有原生实现）、1 条 Windows 通道、1 条 macOS 专属系统通道；iOS / Linux / Web 无自定义通道。
+当前仓库共定义 **15 条**自定义 `MethodChannel`（无 `EventChannel` / `BasicMessageChannel`）：10 条 Android 通道（其中 3 条在 macOS 上已有原生实现）、4 条 Windows 通道、1 条 macOS 专属系统通道；iOS / Linux / Web 无自定义通道。
 
 | 通道名 | 方向 | 方法与关键参数 / 返回值 | Dart 侧 | 原生侧 | 支持平台 |
 | --- | --- | --- | --- | --- | --- |
@@ -74,10 +74,15 @@
 | `kgka_music_hl/super_lyric` | Dart → Native | `isAvailable`、`registerPublisher`、`unregisterPublisher`、`sendLyric(...)`、`sendStop`、`debugState` | [super_lyric_service.dart](../../lib/services/super_lyric_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)（`SuperLyricApi:3.4`） | 仅 Android |
 | `kgka_music_hl/bluetooth_lyrics` | Dart → Native | `broadcastMetaChanged(...)`（5 类广播）、`broadcastPlayStateChanged(...)`（3 类广播） | [bluetooth_lyrics_service.dart](../../lib/services/bluetooth_lyrics_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt) | 仅 Android |
 | `kgka_music_hl/short_path` | Dart → Native | `getShortPath({path})` → `{path}`（Win32 `GetShortPathNameW`） | [local_playback_path.dart](../../lib/services/local_playback_path.dart) | [short_path.cpp](../../windows/runner/short_path.cpp) | 仅 Windows |
+| `kgka_music_hl/caption` | 双向 | Dart→Native: `getMetrics()` → `{height, buttonWidth, isMaximized}`、`setEnabled({enabled})`、`minimize()`、`toggleMaximize()`、`close()`、`startDragMove()`<br>Native→Dart: `onMetricsChanged(...)`（DPI / 最大化状态变化后重发） | [caption_service.dart](../../lib/services/caption_service.dart) | [caption.cpp](../../windows/runner/caption.cpp) | 仅 Windows |
+| `kgka_music_hl/tray` | 双向 | Dart→Native: `initialize()` → `bool`、`dispose()`、`setMenu({items})`、`setToolTip({text})`、`isAvailable()` → `bool`<br>Native→Dart: `onMenuCommand(key)`、`onActivate`、`onUnavailable`（Explorer 重启后重建图标失败） | [tray_service.dart](../../lib/services/tray_service.dart) | [tray.cpp](../../windows/runner/tray.cpp) | 仅 Windows |
+| `kgka_music_hl/window` | 双向 | Dart→Native: `initialize()`、`setClosePolicy({hideOnClose})`、`hide()`、`show()`、`isVisible()` → `bool`、`close()`<br>Native→Dart: `onCloseRequested`（原生侧有 3 秒兜底：Dart 未回调 `close()` 就强制销毁窗口） | [window_service.dart](../../lib/services/window_service.dart) | [tray.cpp](../../windows/runner/tray.cpp)（`WindowHost`） | 仅 Windows |
 
 - Android 系统播放通知由 `audio_service` 维护。在部分系统上，SystemUI 将 MediaStyle 分配到控制中心并从通知列表过滤。Android 11 及以上的 OPPO、realme、一加、vivo、iQOO，以及明确返回 `use_control_panel=1` 的小米系设备，另由 [PlaybackShadeNotification](../../android/app/src/main/kotlin/com/hoilai/mm/music/PlaybackShadeNotification.kt) 观察同一媒体会话，向「通知中心播放控制」渠道发布一条静默通知。机型判断是兼容策略，不能直接检测通知列表是否过滤。独立通知需要普通通知权限，不绕过已关闭的播放渠道。暂停保留，停止或服务销毁时撤销。按键复用桌面小部件的媒体键通路。收起和展开布局共用媒体会话提供的缩略图，封面迟到时单独更新。标题优先读媒体元数据中的 `kaTrackTitle`，蓝牙逐句歌词不会覆盖歌名。
 - Android 的桌面歌词使用独立前台通知。开启悬浮歌词时才请求通知授权。通知不可见时仍可在歌词设置页解除位置锁定并恢复触摸。更新入口使用外部浏览器，旧版 APK 安装通道已移除。
 - **补充回调机制**：Android 小部件收藏按钮通过 `WidgetFavoriteReceiver.kt` 连接 `AudioService` 发送 `MediaSession` 自定义动作 `"toggleFavorite"`，由 [MusicAudioHandler.customAction](../../lib/services/music_audio_handler.dart) 转发回 [main.dart](../../lib/main.dart) 对媒体会话已发布的酷狗歌曲切换喜欢。
+- Windows 桌面集成新增 3 个 `SharedPreferences` 键（均带 `settings.` 前缀，与其它设置项一致）：`settings.caption_bar_enabled`（透明窗口顶栏，默认关闭）、`settings.tray_enabled`（托盘总开关）、`settings.close_to_tray`（关闭窗口时最小化到托盘）。托盘与顶栏的改动都需要重启应用生效；关闭策略在启动时下发一次并缓存，避免每次关窗都要跨引擎往返。
+- 透明顶栏开启后 caption 从非客户区变为客户区，由 Flutter 在窗口内绘制同高顶栏。**非最大化时只有左/右/下三边可缩放**，上边缘不参与 `WM_NCHITTEST` 的缩放命中 —— 这是为了把上边缘让给顶栏拖拽与窗口按钮。
 
 ---
 

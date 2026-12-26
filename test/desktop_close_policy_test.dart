@@ -247,4 +247,22 @@ void main() {
 
     await disposeApp(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('重复转发关闭请求只走一遍退出流程', (tester) async {
+    // 托盘不可用 → 关闭即退出，才能观察到 close 的次数。
+    installResult = false;
+    await pumpApp(tester);
+    calls.clear();
+
+    // 原生侧可能重复转发（用户连点关闭、或关闭与兜底定时器同时到达）。
+    // 没有防重入的话会重复落盘并二次销毁窗口。
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(calls.where((c) => c.method == 'close'), hasLength(1));
+
+    await disposeApp(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

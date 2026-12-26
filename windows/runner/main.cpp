@@ -39,6 +39,11 @@ bool ActivateExistingInstance() {
   if (activate_message == 0) {
     return false;
   }
+  // 广播前先放弃自己的前台权：后台进程调用 SetForegroundWindow 会被系统的
+  // 前台锁拦下（只闪烁任务栏而不真正激活）。AllowSetForegroundWindow
+  // (ASFW_ANY) 把这个权利让给后续调用者，让已存在的实例能真正到前台。
+  ::AllowSetForegroundWindow(ASFW_ANY);
+
   // HWND_BROADCAST：消息会送到所有顶层窗口，只有本应用的窗口会响应。
   // 用 PostMessage 而不是 SendMessage：不阻塞等待别的进程。
   ::PostMessageW(HWND_BROADCAST, activate_message, 0, 0);

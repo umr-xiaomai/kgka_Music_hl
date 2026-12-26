@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/caption_service.dart';
@@ -186,6 +187,13 @@ class _DragAreaState extends State<_DragArea> {
   bool _dragStarted = false;
 
   void _handlePointerDown(PointerDownEvent event) {
+    // 只有左键才开始拖拽。右键/中键在顶栏上按下后移动 ≥ 阈值也会触发
+    // startDragMove()，让窗口莫名其妙跟着走。
+    if (event.buttons != kPrimaryMouseButton) {
+      _pressPosition = null;
+      _dragStarted = false;
+      return;
+    }
     _pressPosition = event.position;
     _dragStarted = false;
   }
