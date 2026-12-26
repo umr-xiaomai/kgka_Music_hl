@@ -19,7 +19,10 @@ dependencies:
   crypto: ^3.0.3
   http: ^1.5.0
   just_audio: ^0.10.4
-  just_audio_windows: ^0.2.3
+  # 本地修补版（见 third_party/just_audio_windows）：上游 0.2.3/0.2.4 把
+  # MediaPlayer 建在 Flutter 平台线程上，快速切歌时会自死锁导致窗口
+  # 「未响应」。具体改动见文件末尾的 dependency_overrides 注释。
+  just_audio_windows: ^0.2.4
   shared_preferences: ^2.5.3
   connectivity_plus: ^7.3.1
   url_launcher: ^6.3.2
@@ -57,3 +60,15 @@ flutter:
           weight: 700
         - asset: lib/assets/fonts/HarmonyOS_Sans_SC_Black.ttf
           weight: 900
+
+# 用仓库内的修补版替换 pub.dev 上的 just_audio_windows。
+#
+# 上游 0.2.3 与 0.2.4 都有同一个原生死锁：MediaPlayer 建在 Flutter 平台
+# 线程上，它自建的 SMTC 顶层窗口也在同一线程；平台线程在 Source()/Close()
+# 里等待媒体管线时走 CoWaitForMultipleHandles 的嵌套消息泵，会把 SMTC
+# 消息泵进来、重入同一个 MediaPlayer 抢它内部的临界区 —— 平台线程永不
+# 返回，窗口「未响应」。修补版把会无限期阻塞的 loadSource() 移到专用 STA
+# 线程执行，WinRT 回调不再直接读 MediaPlayer 属性。
+dependency_overrides:
+  just_audio_windows:
+    path: third_party/just_audio_windows
