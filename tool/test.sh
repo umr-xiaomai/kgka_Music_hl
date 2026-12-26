@@ -45,6 +45,7 @@ for scope in "$@"; do
       suites+=(test/{android_*,desktop_*,app_events,deep_link,widget_sync_service,bluetooth_lyrics,performance_hotpath}_test.dart
                test/{macos_download_library,local_music_desktop_scan,player_desktop_lyrics}_test.dart
                test/{player_interaction,audio_route_monitor,audio_interruption}_test.dart
+               test/{tray_controller,tray_service,caption_service}_test.dart
                test/flows/{lyrics,playback}_test.dart) ;;
     settings)
       suites+=(test/{settings_ui,settings_slider_tile,font_theme,theme_mode,log_service,network_contract,search_ui_settings,toast_lifecycle,android_player}_test.dart) ;;

@@ -45,9 +45,16 @@ class FileCacheStore {
   Directory? _directory;
 
   /// 同一 key 上排队中的操作链（写入与删除共用，保证顺序）。
+  ///
+  /// **必须是静态的**：串行保证要覆盖「指向同一命名空间的多个实例」。
+  /// 启动迁移用的是独立实例，实例级的链等于没有串行 —— 「不存在才写」与
+  /// 正常写入会交错，旧值就能盖掉新值。链的 key 带目录与命名空间，
+  /// 不同目录/命名空间互不阻塞，测试各自用临时目录不会互相排队。
   final Map<String, Future<void>> _chains = <String, Future<void>>{};
 
   /// 临时文件名去重，避免并发写同一个 `.tmp`。
+  ///
+  /// 同样必须静态：两个实例各自的计数器都从 0 开始，可能生成同名临时文件。
   int _tmpCounter = 0;
 
   /// 缓存根目录名，放在应用支持目录下（不是临时目录：缓存要跨重启保留）。
@@ -171,12 +178,21 @@ class FileCacheStore {
   File _fileFor(Directory dir, String key) =>
       File('${dir.path}${Platform.pathSeparator}${_fileNameFor(key)}');
 
+  /// 链的 key 带目录路径与命名空间：生产环境没有 override，链 key 就只由
+  /// 命名空间与 key 决定，跨实例共享；测试各自用独立临时目录，互不排队。
+  String _chainKey(String key) =>
+      '${_overrideDirectory?.path ?? ''}|$namespace|$key';
+
+  /// 本命名空间链 key 的公共前缀；`clear()` 只等这些链。
+  String _chainKeyPrefix() => '${_overrideDirectory?.path ?? ''}|$namespace|';
+
   /// 把操作挂到该 key 的串行链尾部，保证同一 key 上的写入/删除按调用顺序生效。
   ///
   /// 返回的 Future 在本操作完成后结束；链上的前序操作不会阻塞调用方太久
   /// （只有同一 key 的操作才串行）。
   Future<T> _serialize<T>(String key, Future<T> Function() action) {
-    final previous = _chains[key] ?? Future<void>.value();
+    final chainKey = _chainKey(key);
+    final previous = _chains[chainKey] ?? Future<void>.value();
     final completer = Completer<T>();
     // 前序失败不应阻断后序：每个操作自己负责返回失败结果。
     //
@@ -191,10 +207,10 @@ class FileCacheStore {
         completer.completeError(error, stackTrace);
       }
     }).catchError((Object _) {});
-    _chains[key] = next;
+    _chains[chainKey] = next;
     // 链尾完成后清理，避免 map 无限增长。
     next.whenComplete(() {
-      if (identical(_chains[key], next)) _chains.remove(key);
+      if (identical(_chains[chainKey], next)) _chains.remove(chainKey);
     });
     return completer.future;
   }
@@ -228,6 +244,27 @@ class FileCacheStore {
   /// 同一 key 的并发调用会串行执行，互不破坏对方的临时文件。
   Future<bool> writeString(String key, String value, {bool flush = false}) {
     return _serialize(key, () => _writeUnlocked(key, value, flush: flush));
+  }
+
+  /// 仅当 key 尚不存在时写入；已存在时不覆盖。
+  ///
+  /// 「读—判—写」必须整体排在同一 key 的串行链里：在链外先读再写，两个操作
+  /// 之间会有几毫秒窗口，并发的写入会在这段时间里落盘并被旧值覆盖。启动后
+  /// 的旧数据迁移用这个方法：服务可能已经写入了新值，绝不能用首选项里的旧值
+  /// 盖回去。
+  ///
+  /// 返回是否发生了写入（key 已存在时返回 false，调用方仍可认为数据已在）。
+  Future<bool> writeStringIfAbsent(
+    String key,
+    String value, {
+    bool flush = false,
+  }) {
+    return _serialize(key, () async {
+      final dir = await _tryDirectory();
+      if (dir == null) return false;
+      if (await _fileFor(dir, key).exists()) return false;
+      return _writeUnlocked(key, value, flush: flush);
+    });
   }
 
   Future<bool> _writeUnlocked(
@@ -323,6 +360,7 @@ class FileCacheStore {
     }
   }
 
+
   /// 删除单条缓存。
   ///
   /// 与写入共用串行链：返回时删除**已经生效**，调用方可以立刻重新读取而
@@ -384,11 +422,14 @@ class FileCacheStore {
       final dir = await _tryDirectory();
       if (dir == null || !dir.existsSync()) return 0;
       // 先等待所有匹配 key 的在途写操作完成，避免删完后又被并发写回。
+      final prefix = _chainKeyPrefix();
       final awaited = <Future<void>>{};
       while (true) {
         final pending = <Future<void>>[];
         for (final entry in _chains.entries) {
-          if (test(entry.key) && awaited.add(entry.value)) {
+          if (!entry.key.startsWith(prefix)) continue;
+          final key = entry.key.substring(prefix.length);
+          if (test(key) && awaited.add(entry.value)) {
             pending.add(entry.value.catchError((Object _) {}));
           }
         }
@@ -424,8 +465,14 @@ class FileCacheStore {
     try {
       final dir = await _tryDirectory();
       if (dir == null || !dir.existsSync()) return;
-      // 先等排队的写入结束，避免删完之后又被补写回来。
-      await Future.wait(_chains.values.map((f) => f.catchError((Object _) {})));
+      // 先等本命名空间排队的写入结束，避免删完之后又被补写回来。
+      // 链是全局静态的，只能等属于自己的那些，否则会等其它命名空间的长任务。
+      final prefix = _chainKeyPrefix();
+      await Future.wait(
+        _chains.entries
+            .where((entry) => entry.key.startsWith(prefix))
+            .map((entry) => entry.value.catchError((Object _) {})),
+      );
       await for (final entity in dir.list()) {
         if (entity is File) {
           try {

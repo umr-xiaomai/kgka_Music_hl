@@ -15,3 +15,6 @@
 windows/runner/resources/app_icon.ico -filter -diff -merge text=auto
 # 运行时小尺寸 Logo（256x256）直接随仓库检出，与 1254x1254 高清母版 logo.png 分离。
 lib/assets/logo_app.png -filter -diff -merge -text
+
+# 托盘图标不走 LFS：它是构建期必须存在的普通二进制资源，走 LFS 时构建机会拿到指针文本。
+windows/runner/resources/tray_icon.ico -filter -diff -merge text=auto
