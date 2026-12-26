@@ -226,6 +226,16 @@ class WindowHost {
   // 避免用户面对一个关不掉的窗口。
   void OnQuitFallbackTimer();
 
+  // 「把窗口恢复到前台」的实现由 runner 注入。
+  //
+  // 恢复要同时处理最小化（SW_RESTORE）、隐藏到托盘（SW_SHOW）、Z 序与前台
+  // 激活，FlutterWindow::RestoreAndFocus 已经完整实现了这套逻辑（第二实例
+  // 广播激活消息时也用它）。这里再写一份必然和它分叉，所以改成委托。
+  using RestoreCallback = std::function<void()>;
+  void set_restore_callback(RestoreCallback callback) {
+    restore_callback_ = std::move(callback);
+  }
+
   // 兜底定时器 ID。runner 的窗口过程按它识别自家的 WM_TIMER。
   // 用固定 ID 而不是 SetTimer 返回值：这个窗口只用一个定时器。
   static constexpr UINT_PTR kQuitFallbackTimerId = 0xC1;
@@ -245,6 +255,8 @@ class WindowHost {
   bool awaiting_dart_quit_ = false;
 
   static constexpr UINT kQuitFallbackDelayMs = 3000;
+
+  RestoreCallback restore_callback_;
 };
 
 #endif  // RUNNER_TRAY_H_

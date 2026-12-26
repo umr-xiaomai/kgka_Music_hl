@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -179,5 +178,4 @@ class WindowService {
   ///
   /// 用 dart:io 而不是 defaultTargetPlatform：这里要判断的是宿主平台的事实，
   /// 与 widget 层的平台覆盖无关。
-  static bool get isDesktopHost => !kIsWeb && Platform.isWindows;
 }

@@ -107,6 +107,9 @@ std::optional<LRESULT> CaptionHost::HandleMessage(UINT message,
     case WM_DPICHANGED:
       // DPI 变了，度量要跟着变（按钮宽度、顶栏高度都会变）。
       UpdateMetrics();
+      // 原生这边已经重算，Dart 侧的 CaptionMetrics 还是旧值，必须推过去，
+      // 否则顶栏会按旧高度布局（留空隙或压住内容）。
+      NotifyMetricsChanged();
       return std::nullopt;
 
     case WM_SIZE:
@@ -136,6 +139,20 @@ void CaptionHost::NotifyMaximizedChanged() {
   args[flutter::EncodableValue("maximized")] =
       flutter::EncodableValue(maximized);
   channel_->InvokeMethod("onMaximizedChanged",
+                         std::make_unique<flutter::EncodableValue>(args));
+}
+
+void CaptionHost::NotifyMetricsChanged() {
+  if (!channel_) {
+    return;
+  }
+  // 用与 getMetrics 相同的字段名，Dart 侧可以直接复用解析逻辑。
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("captionHeight")] =
+      flutter::EncodableValue(caption_height_px_);
+  args[flutter::EncodableValue("buttonWidth")] =
+      flutter::EncodableValue(button_width_px_);
+  channel_->InvokeMethod("onMetricsChanged",
                          std::make_unique<flutter::EncodableValue>(args));
 }
 

@@ -585,15 +585,9 @@ void WindowHost::HandleMethodCall(
   }
 
   if (method == "show") {
-    if (window_ != nullptr) {
-      if (::IsIconic(window_)) {
-        ::ShowWindow(window_, SW_RESTORE);
-      } else {
-        ::ShowWindow(window_, SW_SHOW);
-      }
-      ::SetWindowPos(window_, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-      ::SetForegroundWindow(window_);
+    // 委托给 runner 的实现，避免与 RestoreAndFocus 各写一份而慢慢分叉。
+    if (restore_callback_) {
+      restore_callback_();
     }
     result->Success();
     return;

@@ -1254,8 +1254,9 @@ class _CacheItem extends StatelessWidget {
 ///
 /// 依赖关系是单向的：托盘总开关关闭时，「关闭窗口时最小化到托盘」置灰。
 /// 原因不是形式主义——总开关关掉时窗口一旦隐藏，任务栏按钮也随 SW_HIDE
-/// 消失，用户将没有任何入口把应用找回来。main.dart 的 `_resolveHideOnClose`
-/// 在运行期同样兜这道底，界面与行为两处一致。
+/// 消失，用户将没有任何入口把应用找回来。main.dart 在运行期同样兜这道底
+/// （启动时先下发 hideOnClose=false，图标确认可用后才按设置打开），
+/// 界面与行为两处一致。
 class _DesktopWindowSection extends StatefulWidget {
   const _DesktopWindowSection();
 

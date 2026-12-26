@@ -113,6 +113,14 @@ class CaptionHost {
   // 每次都跨通道通信既浪费也会让 Dart 侧反复 setState。
   void NotifyMaximizedChanged();
 
+  // DPI 变化后把新的度量推给 Dart。
+  //
+  // 顶栏高度和按钮宽度都是按 DPI 算出来的物理像素：跨显示器拖动（100% →
+  // 150%）或改系统缩放后，原生这边已经重算，但 Dart 侧的 CaptionMetrics
+  // 还是旧值，顶栏会按旧高度布局 —— 出现空隙或压住内容。只在度量真的变了
+  // 才发，避免 WM_DPICHANGED 连续触发时的无谓通信。
+  void NotifyMetricsChanged();
+
   HWND top_level_ = nullptr;
 
   int caption_height_px_ = 0;

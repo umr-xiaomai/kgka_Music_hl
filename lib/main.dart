@@ -260,6 +260,12 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 先注册事件推送，再读几何：反过来的话，第一次最大化状态变化
     // 可能在 handler 就绪前就发生了。
     await _caption.initialize();
+    // 跨显示器拖动或改系统缩放后，原生按新 DPI 重算高度与按钮宽度并推过来。
+    // 不接的话 Dart 仍按旧度量布局，顶栏会留空隙或压住内容。
+    _caption.onMetricsChanged = (metrics) {
+      if (!mounted) return;
+      setState(() => _captionMetrics = metrics);
+    };
     final metrics = await _caption.getMetrics();
     if (!mounted || metrics == null) return;
     setState(() => _captionMetrics = metrics);
@@ -351,11 +357,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     if (_quitting) return;
     _quitting = true;
 
-    // 退出前落盘：dispose 里的保存是 fire-and-forget，进程随后结束时会丢失。
-    // 这是「重开软件能接着播」的保证。原生侧有 3 秒兜底，正常情况下足够。
-    await _player.persistCurrentStateAndWait();
-    await _tray?.dispose();
-    await _window.close();
+    await _shutdownAndClose();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -588,8 +590,16 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     if (_quitting) return AppExitResponse.exit;
     _quitting = true;
 
+    // 这条路径由引擎发起，窗口随后会被引擎自己销毁，所以不能调用
+    // _window.close()（那会二次销毁）。但落盘与释放播放器同样要做：引擎销毁
+    // 窗口之后 MediaPlayer.Close() 就再也等不到窗口消息了。
     await _player.persistCurrentStateAndWait();
     await _tray?.dispose();
+    try {
+      await _player.audioPlayer.dispose();
+    } catch (error) {
+      debugPrint('[KA Music][window] player dispose during exit failed: $error');
+    }
     return AppExitResponse.exit;
   }
 
@@ -610,11 +620,32 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 防重入：连点两次「退出」不应走两遍销毁流程。
     if (_quitting) return;
     _quitting = true;
+    await _shutdownAndClose();
+  }
 
+  /// 退出时的统一收尾：落盘 → 释放播放器 → 销毁窗口。
+  ///
+  /// 三步的顺序都是有原因的，改之前先看清楚：
+  ///
+  /// 1. **先落盘**。这是「重开软件能接着播」的保证；dispose 里的保存是
+  ///    fire-and-forget，进程随后结束就会丢。原生侧有 3 秒兜底，够用。
+  /// 2. **再释放播放器，且必须在窗口还活着的时候**。just_audio_windows 的
+  ///    MediaPlayer 属于 Flutter 平台线程，它自建的 SMTC 窗口也在同一线程；
+  ///    窗口一销毁消息泵就停了，而 MediaPlayer.Close() 内部走
+  ///    CoWaitForMultipleHandles 等一条窗口消息 —— 那条消息永远不会来，
+  ///    进程要卡到系统强制回收才退出（实测超过 5 分钟）。此时窗口还在，
+  ///    Close() 能立刻完成。
+  /// 3. **最后销毁窗口**。runner 的 OnDestroy 会摘托盘并结束消息循环。
+  ///
+  /// 播放器释放失败不阻止退出：宁可少一次干净收尾，也不要让用户关不掉窗口。
+  Future<void> _shutdownAndClose() async {
     await _player.persistCurrentStateAndWait();
     await _tray?.dispose();
-
-    // 销毁窗口。runner 的 OnDestroy 会摘托盘并结束消息循环。
+    try {
+      await _player.audioPlayer.dispose();
+    } catch (error) {
+      debugPrint('[KA Music][window] player dispose during quit failed: $error');
+    }
     await _window.close();
   }
 
@@ -661,6 +692,15 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
                     padding: mediaQuery.padding.copyWith(
                       top: math.max(
                         mediaQuery.padding.top,
+                        captionMetrics.height,
+                      ),
+                    ),
+                    // viewPadding 是 SafeArea 判断「有没有被系统遮挡」的依据，
+                    // 只改 padding 不改它，两者会不一致：SafeArea 认为顶部
+                    // 没有被遮挡，于是不加保护，内容落到顶栏下面。
+                    viewPadding: mediaQuery.viewPadding.copyWith(
+                      top: math.max(
+                        mediaQuery.viewPadding.top,
                         captionMetrics.height,
                       ),
                     ),

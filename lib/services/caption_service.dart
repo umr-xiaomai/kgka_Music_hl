@@ -135,11 +135,33 @@ class CaptionService {
   /// 重复回调（拖拽缩放会连续触发几十次 WM_SIZE，但状态没变就不发）。
   void Function(bool maximized)? onMaximizedChanged;
 
+  /// DPI 变化后的新度量。
+  ///
+  /// 跨显示器拖动（100% → 150%）或改系统缩放时，原生侧按新 DPI 重算顶栏
+  /// 高度与按钮宽度后推过来。不接这个回调的话，Dart 侧仍按旧度量布局，
+  /// 顶栏会留空隙或压住内容。
+  void Function(CaptionMetrics metrics)? onMetricsChanged;
+
   Future<dynamic> _handleCall(MethodCall call) async {
     if (call.method == 'onMaximizedChanged') {
       final args = call.arguments;
       if (args is Map && args['maximized'] is bool) {
         onMaximizedChanged?.call(args['maximized'] as bool);
+      }
+    } else if (call.method == 'onMetricsChanged') {
+      final args = call.arguments;
+      if (args is Map) {
+        final height = args['captionHeight'];
+        final buttonWidth = args['buttonWidth'];
+        if (height is int && buttonWidth is int && height > 0) {
+          onMetricsChanged?.call(
+            CaptionMetrics(
+              heightPx: height,
+              buttonWidthPx: buttonWidth,
+              devicePixelRatio: _devicePixelRatio,
+            ),
+          );
+        }
       }
     }
     return null;

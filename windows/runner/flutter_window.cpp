@@ -45,6 +45,8 @@ bool FlutterWindow::OnCreate() {
       GetHandle(), flutter_controller_->engine()->messenger());
   window_host_ = std::make_unique<WindowHost>(
       GetHandle(), flutter_controller_->engine()->messenger());
+  // 恢复窗口的实现只有一份（见 RestoreAndFocus），这里注入给 WindowHost。
+  window_host_->set_restore_callback([this]() { RestoreAndFocus(); });
 
   // 原生标题栏下沉。
   //
