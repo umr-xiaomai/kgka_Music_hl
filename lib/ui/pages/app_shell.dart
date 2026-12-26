@@ -124,6 +124,8 @@ class _AppShellState extends State<AppShell>
     if (_playerOverlayState.value != next) {
       _playerOverlayState.value = next;
     }
+    // 覆盖层路径（竖屏 / macOS）同样让透明顶栏切浅色前景，与路由路径同源。
+    if (visible != null) AppEvents.playerPageOnTop.value = next.visible;
   }
 
   @override

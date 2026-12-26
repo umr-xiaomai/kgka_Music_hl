@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/services/app_events.dart';
 import 'package:kgka_music_hl/services/caption_service.dart';
 import 'package:kgka_music_hl/ui/widgets/window_caption_bar.dart';
 
@@ -30,6 +31,7 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    AppEvents.playerPageOnTop.value = false;
   });
 
   const metrics = CaptionMetrics(
@@ -111,5 +113,23 @@ void main() {
       isEmpty,
       reason: '中键按下不应触发窗口拖拽',
     );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('浅色主题下播放页盖上来时按钮切成浅色前景', (tester) async {
+    await pumpBar(tester);
+    Color? iconColor() =>
+        tester.widget<Icon>(find.byIcon(Icons.remove_rounded)).color;
+    final onSurface = Theme.of(tester.element(find.byType(WindowCaptionBar)))
+        .colorScheme
+        .onSurfaceVariant;
+    expect(iconColor(), onSurface, reason: '普通页面沿用主题前景色');
+
+    AppEvents.playerPageOnTop.value = true;
+    await tester.pump();
+    expect(iconColor(), Colors.white, reason: '播放页是深色封面背景');
+
+    AppEvents.playerPageOnTop.value = false;
+    await tester.pump();
+    expect(iconColor(), onSurface, reason: '播放页退出后恢复主题前景色');
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

@@ -7,6 +7,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/app_events.dart';
 import '../../services/cover_service.dart';
 import '../design_tokens.dart';
 import '../pages/player_page.dart';
@@ -327,6 +328,29 @@ class PlayerRoute extends PageRoute<void> {
 
   final PlayerController player;
   final AuthController auth;
+
+  // 播放页是否在最上层，给透明顶栏切前景色用（见 AppEvents.playerPageOnTop）。
+  // 走路由生命周期而不是动画值：不需要每帧回调，且能覆盖「上面压了别的页」。
+  @override
+  TickerFuture didPush() {
+    AppEvents.playerPageOnTop.value = true;
+    return super.didPush();
+  }
+
+  @override
+  void didChangeNext(Route<dynamic>? nextRoute) {
+    super.didChangeNext(nextRoute);
+    // 上面压了不透明路由才算被盖住；对话框之类仍能看到播放页。
+    AppEvents.playerPageOnTop.value =
+        nextRoute == null || nextRoute is! ModalRoute || !nextRoute.opaque;
+  }
+
+  @override
+  bool didPop(void result) {
+    final popped = super.didPop(result);
+    if (popped) AppEvents.playerPageOnTop.value = false;
+    return popped;
+  }
 
   @override
   Duration get transitionDuration => const Duration(milliseconds: 280);

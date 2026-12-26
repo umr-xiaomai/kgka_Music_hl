@@ -1,6 +1,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/app_events.dart';
+
 import '../../services/caption_service.dart';
 
 /// 窗口顶部的透明标题栏。
@@ -101,26 +103,34 @@ class _WindowCaptionBarState extends State<WindowCaptionBar>
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final themeDark = Theme.of(context).brightness == Brightness.dark;
     final metrics = widget.metrics;
     final service = widget.service;
 
-    return SizedBox(
-      height: metrics.height,
-      child: Row(
-        children: [
+    // 播放页始终是深色封面背景：浅色主题下按钮若沿用 onSurfaceVariant，
+    // 盖上来后几乎看不见。播放页在最上层时切成浅色前景。
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppEvents.playerPageOnTop,
+      builder: (context, playerOnTop, _) {
+        final isDark = themeDark || playerOnTop;
+        final foreground =
+            playerOnTop ? Colors.white : colorScheme.onSurfaceVariant;
+        return SizedBox(
+          height: metrics.height,
+          child: Row(
+            children: [
           // 左侧留白同时承担两个职责：拖动窗口、双击最大化/还原。
           //
           // 它必须真的接收手势（不能用 IgnorePointer 盖掉），否则这块区域
           // 就点不动了；但又不能吃掉下面页面的事件——它只覆盖顶栏那一条，
           // 而顶栏那一条本来就已经从内容里让出去了（见 main.dart 注入的
           // padding.top），下面没有任何内容被它遮住。
-          Expanded(
-            child: _DragArea(
-              height: metrics.height,
-              service: service,
+            Expanded(
+              child: _DragArea(
+                height: metrics.height,
+                service: service,
+              ),
             ),
-          ),
           _WindowButton(
             icon: Icons.remove_rounded,
             width: metrics.buttonWidth,
@@ -128,7 +138,7 @@ class _WindowCaptionBarState extends State<WindowCaptionBar>
             hoverColor: isDark
                 ? Colors.white.withValues(alpha: 0.10)
                 : Colors.black.withValues(alpha: 0.06),
-            foreground: colorScheme.onSurfaceVariant,
+            foreground: foreground,
             onTap: service.minimize,
           ),
           _WindowButton(
@@ -141,7 +151,7 @@ class _WindowCaptionBarState extends State<WindowCaptionBar>
             hoverColor: isDark
                 ? Colors.white.withValues(alpha: 0.10)
                 : Colors.black.withValues(alpha: 0.06),
-            foreground: colorScheme.onSurfaceVariant,
+            foreground: foreground,
             onTap: _toggleMaximize,
           ),
           _WindowButton(
@@ -151,13 +161,15 @@ class _WindowCaptionBarState extends State<WindowCaptionBar>
             // 关闭按钮的悬停色是红色：这是 Windows 的通用约定，
             // 不遵循反而会让用户犹豫。
             hoverColor: const Color(0xFFC42B1C),
-            foreground: colorScheme.onSurfaceVariant,
+            foreground: foreground,
             // 悬停到红色底上必须转成白字，否则深色主题下几乎看不见。
             hoverForeground: Colors.white,
             onTap: service.close,
           ),
         ],
       ),
+    );
+      },
     );
   }
 }

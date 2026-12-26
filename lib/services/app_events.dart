@@ -37,4 +37,11 @@ class AppEvents {
   static final ValueNotifier<int> escapeRequest = ValueNotifier<int>(0);
 
   static void requestEscape() => escapeRequest.value++;
+
+  /// 播放页是否在最上层（不透明路由之下不算）。
+  ///
+  /// 播放页始终是深色封面背景，与主题无关；透明窗口顶栏据此切换按钮前景色，
+  /// 否则浅色主题下三个按钮盖在播放页上几乎看不见。由 [PlayerRoute] 与
+  /// AppShell 的覆盖层路径维护。
+  static final ValueNotifier<bool> playerPageOnTop = ValueNotifier<bool>(false);
 }
