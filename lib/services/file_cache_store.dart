@@ -282,12 +282,6 @@ class FileCacheStore {
       '${_tmpCounter++}.tmp',
     );
     var renamed = false;
-    // 先清掉这个 key 遗留的陈旧临时文件。
-    //
-    // 写入是「写 tmp → rename」：进程若在 rename 之前退出（退出流程里最后
-    // 一次保存就是这样），finally 根本没机会执行，tmp 会一直留在磁盘上。
-    // 文件名带 pid，长期下来会越积越多。这里在每次写入前扫一遍同 key 的
-    // tmp，把不属于当前进程的删掉 —— 最多只会残留一个，且是本次写入的。
     try {
       try {
         await tmp.writeAsString(value, flush: flush);
