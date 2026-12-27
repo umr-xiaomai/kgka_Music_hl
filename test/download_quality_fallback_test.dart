@@ -33,10 +33,7 @@ class _QualityApi extends MusicApi {
     final response = responses[quality];
     if (response is Exception) throw response;
     if (response is PlayUrl) return response;
-    return PlayUrl(
-      url: response is String ? response : '',
-      hash: song.hash,
-    );
+    return PlayUrl(url: response is String ? response : '', hash: song.hash);
   }
 
   @override
@@ -164,7 +161,9 @@ void main() {
       );
       api.responses[AudioQuality.high] = '';
       await controller.download(song, AudioQuality.lossless);
-      final tier = (kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard;
+      final tier = (kbps ?? 0) > 128
+          ? AudioQuality.high
+          : AudioQuality.standard;
       expect(service.transferred, [tier]);
       expect(controller.entryFor(song)?.quality, tier);
       expect(controller.entryFor(song)?.status, DownloadStatus.downloaded);

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +8,6 @@ import '../models/music_models.dart';
 import 'download_file_verifier.dart';
 import 'download_index.dart';
 import 'download_metadata_writer.dart';
-import 'download_ownership.dart';
 import 'download_service.dart';
 import 'kugou_quality.dart';
 import 'music_api.dart';
@@ -268,10 +266,8 @@ class DownloadScheduler {
     final song = attempt.song;
     final key = DownloadIndex.keyFor(song);
     String? created;
-    Directory? workDir;
-    File? verifiedBaseline;
-    DownloadOwnership? ownership;
     var published = false;
+    var preserveCreated = false;
     try {
       var lastEmitMs = 0;
       var lastEmitProgress = -1.0;
@@ -292,7 +288,10 @@ class DownloadScheduler {
           final isComplete = progress >= 1.0 && lastEmitProgress < 1.0;
           final deltaReached = (progress - lastEmitProgress).abs() >= 0.01;
           final intervalReached = nowMs - lastEmitMs >= 100;
-          if (!isFirstByte && !isComplete && !deltaReached && !intervalReached) {
+          if (!isFirstByte &&
+              !isComplete &&
+              !deltaReached &&
+              !intervalReached) {
             return;
           }
           lastEmitMs = nowMs;
@@ -309,147 +308,60 @@ class DownloadScheduler {
       );
       created = path;
       pendingFiles.add(path);
-      late final FileStat initialStat;
-      late final File baseline;
       try {
-        workDir = await File(path).parent.createTemp('.ka_pending_');
-        baseline = File(
-          '${workDir.path}${Platform.pathSeparator}${_baseName(path)}',
-        );
-        // 先建立隔离基线副本证明归属，再通知撤销旧缓存；即使捕获失败或已取消也要撤销冲突缓存。
-        initialStat = await DownloadOwnership.stageBaseline(path, baseline);
-        verifiedBaseline = baseline;
-      } finally {
-        try {
-          await onPathClaimed?.call(path);
-        } catch (error) {
-          debugPrint('[Download] 撤销冲突缓存索引失败: $error');
-        }
+        await onPathClaimed?.call(path);
+      } catch (error) {
+        debugPrint('[Download] 清理冲突缓存索引失败: $error');
       }
       if (_downloadAttempts[key] != attempt) return;
-      // Batch URL resolution queues rapidly. Limit enrichment + cover/tag work
-      // independently so it cannot fan out to an entire playlist at once.
+      final landedStamp = await _service.downloadStamp(path);
+      if (landedStamp == null) throw StateError('下载文件已不可用');
       if (!await _acquireMetadataSlot(key, attempt)) return;
-      late ({Song song, String lyrics}) metadata;
-      late FileStat committedStat;
-      late DownloadOwnership committedOwnership;
       try {
         if (_downloadAttempts[key] != attempt) return;
-        metadata = await _prepareDownloadMetadata(attempt);
+        final metadata = await _prepareDownloadMetadata(attempt);
         if (_downloadAttempts[key] != attempt) return;
+        final currentStamp = await _service.downloadStamp(path);
+        if (currentStamp == null) throw StateError('下载文件已不可用');
+        if (currentStamp != landedStamp) {
+          preserveCreated = true;
+          _fail(key, song, quality, '下载文件已被外部修改');
+          return;
+        }
         final prefs = await SharedPreferences.getInstance();
         if (_downloadAttempts[key] != attempt) return;
         final saveLyricsFile = prefs.getBool(saveLyricsFileKey) ?? false;
-        final preWriteStat = await DownloadOwnership.regularFileStat(path);
-        if (_downloadAttempts[key] != attempt) return;
-        if (preWriteStat == null ||
-            !DownloadOwnership.sameFileStat(initialStat, preWriteStat)) {
-          throw StateError('下载文件已被外部修改');
-        }
-        // 标签写入器从只读基线构造成品，避免再复制整首音频。
-        final workAudio = File('${baseline.path}.tagged');
-        final result = await _service.writeDownloadMetadata(
-          filePath: workAudio.path,
-          sourcePath: baseline.path,
+        await _service.writeDownloadMetadata(
+          filePath: path,
           song: metadata.song,
           lyricsText: metadata.lyrics,
           saveLyricsFile: saveLyricsFile,
         );
         if (_downloadAttempts[key] != attempt) return;
-        if (result.tagsWritten) {
-          final taggedDigest = await DownloadOwnership.commitReplacement(
-            path,
-            workAudio,
-            baseline,
-            isAborted: () => _downloadAttempts[key] != attempt,
-          );
-          if (taggedDigest != null) {
-            // rename 成功后先推进可信归属，再判断取消或读取后续 stat。
-            committedOwnership = DownloadOwnership.fromDigests(taggedDigest);
-            ownership = committedOwnership;
+        final stamp = await _service.downloadStamp(path);
+        if (stamp == null) throw StateError('下载文件已不可用');
+        final completed = DownloadEntry(
+          song: metadata.song,
+          quality: quality,
+          status: DownloadStatus.downloaded,
+          progress: 1,
+          filePath: path,
+          downloadedAt: DateTime.now(),
+        );
+        _index.complete(key, stamp, completed);
+        onProgress?.call(key, 1.0);
+        onChanged();
+        try {
+          await _index.persistDownloads();
+          published = true;
+        } catch (_) {
+          if (identical(_index.downloads[key], completed)) {
+            _index.removeCompleted(key, completed);
           }
-          if (_downloadAttempts[key] != attempt) return;
-          if (taggedDigest == null) throw StateError('下载文件已被外部修改');
-          final stat = await DownloadOwnership.regularFileStat(path);
-          if (_downloadAttempts[key] != attempt) return;
-          if (stat == null) throw StateError('下载文件已不可用');
-          committedStat = stat;
-        } else {
-          final verified = await DownloadOwnership.verifyAndCaptureBaseline(
-            path,
-            baseline,
-          );
-          if (verified != null) {
-            committedOwnership = DownloadOwnership.fromDigests(verified.audio);
-            ownership = committedOwnership;
-          }
-          if (_downloadAttempts[key] != attempt) return;
-          if (verified == null) throw StateError('下载文件已被外部修改');
-          committedStat = verified.stat;
-        }
-        final sidecarDigest = result.lyricsSha256;
-        if (sidecarDigest != null) {
-          final currentStat = await DownloadOwnership.regularFileStat(path);
-          if (_downloadAttempts[key] != attempt) return;
-          if (currentStat == null ||
-              !DownloadOwnership.sameFileStat(committedStat, currentStat)) {
-            throw StateError('下载文件已被外部修改');
-          }
-          final publishedLyrics = await _publishSidecar(
-            workAudio.path,
-            path,
-            sidecarDigest,
-            isAborted: () => _downloadAttempts[key] != attempt,
-          );
-          if (publishedLyrics != null) {
-            committedOwnership = committedOwnership.withLyrics(publishedLyrics);
-            ownership = committedOwnership;
-          }
-        }
-      } finally {
-        if (ownership != null) {
-          await _deleteWorkDir(workDir);
-          workDir = null;
-        }
-        _releaseMetadataSlot();
-      }
-      if (_downloadAttempts[key] != attempt) return;
-      final stamp = await _service.downloadStamp(path);
-      if (_downloadAttempts[key] != attempt) return;
-      if (stamp == null) throw StateError('下载文件已不可用');
-      final afterStampStat = await DownloadOwnership.regularFileStat(path);
-      if (afterStampStat == null) throw StateError('下载文件已不可用');
-      if (!DownloadOwnership.sameFileStat(committedStat, afterStampStat) ||
-          (Platform.isWindows &&
-              await DownloadOwnership.verifyRegularFile(
-                    path,
-                    committedOwnership.audio,
-                  ) ==
-                  null)) {
-        throw StateError('下载文件已被外部修改');
-      }
-      if (_downloadAttempts[key] != attempt) return;
-      final completed = DownloadEntry(
-        song: metadata.song,
-        quality: quality,
-        status: DownloadStatus.downloaded,
-        progress: 1,
-        filePath: path,
-        downloadedAt: DateTime.now(),
-        ownership: committedOwnership,
-      );
-      _index.complete(key, stamp, completed);
-      published = true;
-      onProgress?.call(key, 1.0);
-      onChanged();
-      try {
-        await _index.persistDownloads();
-      } catch (_) {
-        if (identical(_index.downloads[key], completed)) {
-          _index.removeCompleted(key, completed);
-          published = false;
           rethrow;
         }
+      } finally {
+        _releaseMetadataSlot();
       }
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return;
@@ -457,20 +369,8 @@ class DownloadScheduler {
     } finally {
       if (created != null) {
         try {
-          // 未发布的受管文件（取消或失败）仅在证明归属时回收；无法证明时保留。
-          final owned = ownership;
-          if (!published) {
-            if (owned != null) {
-              final removedAudio = await owned.remove(created);
-              if (!removedAudio) {
-                await DownloadOwnership.removeLyrics(created, owned.lyrics);
-              }
-            } else if (verifiedBaseline != null) {
-              await DownloadOwnership.removeMatchingFile(
-                created,
-                verifiedBaseline,
-              );
-            }
+          if (!published && !preserveCreated) {
+            await _service.deleteManagedDownloadFile(created);
           }
         } catch (error) {
           debugPrint('[Download] 无法清理未发布文件: $error');
@@ -478,63 +378,7 @@ class DownloadScheduler {
           pendingFiles.remove(created);
         }
       }
-      if (workDir != null) {
-        await _deleteWorkDir(workDir);
-      }
       if (_downloadAttempts[key] == attempt) _downloadAttempts.remove(key);
-    }
-  }
-
-  static String _baseName(String filePath) {
-    final slash = filePath.lastIndexOf(RegExp(r'[/\\]'));
-    return slash >= 0 ? filePath.substring(slash + 1) : filePath;
-  }
-
-  static Future<void> _deleteWorkDir(Directory dir) async {
-    try {
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
-      }
-    } on FileSystemException catch (error) {
-      debugPrint('[Download] 无法清理隔离标签目录: $error');
-    }
-  }
-
-  /// 仅在目标路径尚无同名 LRC 且任务未取消时，独占发布隔离目录中生成的 LRC。
-  static Future<String?> _publishSidecar(
-    String workAudioPath,
-    String targetAudioPath,
-    String digest, {
-    required bool Function() isAborted,
-  }) async {
-    final workLrc = File(DownloadMetadataWriter.lyricsFilePath(workAudioPath));
-    if (await FileSystemEntity.type(workLrc.path, followLinks: false) !=
-        FileSystemEntityType.file) {
-      return null;
-    }
-    final sidecar = File(
-      DownloadMetadataWriter.lyricsFilePath(targetAudioPath),
-    );
-    var reserved = false;
-    try {
-      if (isAborted()) return null;
-      await sidecar.create(exclusive: true);
-      reserved = true;
-      if (isAborted()) return null;
-      await workLrc.rename(sidecar.path);
-      reserved = false;
-      return digest;
-    } on FileSystemException catch (error) {
-      debugPrint('[Download] 保留已有或无法发布的 LRC: $error');
-      return null;
-    } finally {
-      if (reserved) {
-        try {
-          await sidecar.delete();
-        } on FileSystemException catch (error) {
-          debugPrint('[Download] 无法清理占位 LRC: $error');
-        }
-      }
     }
   }
 

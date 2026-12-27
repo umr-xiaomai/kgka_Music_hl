@@ -48,6 +48,7 @@ void main() {
     await AppConfig.saveCustomBaseUrl(base);
     addTearDown(() => AppConfig.saveCustomBaseUrl(previous));
     final requests = <String>[];
+    final ranges = <(String?, String?)>[];
     final release = Completer<void>();
     addTearDown(() {
       if (!release.isCompleted) release.complete();
@@ -57,6 +58,11 @@ void main() {
       requests.add(path);
       final response = request.response;
       if (path == '/audio.mp3') {
+        ranges.add((
+          request.headers.value('range'),
+          request.headers.value('if-range'),
+        ));
+        response.headers.set('ETag', '"cloud-v1"');
         response.bufferOutput = false;
         if (!release.isCompleted) {
           // 首次响应足够大，避免小文件被 HTTP 实现合并成一次通知。
@@ -133,7 +139,7 @@ void main() {
     expect(dir.listSync().whereType<File>().map((f) => f.path), [file.path]);
     expect(requests.where((path) => path == '/user/cloud/url'), hasLength(2));
     expect(requests, isNot(contains('/song/url')));
-    expect(requests.where((path) => path == '/audio.mp3'), hasLength(2));
+    expect(ranges, [(null, null), (null, null)], reason: '取消后重试必须从头请求');
     await server.close(force: true);
 
     // 关闭下载服务端，离线时元数据请求也不能获得地址。
@@ -162,10 +168,15 @@ void main() {
     }
     final lyrics = await File(
       '${file.path.substring(0, file.path.lastIndexOf('.'))}.lrc',
+    ).writeAsString('同名歌词');
+    final personal = await File(
+      '${dir.path}/personal.lrc',
     ).writeAsString('个人歌词');
-    await restored.deleteDownload(song);
+    expect(await restored.deleteDownload(song), isTrue);
+    expect(await restored.localPathFor(song, quality), isNull);
     expect(await file.exists(), isFalse);
-    expect(await lyrics.readAsString(), '个人歌词');
+    expect(await lyrics.exists(), isFalse);
+    expect(await personal.readAsString(), '个人歌词');
     expect(await original.readAsBytes(), bytes);
   });
 }

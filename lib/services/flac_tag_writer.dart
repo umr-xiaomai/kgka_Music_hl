@@ -158,7 +158,8 @@ class FlacTagWriter {
           if (length > 0xffffff) {
             throw const FormatException('FLAC metadata block too large');
           }
-          headerBuf[0] = block.type | (index == newBlocks.length - 1 ? 0x80 : 0);
+          headerBuf[0] =
+              block.type | (index == newBlocks.length - 1 ? 0x80 : 0);
           headerBuf[1] = (length >> 16) & 0xff;
           headerBuf[2] = (length >> 8) & 0xff;
           headerBuf[3] = length & 0xff;

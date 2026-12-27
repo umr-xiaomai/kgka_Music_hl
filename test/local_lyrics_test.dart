@@ -49,10 +49,13 @@ class FakeMusicApi extends MusicApi {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('双语 LRC 同时刻原文与翻译顺序在长歌中保持稳定', () {
-    final lines = parseLyrics(List.generate(66, (i) {
-      final time = '[0${i ~/ 20}:${(i * 3 % 60).toString().padLeft(2, '0')}.00]';
-      return '${time}Verse $i\n$time翻译 $i';
-    }).join('\n'));
+    final lines = parseLyrics(
+      List.generate(66, (i) {
+        final time =
+            '[0${i ~/ 20}:${(i * 3 % 60).toString().padLeft(2, '0')}.00]';
+        return '${time}Verse $i\n$time翻译 $i';
+      }).join('\n'),
+    );
     expect(lines, hasLength(66));
     for (var i = 0; i < lines.length; i++) {
       expect(lines[i].text, 'Verse $i');
@@ -79,7 +82,9 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     temp = await Directory.systemTemp.createTemp('local_lyrics_test_');
-    audio = await File('${temp.path}${Platform.pathSeparator}Test Song.mp3').writeAsBytes([1, 2, 3]);
+    audio = await File(
+      '${temp.path}${Platform.pathSeparator}Test Song.mp3',
+    ).writeAsBytes([1, 2, 3]);
     sidecar = File('${temp.path}${Platform.pathSeparator}Test Song.lrc');
     local = Song(
       id: audio.path,

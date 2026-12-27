@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,11 +10,15 @@ import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
-import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:kgka_music_hl/services/netease_image_provider.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/downloaded_songs_page.dart';
+import 'package:kgka_music_hl/ui/widgets/app_section.dart';
+import 'package:kgka_music_hl/ui/widgets/artwork.dart';
+import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,6 +59,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     playedQueue = queue;
     playRequestSerial++;
@@ -63,86 +69,107 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
 
 class _Auth extends Fake implements AuthController {}
 
-class _Scanner extends DownloadService {
+// 隔离目录和外部扫描结果，索引恢复、文件检查与删除使用实际实现。
+class _Storage extends DownloadService {
+  _Storage(this.dir);
+  final Directory dir;
   bool partial = false;
-  String stamp = '100';
+  List<Song> found = const [];
+
   @override
-  Future<int> fileSize(String path) async => 100;
+  Future<Directory> playCacheDir() async => dir;
   @override
-  Future<String?> downloadStamp(String path) async => stamp;
+  Future<Directory> downloadDir() async => dir;
   @override
-  Future<DownloadScan> discover(Set<String> known) async => (
-    songs: const [
-      Song(
-        id: '/old.mp3',
-        hash: '/old.mp3',
-        title: '旧歌',
-        artist: '歌手',
-        source: SongSource.local,
-      ),
-    ],
-    partial: partial,
-  );
+  Future<DownloadScan> discover(Set<String> known) async =>
+      (songs: found, partial: partial);
 }
 
-class _RelinkController extends DownloadController {
-  _RelinkController(super.service, super.api);
-  int calls = 0;
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  expect(target.hitTestable(), findsOneWidget);
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
 
-  @override
-  int get relinkableCount => 1;
+Future<void> _dismissToast(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 4));
+  await tester.pumpAndSettle();
+}
 
-  @override
-  Future<int> relinkLegacyDownloads() async {
-    calls++;
-    return 1;
+// 真实文件操作不由测试时钟驱动，按固定事件轮次让出事件循环并刷新页面。
+Future<void> _waitFor(WidgetTester tester, Finder target) async {
+  const maxTurns = 300;
+  for (var turn = 0; turn < maxTurns && target.evaluate().isEmpty; turn++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
   }
+  await tester.pumpAndSettle();
+  expect(target, findsOneWidget);
 }
 
 void main() {
-  testWidgets('恢复旧下载需要确认，取消和扫描结果变化均不修改关联', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    ThemeController();
-    final api = MusicApi(ApiClient());
-    final service = _Scanner();
-    final downloads = _RelinkController(service, api);
+  const quality = AudioQuality.standard;
+  const local = Song(
+    id: '/old.mp3',
+    hash: '/old.mp3',
+    title: '旧歌',
+    artist: '歌手',
+    source: SongSource.local,
+  );
+  late _Storage service;
+  late DownloadController downloads;
+  late _Player player;
+  late MusicApi api;
+
+  setUp(() {
+    final dir = Directory.systemTemp.createTempSync('ka_download_page_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    service = _Storage(dir);
     addTearDown(service.dispose);
+    final client = ApiClient();
+    addTearDown(client.close);
+    api = MusicApi(client);
+    final theme = ThemeController();
+    addTearDown(theme.dispose);
+    player = _Player();
+    addTearDown(player.dispose);
+    downloads = DownloadController(service, api);
     addTearDown(downloads.dispose);
-    await downloads.initialize();
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: Toast.navigatorKey,
-        home: DownloadedSongsPage(
-          api: api,
-          auth: _Auth(),
-          player: _Player(),
-          downloads: downloads,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    for (final action in ['取消', '变更', '确认']) {
-      await tester.tap(find.text('恢复关联'));
-      await tester.pumpAndSettle();
-      expect(find.text('恢复下载关联？'), findsOneWidget);
-      if (action == '变更') await downloads.rescanDownloads();
-      await tester.tap(find.text(action == '取消' ? '取消' : '恢复关联').last);
-      await tester.pumpAndSettle();
-      expect(downloads.calls, action == '确认' ? 1 : 0);
-      await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
-    }
   });
 
-  testWidgets('扫描结果可查看路径，不提供删除入口，扫描不完整时不报成功', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    ThemeController();
-    final api = MusicApi(ApiClient());
-    final service = _Scanner();
-    addTearDown(service.dispose);
-    final downloads = DownloadController(service, api);
-    await downloads.initialize();
-    final player = _Player();
+  File file(Song song) => File('${service.dir.path}/${song.id}.ogg');
+
+  Future<void> showPage(
+    WidgetTester tester, {
+    List<Song> songs = const [],
+    List<Song> caches = const [],
+  }) async {
+    Map<String, dynamic> row(Song song, {bool cache = false}) {
+      final audio = file(song);
+      if (!audio.existsSync()) {
+        audio.writeAsBytesSync([
+          ...ascii.encode('OggS'),
+          ...List.filled(96, 1),
+        ]);
+      }
+      return {
+        'song': song.toCache(),
+        'quality': quality.apiValue,
+        'filePath': audio.path,
+        if (cache) 'cacheKey': service.cacheKeyFor(song, quality),
+        if (cache) 'size': audio.lengthSync(),
+      };
+    }
+
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        for (final song in songs) row(song),
+      ]),
+      'ka_music_play_cache_index': jsonEncode([
+        for (final song in caches) row(song, cache: true),
+      ]),
+    });
+    await tester.runAsync(downloads.initialize);
     await tester.pumpWidget(
       MaterialApp(
         navigatorKey: Toast.navigatorKey,
@@ -155,190 +182,302 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('旧歌'), findsOneWidget);
-    expect(find.text('清空下载'), findsNothing);
-    for (final target in [find.text('旧歌'),find.byIcon(Icons.play_circle_fill_rounded)]) {
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-      expect(player.playedQueue?.single.hash, '/old.mp3');
-      expect(find.textContaining('播放失败，请检查文件'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
-    }
-    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+  }
+
+  testWidgets('分段控件在下载页横向拖动中跟随 TabController 位置', (tester) async {
+    await showPage(tester);
+
+    final segmented = find.byType(AppSegmentedControl<int>);
+    final tabView = find.byType(TabBarView);
+    final segmentedRect = tester.getRect(segmented);
+    final selection = find.byKey(
+      const ValueKey<String>('app-segmented-control-selection'),
+    );
+    final startCenter = tester.getCenter(selection).dx;
+    final halfWidth = segmentedRect.width / 2;
+    final endCenter = segmentedRect.center.dx * 2 - startCenter;
+
+    final gesture = await tester.startGesture(tester.getCenter(tabView));
+    await gesture.moveBy(Offset(-tester.getSize(tabView).width * .55, 0));
+    await tester.pump();
+    final dragCenter = tester.getCenter(selection).dx;
+    expect(dragCenter, greaterThan(startCenter + halfWidth * .2));
+    await gesture.up();
     await tester.pumpAndSettle();
+    expect(tester.getCenter(selection).dx, closeTo(endCenter, 1));
+
+    final reverse = await tester.startGesture(tester.getCenter(tabView));
+    await reverse.moveBy(Offset(tester.getSize(tabView).width * .55, 0));
+    await tester.pump();
+    final reverseCenter = tester.getCenter(selection).dx;
+    expect(reverseCenter, lessThan(endCenter - halfWidth * .2));
+    await reverse.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(selection).dx, closeTo(startCenter, 1));
+
+    await tester.tap(
+      find.descendant(of: segmented, matching: find.text('播放缓存')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(selection).dx, closeTo(endCenter, 1));
+    await tester.tap(
+      find.descendant(of: segmented, matching: find.text('已下载')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(selection).dx, closeTo(startCenter, 1));
+  });
+
+  Finder iconFor(Song song, IconData icon) => find.descendant(
+    of: find.widgetWithText(ListTile, song.title),
+    matching: find.byIcon(icon),
+  );
+
+  Future<void> openDelete(WidgetTester tester, Song song) async {
+    await _tap(tester, iconFor(song, Icons.more_vert_rounded));
+    await _tap(tester, find.text('删除已下载文件'));
+    expect(find.text('删除已下载文件？'), findsOneWidget);
+    expect(find.textContaining(file(song).path), findsOneWidget);
+  }
+
+  const first = Song(id: 'a', hash: 'a', title: '旧下载甲', artist: '歌手');
+  const songs = [
+    first,
+    Song(id: 'b', hash: 'b', title: '旧下载乙', artist: '歌手'),
+    Song(id: 'c', hash: 'c', title: '旧下载丙', artist: '歌手'),
+  ];
+  const caches = [
+    Song(id: 'd', hash: 'd', title: '旧缓存甲', artist: '歌手'),
+    Song(id: 'e', hash: 'e', title: '旧缓存乙', artist: '歌手'),
+    Song(id: 'f', hash: 'f', title: '旧缓存丙', artist: '歌手'),
+  ];
+
+  for (final size in [const Size(360, 680), const Size(960, 640)]) {
+    testWidgets('旧版下载和播放缓存直接显示，取消、单删及分组清空互不影响 $size', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final lyrics = File('${service.dir.path}/a.lrc')
+        ..writeAsStringSync('甲歌词');
+      final otherLyrics = File('${service.dir.path}/b.lrc')
+        ..writeAsStringSync('乙歌词');
+      final personal = File('${service.dir.path}/personal.lrc')
+        ..writeAsStringSync('个人歌词');
+      await showPage(tester, songs: songs, caches: caches);
+      await _tap(tester, find.text(first.title));
+      expect(player.playedQueue?.map((s) => s.hash), ['a', 'b', 'c']);
+      await _dismissToast(tester);
+
+      await openDelete(tester, first);
+      await _tap(tester, find.text('取消'));
+      expect(downloads.isDownloaded(first), isTrue);
+      expect(file(first).existsSync(), isTrue);
+      expect(lyrics.readAsStringSync(), '甲歌词');
+      await openDelete(tester, first);
+      await _tap(tester, find.text('删除'));
+      await _waitFor(tester, find.text('2 首'));
+      expect(find.text(first.title), findsNothing);
+      expect(file(first).existsSync(), isFalse);
+      expect(lyrics.existsSync(), isFalse);
+      expect(file(songs[1]).existsSync(), isTrue);
+      expect(otherLyrics.readAsStringSync(), '乙歌词');
+      await _dismissToast(tester);
+
+      await _tap(tester, find.text('清空下载'));
+      await _tap(tester, find.text('取消'));
+      expect(downloads.downloadedSongs, hasLength(2));
+      expect(otherLyrics.existsSync(), isTrue);
+      await _tap(tester, find.text('清空下载'));
+      await _tap(tester, find.text('清空'));
+      await _waitFor(tester, find.text('还没有已下载歌曲'));
+      expect(downloads.downloadedSongs, isEmpty);
+      for (final song in songs) {
+        expect(file(song).existsSync(), isFalse);
+      }
+      expect(otherLyrics.existsSync(), isFalse);
+      expect(personal.readAsStringSync(), '个人歌词');
+      for (final song in caches) {
+        expect(file(song).existsSync(), isTrue);
+      }
+
+      await _tap(tester, find.text('播放缓存'));
+      expect(find.text('3 首 · 300 B'), findsOneWidget);
+      await _tap(tester, iconFor(caches.first, Icons.delete_outline_rounded));
+      await _waitFor(tester, find.text('2 首 · 200 B'));
+      expect(find.text(caches.first.title), findsNothing);
+      expect(file(caches.first).existsSync(), isFalse);
+      await _tap(tester, find.text('清空缓存'));
+      expect(find.text('清空播放缓存'), findsOneWidget);
+      await _tap(tester, find.text('取消'));
+      expect(downloads.playCacheEntries, hasLength(2));
+      await _tap(tester, find.text('清空缓存'));
+      await _tap(tester, find.text('清空'));
+      await _waitFor(tester, find.text('还没有播放缓存'));
+      expect(downloads.playCacheEntries, isEmpty);
+      expect(service.dir.listSync().single.path, personal.path);
+    });
+  }
+
+  testWidgets('同路径双记录从删除菜单确认后拒删并反馈', (tester) async {
+    const other = Song(id: 'a', hash: 'other', title: '同路径另一曲', artist: '歌手');
+    final shared = File('${service.dir.path}/a.lrc')..writeAsStringSync('共享歌词');
+    await showPage(tester, songs: [first, other]);
+    await openDelete(tester, first);
+    await _tap(tester, find.text('删除'));
+    await _waitFor(tester, find.textContaining('文件受保护或已变化'));
+    expect(file(first).existsSync(), isTrue);
+    expect(downloads.isDownloaded(first), isTrue);
+    expect(downloads.isDownloaded(other), isTrue);
+    expect(shared.readAsStringSync(), '共享歌词');
+    await _dismissToast(tester);
+  });
+
+  testWidgets('扫描结果可查看路径，播放失败和扫描不完整均有反馈', (tester) async {
+    service.found = [local];
+    await showPage(tester);
+    for (final target in [
+      find.text(local.title),
+      find.byIcon(Icons.play_circle_fill_rounded),
+    ]) {
+      await _tap(tester, target);
+      expect(player.playedQueue?.single.hash, local.hash);
+      expect(find.textContaining('播放失败，请检查文件'), findsOneWidget);
+      await _dismissToast(tester);
+    }
+    await _tap(tester, find.byIcon(Icons.more_vert_rounded));
     expect(find.text('查看文件路径'), findsOneWidget);
-    expect(find.text('删除下载'), findsNothing);
-    expect(find.text('删除本地文件'), findsNothing);
-    expect(find.text('移除下载记录'), findsNothing);
+    expect(find.text(local.id), findsOneWidget);
+    expect(find.text('删除已下载文件'), findsNothing);
     Toast.navigatorKey.currentState!.pop();
     await tester.pumpAndSettle();
     service.partial = true;
-    await tester.tap(find.byTooltip('重新扫描下载目录'));
-    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('重新扫描下载目录'));
     expect(find.textContaining('部分文件无法读取'), findsOneWidget);
     expect(find.textContaining('扫描完成'), findsNothing);
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('扫描不完整'), findsOneWidget);
+    await _dismissToast(tester);
     service.partial = false;
-    await tester.tap(find.text('重新扫描'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('扫描不完整'), findsNothing);
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pumpAndSettle();
-  });
-  testWidgets('旧版下载可选择仅移除记录，操作后立即显示只读音乐', (tester) async {
-    const track = Song(
-      id: 'online',
-      title: '线上记录',
-      artist: '歌手',
-      hash: 'online',
-    );
-    SharedPreferences.setMockInitialValues({
-      'ka_music_downloads_index': jsonEncode([
-        {
-          'song': track.toCache(),
-          'filePath': '/old.mp3',
-          'quality': AudioQuality.standard.apiValue,
-        },
-      ]),
-    });
-    ThemeController();
-    final api = MusicApi(ApiClient());
-    final service = _Scanner();
-    addTearDown(service.dispose);
-    final downloads = DownloadController(service, api);
-    await downloads.initialize();
-    final player = _Player();
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: Toast.navigatorKey,
-        home: DownloadedSongsPage(
-          api: api,
-          auth: _Auth(),
-          player: player,
-          downloads: downloads,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('线上记录'), findsOneWidget);
-    await tester.tap(find.text('线上记录'));
-    await tester.pumpAndSettle();
-    expect(player.playedQueue?.single.hash, 'online');
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pumpAndSettle();
-    expect(find.text('目录中的音乐'), findsNothing);
-    service.stamp = '200';
-    await tester.tap(find.byTooltip('重新扫描下载目录'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('部分文件已变更'), findsOneWidget);
-    expect(find.text('目录中的音乐'), findsOneWidget);
-    expect(find.text('线上记录'), findsNothing);
-    service.stamp = '100';
-    await tester.tap(find.byTooltip('重新扫描下载目录'));
-    await tester.pumpAndSettle();
-    expect(find.text('线上记录'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.more_vert_rounded));
-    await tester.pumpAndSettle();
-    expect(find.text('删除本地文件'), findsOneWidget);
-    await tester.tap(find.text('移除下载记录'));
-    await tester.pumpAndSettle();
-    expect(find.text('目录中的音乐'), findsOneWidget);
-    expect(find.text('旧歌'), findsOneWidget);
-    expect(find.text('清空下载'), findsNothing);
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pumpAndSettle();
+    await _tap(tester, find.text('重新扫描'));
+    expect(find.textContaining('部分下载文件无法读取'), findsNothing);
+    expect(find.textContaining('扫描完成'), findsOneWidget);
+    await _dismissToast(tester);
   });
 
-  testWidgets('有迷你播放器时滑到底，最后一首停在播放栏上方', (tester) async {
-    final songs = List.generate(
-      24,
-      (i) => Song(id: '$i', hash: 'track$i', title: '歌曲$i', artist: '歌手'),
+  testWidgets('243 首下载使用清晰缩略图，不同字号跳到末行可见两行文字和操作', (tester) async {
+    const base = 'https://imge.kugou.com/stdmusic';
+    const url = '$base/480/cover.jpg';
+    final tracks = List.generate(
+      243,
+      (i) => Song(
+        id: '$i',
+        hash: 'track$i',
+        title: '歌曲$i · 很长的歌曲标题 Live',
+        artist: '歌手$i · 很长的歌手名称',
+        coverUrl: i == 0 ? url : null,
+      ),
     );
-    SharedPreferences.setMockInitialValues({
-      'ka_music_downloads_index': jsonEncode([
-        for (final song in songs)
-          {
-            'song': song.toCache(),
-            'filePath': '/${song.id}.mp3',
-            'quality': '320',
-          },
-      ]),
-    });
-    final theme = ThemeController();
-    addTearDown(theme.dispose);
-    final api = MusicApi(ApiClient());
-    final service = _Scanner();
-    addTearDown(service.dispose);
-    final downloads = DownloadController(service, api);
-    addTearDown(downloads.dispose);
-    await downloads.initialize();
-    final player = _Player()..currentSong = songs.first;
-    addTearDown(player.dispose);
-    tester.view.physicalSize = const Size(412, 840);
+    tester.view.physicalSize = const Size(360, 680);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: DownloadedSongsPage(
-          api: api,
-          auth: _Auth(),
-          player: player,
-          downloads: downloads,
-        ),
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await showPage(tester, songs: tracks);
+    Finder tile(Song song) => find.widgetWithText(ListTile, song.title);
+
+    final image = tester.widget<Image>(
+      find.descendant(of: tile(tracks.first), matching: find.byType(Image)),
+    );
+    ResizeImage thumbnail(String src) =>
+        ResizeImage(NetworkImage(src), width: 96, height: 96);
+    expect(image.image, thumbnail('$base/150/cover.jpg'));
+    for (final size in ['{size}', '0', '150', '240', '400', '480']) {
+      expect(Artwork.provider('$base/$size/cover.jpg', 96, 96), image.image);
+    }
+    for (final other in [
+      'https://imge.kugou.com.example.org/stdmusic/480/cover.jpg',
+      'https://example.org/400/?url=$url',
+      'https://imge.kugou.com/mcommon/480/cover.jpg',
+    ]) {
+      expect(Artwork.provider(other, 96, 96), thumbnail(other));
+    }
+    expect(
+      Artwork.provider(url, 480, 480),
+      const ResizeImage(NetworkImage(url), width: 480, height: 480),
+    );
+    expect(
+      Artwork.provider('http://p1.music.126.net/a.jpg', 96, 96),
+      const ResizeImage(
+        NeteaseImageProvider('https://p1.music.126.net/a.jpg?param=120y120'),
+        width: 96,
+        height: 96,
       ),
     );
-    await tester.pumpAndSettle();
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -3200));
-    await tester.pumpAndSettle();
-    // 扫描器在已下载分组后还返回一首「目录中的音乐」。
-    final last = find.widgetWithText(ListTile, '旧歌');
-    expect(last.hitTestable(), findsOneWidget);
-    final bar = tester.getCenter(find.byIcon(Icons.skip_next_rounded)).dy;
-    expect(bar - tester.getBottomLeft(last).dy, inInclusiveRange(30, 50));
+
+    for (final (scale, height) in [(1.0, 78.0), (1.5, 82.0), (2.0, 102.0)]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpAndSettle();
+      final first = tester.getRect(tile(tracks.first));
+      final next = tester.getRect(tile(tracks[1]));
+      final position = Scrollable.of(
+        tester.element(tile(tracks.first)),
+      ).position;
+      expect(first.height, height);
+      expect(next.top - first.bottom, 1);
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+      final last = tester.getRect(tile(tracks.last));
+      final title = tester.getRect(find.text(tracks.last.title));
+      final artist = tester.getRect(find.text(tracks.last.artist));
+      expect(last.height, first.height);
+      expect(last.bottom, tester.getTopLeft(find.byType(MiniPlayer)).dy);
+      expect(title.bottom, lessThanOrEqualTo(artist.top));
+      expect(artist.bottom, lessThanOrEqualTo(last.bottom));
+      expect(
+        iconFor(tracks.last, Icons.more_vert_rounded).hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      position.jumpTo(0);
+    }
   });
 
-  testWidgets('已下载列表在 CustomScrollView 末尾保留底部安全区留白', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final theme = ThemeController();
-    addTearDown(theme.dispose);
-    final api = MusicApi(ApiClient());
-    final service = _Scanner();
-    addTearDown(service.dispose);
-    final downloads = DownloadController(service, api);
-    addTearDown(downloads.dispose);
-    await downloads.initialize();
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: Toast.navigatorKey,
-        home: MediaQuery(
-          data: const MediaQueryData(
-            size: Size(400, 800),
-            padding: EdgeInsets.only(bottom: 34),
-          ),
-          child: DownloadedSongsPage(
-            api: api,
-            auth: _Auth(),
-            player: _Player(),
-            downloads: downloads,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(CustomScrollView), findsOneWidget);
-    // Scaffold(extendBody: true) 会把 bottomNavigationBar 高度叠加进 MediaQuery.padding.bottom
-    // （34 安全区 + 10 MiniPlayer 底部留白 = 44）。
-    expect(
-      find.descendant(
-        of: find.byType(CustomScrollView),
-        matching: find.byWidgetPredicate(
-          (w) => w is SizedBox && w.height == 44,
-        ),
-      ),
-      findsOneWidget,
-    );
-  });
+  for (final withMiniPlayer in [false, true]) {
+    testWidgets('${withMiniPlayer ? "有迷你播放器" : "无迷你播放器且底部安全区为34"}时滑到底，末行仍可点击', (
+      tester,
+    ) async {
+      final songs = List.generate(
+        24,
+        (i) => Song(id: '$i', hash: 'track$i', title: '歌曲$i', artist: '歌手'),
+      );
+      service.found = [local];
+      player.currentSong = withMiniPlayer ? songs.first : null;
+      tester.view.physicalSize = const Size(412, 840);
+      tester.view.devicePixelRatio = 1;
+      if (!withMiniPlayer) {
+        tester.view.padding = const FakeViewPadding(bottom: 34);
+        tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+      }
+      addTearDown(tester.view.reset);
+      await showPage(tester, songs: songs);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -3200));
+      await tester.pumpAndSettle();
+
+      // 扫描器在已下载分组后还返回一首「目录中的音乐」。
+      final last = find.widgetWithText(ListTile, '旧歌');
+      expect(last.hitTestable(), findsOneWidget);
+      final lastRect = tester.getRect(last);
+      if (withMiniPlayer) {
+        expect(find.byTooltip('下一首'), findsOneWidget);
+        expect(
+          lastRect.bottom,
+          lessThanOrEqualTo(tester.getRect(find.byType(MiniPlayer)).top),
+        );
+      } else {
+        expect(find.byTooltip('下一首'), findsNothing);
+        expect(
+          lastRect.bottom,
+          lessThanOrEqualTo(tester.view.physicalSize.height - 34),
+        );
+      }
+      await _tap(tester, last);
+      expect(player.playedQueue?.single.hash, local.hash);
+      await _dismissToast(tester);
+    });
+  }
 }

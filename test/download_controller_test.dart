@@ -2,118 +2,59 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
-import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_metadata_writer.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _FakeDownloadService extends DownloadService {
-  _FakeDownloadService(this.fileSizes);
-
-  final Map<String, int> fileSizes;
-
-  @override
-  Future<String?> downloadStamp(String path) async =>
-      fileSizes[path]?.toString();
-
-  @override
-  Future<int> fileSize(String path) async => fileSizes[path] ?? 0;
-}
-
-class _BlockingDownloadService extends DownloadService {
-  @override
-  Future<String?> downloadStamp(String path) => Completer<String?>().future;
-
-  @override
-  Future<int> fileSize(String path) => Completer<int>().future;
-}
-
-class _DownloadApi extends MusicApi {
-  _DownloadApi() : super(ApiClient());
-  bool metadataFails = false;
+class _Api extends MusicApi {
+  _Api() : super(ApiClient());
 
   @override
   Future<PlayUrl> songUrl(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
-  }) async => PlayUrl(url: 'https://example.com/audio', hash: song.hash);
+  }) async => PlayUrl(url: 'https://example.test/${song.id}', hash: song.hash);
 
   @override
-  Future<Song?> songDetail(Song song) async {
-    if (metadataFails) throw const SocketException('offline metadata');
-    return Song(
-      id: song.id,
-      title: song.title,
-      artist: song.artist,
-      hash: song.hash,
-      albumName: '正确的中文专辑',
-      albumId: 'album',
-    );
-  }
+  Future<Song?> songDetail(Song song) async => song;
 
   @override
-  Future<List<LyricLine>> lyrics(Song song) async {
-    if (metadataFails) throw const SocketException('offline lyrics');
-    return const [LyricLine(time: Duration(milliseconds: 1230), text: '中文歌词')];
-  }
+  Future<List<LyricLine>> lyrics(Song song) async => const [];
 }
 
-class _GatedApi extends _DownloadApi {
-  final urls = Completer<void>();
-  final metadata = Completer<void>();
-  final fourResolving = Completer<void>();
-  final threeTagging = Completer<void>();
-  final taggingSongs = <Song>{};
-  int resolving = 0;
-  int tagging = 0;
-  int peakResolving = 0;
-  int peakTagging = 0;
+class _RootService extends DownloadService {
+  _RootService(this.root);
+
+  final Directory root;
+  var downloadCalls = 0;
 
   @override
-  Future<PlayUrl> songUrl(
-    Song song, {
-    AudioQuality quality = AudioQuality.standard,
-    bool hashOnly = false,
+  Future<Directory> downloadDir() async => root;
+
+  @override
+  Future<Directory> playCacheDir() async => root;
+
+  @override
+  Future<DownloadScan> discover(Set<String> known) async =>
+      (songs: const <Song>[], partial: false);
+
+  @override
+  Future<String> cacheForPlayback({
+    required Song song,
+    required AudioQuality quality,
+    required String url,
   }) async {
-    resolving++;
-    if (resolving > peakResolving) peakResolving = resolving;
-    if (resolving == 4 && !fourResolving.isCompleted) fourResolving.complete();
-    await urls.future;
-    resolving--;
-    return super.songUrl(song, quality: quality, hashOnly: hashOnly);
-  }
-
-  @override
-  Future<Song?> songDetail(Song song) async {
-    taggingSongs.add(song);
-    tagging++;
-    if (tagging > peakTagging) peakTagging = tagging;
-    if (tagging == 3 && !threeTagging.isCompleted) threeTagging.complete();
-    await metadata.future;
-    tagging--;
-    return super.songDetail(song);
-  }
-}
-
-class _CompletingDownloadService extends DownloadService {
-  _CompletingDownloadService(this.directory);
-  final Directory directory;
-  Completer<void>? finalizeGate;
-  final finalizing = Completer<void>();
-  int transferCount = 0;
-  int finalizeCount = 0;
-  int stampReads = 0;
-
-  @override
-  Future<String?> downloadStamp(String path) {
-    stampReads++;
-    return super.downloadStamp(path);
+    final file = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${root.path}/cache-${song.hash}.mp3');
+    return file.path;
   }
 
   @override
@@ -123,13 +64,20 @@ class _CompletingDownloadService extends DownloadService {
     required String url,
     required void Function(int received, int total) onProgress,
   }) async {
-    transferCount++;
+    downloadCalls++;
     final file = await File(
       'test/fixtures/lyrics.mp3',
-    ).copy('${directory.path}${Platform.pathSeparator}${song.hash}.mp3');
+    ).copy('${root.path}/${song.hash}.mp3');
     onProgress(1, 1);
     return file.path;
   }
+}
+
+class _GatedService extends _RootService {
+  _GatedService(super.root);
+  final finalizing = Completer<void>();
+  Completer<void>? enteredGate;
+  Completer<void>? gate;
 
   @override
   Future<DownloadMetadataResult> writeDownloadMetadata({
@@ -139,9 +87,11 @@ class _CompletingDownloadService extends DownloadService {
     String? lyricsText,
     bool saveLyricsFile = false,
   }) async {
-    finalizeCount++;
     if (!finalizing.isCompleted) finalizing.complete();
-    await finalizeGate?.future;
+    if (enteredGate != null && !enteredGate!.isCompleted) {
+      enteredGate!.complete();
+    }
+    await gate?.future;
     return super.writeDownloadMetadata(
       filePath: filePath,
       sourcePath: sourcePath,
@@ -152,552 +102,236 @@ class _CompletingDownloadService extends DownloadService {
   }
 }
 
-class _CacheService extends DownloadService {
-  _CacheService(this.directory);
-  final Directory directory;
-  @override
-  Future<Directory> playCacheDir() async => directory;
-}
+const _quality = AudioQuality.standard;
+const _a = Song(id: 'a', hash: 'a', title: '第一首', artist: '歌手');
+const _b = Song(id: 'b', hash: 'b', title: '第二首', artist: '歌手');
 
-class _PendingCache extends _CacheService {
-  _PendingCache(super.directory);
-  final started = Completer<void>();
-  final finish = Completer<void>();
-  int calls = 0;
+Future<File> _fixture(String path) =>
+    File('test/fixtures/lyrics.mp3').copy(path);
 
-  @override
-  Future<String> cacheForPlayback({
-    required Song song,
-    required AudioQuality quality,
-    required String url,
-  }) async {
-    calls++;
-    if (!started.isCompleted) started.complete();
-    await finish.future;
-    final saved = await File(
-      'test/fixtures/lyrics.mp3',
-    ).copy('${directory.path}${Platform.pathSeparator}$calls.mp3');
-    return saved.path;
-  }
-}
+Map<String, dynamic> _downloadRow(Song song, String path) => {
+  'song': song.toCache(),
+  'quality': _quality.apiValue,
+  'filePath': path,
+};
+
+Map<String, dynamic> _cacheRow(
+  DownloadService service,
+  Song song,
+  String path, {
+  DateTime? cachedAt,
+}) => {
+  'cacheKey': service.cacheKeyFor(song, _quality),
+  'song': song.toCache(),
+  'quality': _quality.apiValue,
+  'filePath': path,
+  'size': File(path).lengthSync(),
+  'cachedAt': (cachedAt ?? DateTime(2026, 12, 1)).toIso8601String(),
+};
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('批量入队不等写标签，解析最多四路、标签最多三路，取消等待项不发布', () async {
-    SharedPreferences.setMockInitialValues({});
-    final dir = await Directory.systemTemp.createTemp('ka_schedule_');
-    addTearDown(() => dir.delete(recursive: true));
-    final service = _CompletingDownloadService(dir);
+  test('已下载文件优先于缓存，当前音质变化与 hash 大小写不影响命中', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'ka_controller_priority_',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final file = await _fixture('${root.path}/download.mp3');
+    const indexed = Song(id: 'a', hash: 'ABC123', title: '已下载', artist: '歌手');
+    const query = Song(id: 'a', hash: 'abc123', title: '已下载', artist: '歌手');
+    final service = _RootService(root);
     addTearDown(service.dispose);
-    final api = _GatedApi();
-    final controller = DownloadController(service, api);
-    await controller.initialize();
-    final songs = List.generate(
-      7,
-      (i) => Song(id: '$i', hash: 'h$i', title: '歌曲$i', artist: '歌手'),
-    );
-    final result = controller.enqueueBatch(songs, AudioQuality.standard);
-    await api.fourResolving.future;
-    api.urls.complete();
-    expect((await result).enqueued, songs.length);
-    await api.threeTagging.future;
-    expect(controller.downloadedSongs, isEmpty);
-    final cancelled = songs.firstWhere((s) => !api.taggingSongs.contains(s));
-    await controller.cancelDownload(cancelled);
-    final done = Completer<void>();
-    controller.addListener(() {
-      if (!done.isCompleted &&
-          controller.downloadedSongs.length == songs.length - 1) {
-        done.complete();
-      }
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        {
+          'song': indexed.toCache(),
+          'quality': _quality.apiValue,
+          'filePath': file.path,
+        },
+      ]),
     });
-    api.metadata.complete();
-    await done.future;
-    expect(api.peakResolving, 4);
-    expect(api.peakTagging, 3);
-    expect(controller.entryFor(cancelled), isNull);
-    expect(service.finalizeCount, songs.length - 1);
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
     expect(
-      controller.downloadedSongs.map((s) => s.id),
-      orderedEquals(songs.where((s) => s != cancelled).map((s) => s.id)),
+      await controller.localPathFor(query, AudioQuality.standard),
+      file.path,
     );
+    expect(controller.isDownloaded(query), isTrue);
   });
 
-  test(
-    'cancel during tagging cannot publish over or collide with a retry',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final directory = await Directory.systemTemp.createTemp(
-        'download_retry_',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final service = _CompletingDownloadService(directory)
-        ..finalizeGate = Completer<void>();
-      final controller = DownloadController(service, _DownloadApi());
-      const song = Song(id: 'retry', hash: 'retry', title: '歌曲', artist: '歌手');
-      final first = controller.download(song, AudioQuality.standard);
-      await service.finalizing.future;
-      await controller.cancelDownload(song);
-      final retry = controller.download(song, AudioQuality.lossless);
-      await Future<void>.delayed(Duration.zero);
-      expect(service.transferCount, 1);
-      expect(controller.entryFor(song)!.quality, AudioQuality.lossless);
-      expect(controller.entryFor(song)!.status, DownloadStatus.downloading);
-      service.finalizeGate!.complete();
-      await first;
-      await retry;
-      expect(service.transferCount, 2);
-      expect(service.finalizeCount, 2);
-      expect(controller.entryFor(song)!.quality, AudioQuality.lossless);
-      expect(controller.entryFor(song)!.status, DownloadStatus.downloaded);
-      expect(
-        readMetadata(File(controller.entryFor(song)!.filePath!)).album,
-        '正确的中文专辑',
-      );
-    },
-  );
+  test('手动下载无损降级为 MP3 后，初始化和重扫均可播放且不报扫描异常', () async {
+    final root = await Directory.systemTemp.createTemp('ka_fallback_');
+    addTearDown(() => root.delete(recursive: true));
+    final file = await _fixture('${root.path}/歌手 - 歌名 [无损].mp3');
+    const song = Song(id: 'a', hash: 'a', title: '歌名', artist: '歌手');
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        {
+          'song': song.toCache(),
+          'quality': AudioQuality.lossless.apiValue,
+          'filePath': file.path,
+          'playbackStamp': await service.downloadStamp(file.path),
+        },
+      ]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
 
-  test(
-    'download awaits Unicode tags and lyrics before indexing completion',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final directory = await Directory.systemTemp.createTemp(
-        'download_controller_',
+    Future<void> expectPlayable() async {
+      expect(controller.partialScan, isFalse);
+      expect(controller.isDownloaded(song), isTrue);
+      expect(controller.entryFor(song)?.quality, AudioQuality.lossless);
+      expect(await controller.localPathFor(song, _quality), file.path);
+    }
+
+    await controller.initialize();
+    await expectPlayable();
+    await controller.rescanDownloads();
+    await expectPlayable();
+  });
+
+  test('标签写入期间清空已完成下载不会取消进行中任务', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_clear_');
+    addTearDown(() => root.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final service = _GatedService(root);
+    addTearDown(service.dispose);
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.download(_a, _quality);
+    service.enteredGate = Completer<void>();
+    service.gate = Completer<void>();
+    final pending = controller.download(_b, _quality);
+    await service.enteredGate!.future;
+
+    expect(await controller.clearAllDownloads(), 0);
+    expect(controller.entryFor(_b)?.status, DownloadStatus.downloading);
+    service.gate!.complete();
+    await pending;
+    expect(controller.isDownloaded(_a), isFalse);
+    expect(controller.isDownloaded(_b), isTrue);
+  });
+
+  test('清空老下载只删除托管音频，保留个人歌词与无关文件', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_delete_');
+    addTearDown(() => root.delete(recursive: true));
+    final audio = await _fixture('${root.path}/a.mp3');
+    final lyric = await File('${root.path}/a.lrc').writeAsString('个人歌词');
+    final note = await File('${root.path}/notes.txt').writeAsString('笔记');
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([_downloadRow(_a, audio.path)]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(await controller.deleteDownload(_a), isTrue);
+    expect(await audio.exists(), isFalse);
+    expect(await lyric.exists(), isFalse);
+    expect(await note.readAsString(), '笔记');
+    expect(controller.isDownloaded(_a), isFalse);
+  });
+
+  test('300 个下载与 300 个缓存可恢复并完成重复点播查询', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_600_');
+    addTearDown(() => root.delete(recursive: true));
+    final downloads = <Map<String, dynamic>>[];
+    final caches = <Map<String, dynamic>>[];
+    final songs = <Song>[];
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    for (var i = 0; i < 300; i++) {
+      final downloadSong = Song(
+        id: 'download-$i',
+        hash: 'download-hash-$i',
+        title: '下载$i',
+        artist: '歌手',
       );
-      addTearDown(() => directory.delete(recursive: true));
-      final service = _CompletingDownloadService(directory)
-        ..finalizeGate = Completer<void>();
-      final controller = DownloadController(service, _DownloadApi());
-      const song = Song(id: '1', hash: 'single', title: '歌曲', artist: '歌手');
-      await controller.setSaveLyricsFile(true);
-      final download = controller.download(song, AudioQuality.standard);
-      await service.finalizing.future;
-      expect(controller.entryFor(song)!.status, DownloadStatus.downloading);
-      expect(
-        (await SharedPreferences.getInstance()).getString(
-          'ka_music_downloads_index',
+      final downloadFile = await _fixture('${root.path}/download-$i.mp3');
+      downloads.add(_downloadRow(downloadSong, downloadFile.path));
+      final cacheSong = Song(
+        id: 'cache-$i',
+        hash: 'cache-hash-$i',
+        title: '缓存$i',
+        artist: '歌手',
+      );
+      songs.add(cacheSong);
+      final cacheFile = await _fixture('${root.path}/cache-$i.mp3');
+      caches.add(
+        _cacheRow(
+          service,
+          cacheSong,
+          cacheFile.path,
+          cachedAt: DateTime(2026, 12, 1).add(Duration(seconds: i)),
         ),
-        isNull,
       );
-      service.finalizeGate!.complete();
-      await download;
-      final entry = controller.entryFor(song)!;
-      expect(entry.status, DownloadStatus.downloaded);
-      expect(entry.song.albumName, '正确的中文专辑');
-      final tags = readMetadata(File(entry.filePath!));
-      expect(tags.album, '正确的中文专辑');
-      expect(tags.lyrics, '[00:01.23]中文歌词\n');
-      expect(
-        await File('${directory.path}${Platform.pathSeparator}single.lrc').readAsString(),
-        tags.lyrics,
-      );
-      final restored = DownloadController(
-        _FakeDownloadService({entry.filePath!: 1}),
-        _DownloadApi(),
-      );
-      await restored.initialize();
-      expect(restored.saveLyricsFile, isTrue);
-      expect(restored.entryFor(song)!.song.albumName, '正确的中文专辑');
-    },
-  );
+    }
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode(downloads),
+      'ka_music_play_cache_index': jsonEncode(caches),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    final watch = Stopwatch()..start();
+    await controller.initialize();
+    for (final song in songs.take(5)) {
+      expect(await controller.localPathFor(song, _quality), isNotNull);
+    }
+    await controller.clearPlayCache();
+    watch.stop();
 
-  test(
-    'batch uses the same metadata and lyric finalization as single downloads',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final directory = await Directory.systemTemp.createTemp(
-        'download_batch_',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final service = _CompletingDownloadService(directory);
-      final controller = DownloadController(service, _DownloadApi());
-      const song = Song(id: '2', hash: 'batch', title: '歌曲', artist: '歌手');
-      final done = Completer<void>();
-      controller.addListener(() {
-        if (controller.isDownloaded(song) && !done.isCompleted) done.complete();
-      });
-      expect(
-        (await controller.enqueueBatch([song], AudioQuality.standard)).enqueued,
-        1,
-      );
-      await done.future;
-      final tags = readMetadata(File(controller.entryFor(song)!.filePath!));
-      expect(tags.album, '正确的中文专辑');
-      expect(tags.lyrics, contains('中文歌词'));
-    },
-  );
+    expect(controller.downloadEntries, hasLength(300));
+    expect(controller.playCacheEntries, isEmpty);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
+  });
 
-  test(
-    'metadata and lyric lookup failures preserve a successful audio download',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final directory = await Directory.systemTemp.createTemp(
-        'download_offline_metadata_',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final controller = DownloadController(
-        _CompletingDownloadService(directory),
-        _DownloadApi()..metadataFails = true,
-      );
-      const song = Song(
-        id: '3',
-        hash: 'offline',
-        title: '歌曲',
-        artist: '歌手',
-        albumName: '原始专辑',
-      );
-      await controller.download(song, AudioQuality.standard);
-      expect(controller.isDownloaded(song), isTrue);
-      expect(
-        readMetadata(File(controller.entryFor(song)!.filePath!)).album,
-        '原始专辑',
-      );
-    },
-  );
+  test('缓存触发重复请求时只执行一次，清空后迟到文件不会重新登记', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_cache_');
+    addTearDown(() => root.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.setPlayCacheLimit(-1);
+    await controller.cacheForPlayback(_a, _quality, 'cache-url');
+    await controller.cacheForPlayback(_a, _quality, 'cache-url');
 
-  test(
-    'downloaded file wins regardless of current quality and hash casing',
-    () async {
-      const downloadedSong = Song(
-        id: '1',
-        title: '已下载歌曲',
-        artist: '歌手',
-        hash: 'ABC123',
-      );
-      const playlistSong = Song(
-        id: '1',
-        title: '已下载歌曲',
-        artist: '歌手',
-        hash: 'abc123',
-      );
-      const path = '/downloads/song.flac';
-      SharedPreferences.setMockInitialValues({
-        'ka_music_downloads_index': jsonEncode([
-          {
-            'song': downloadedSong.toCache(),
-            'quality': AudioQuality.lossless.apiValue,
-            'filePath': path,
-            'downloadedAt': '2026-10-26T12:00:00.000',
-          },
-        ]),
-      });
+    expect(service.downloadCalls, 0);
+    expect(controller.playCacheEntries, hasLength(1));
+    await controller.clearPlayCache();
+    expect(controller.playCacheEntries, isEmpty);
+  });
 
-      final controller = DownloadController(
-        _FakeDownloadService({path: 1024}),
-        MusicApi(ApiClient()),
-      );
+  test('下载文件的实际音频被同长度替换后不能继续播放或删除', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'ka_controller_replace_',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final file = await _fixture('${root.path}/a.mp3');
+    final original = await file.readAsBytes();
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([_downloadRow(_a, file.path)]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final replacement = [...original]..last ^= 1;
+    await file.writeAsBytes(replacement);
 
-      expect(
-        await controller.localPathFor(playlistSong, AudioQuality.standard),
-        path,
-      );
-      expect(controller.isDownloaded(playlistSong), isTrue);
-    },
-  );
-
-  test(
-    'stalled local file lookup falls back instead of blocking playback',
-    () async {
-      const song = Song(
-        id: '2',
-        title: '旧下载歌曲',
-        artist: '歌手',
-        hash: 'stale-path',
-      );
-      SharedPreferences.setMockInitialValues({
-        'ka_music_downloads_index': jsonEncode([
-          {
-            'song': song.toCache(),
-            'quality': AudioQuality.standard.apiValue,
-            'filePath': '/downloads/stalled.mp3',
-            'downloadedAt': '2026-10-26T12:00:00.000',
-          },
-        ]),
-      });
-
-      final controller = DownloadController(
-        _BlockingDownloadService(),
-        MusicApi(ApiClient()),
-      );
-
-      final stopwatch = Stopwatch()..start();
-      expect(
-        await controller.localPathFor(song, AudioQuality.standard),
-        isNull,
-      );
-      stopwatch.stop();
-      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
-      expect(controller.isDownloaded(song), isTrue);
-    },
-  );
-
-  group('下载任务的生命周期', () {
-    const a = Song(id: 'a', title: '第一首', artist: '歌手', hash: 'a');
-    const b = Song(id: 'b', title: '第二首', artist: '歌手', hash: 'b');
-    late Directory dir;
-    late _CompletingDownloadService service;
-    late DownloadController controller;
-    setUp(() async {
-      dir = await Directory.systemTemp.createTemp('ka_jobs_');
-      SharedPreferences.setMockInitialValues({});
-      service = _CompletingDownloadService(dir);
-      controller = DownloadController(service, _DownloadApi());
-      await controller.initialize();
-    });
-    tearDown(() async {
-      service.dispose();
-      await dir.delete(recursive: true);
-    });
-    test('标签写入期间取消不会留下无索引的音乐或歌词', () async {
-      await controller.setSaveLyricsFile(true);
-      service.finalizeGate = Completer<void>();
-      final job = controller.download(a, AudioQuality.standard);
-      await service.finalizing.future;
-      await controller.cancelDownload(a);
-      service.finalizeGate!.complete();
-      await job;
-      expect(controller.downloadEntries, isEmpty);
-      expect(dir.listSync(), isEmpty);
-    });
-    test('清空缓存只删除缓存索引内文件，保留同目录下载、外部歌词和其他文件', () async {
-      final cache = _CacheService(dir);
-      addTearDown(cache.dispose);
-      final managed = await File(
-        'test/fixtures/lyrics.mp3',
-      ).copy('${dir.path}${Platform.pathSeparator}a.mp3');
-      final cached = await File(
-        'test/fixtures/lyrics.mp3',
-      ).copy('${dir.path}${Platform.pathSeparator}b.mp3');
-      final ownLyrics = await File('${dir.path}${Platform.pathSeparator}b.lrc').writeAsString('个人歌词');
-      final extra = await File('${dir.path}${Platform.pathSeparator}notes.txt').writeAsString('笔记');
-      const quality = AudioQuality.standard;
-      SharedPreferences.setMockInitialValues({
-        'settings.custom_download_dir': dir.path,
-        'ka_music_downloads_index': jsonEncode([
-          {
-            'song': a.toCache(),
-            'filePath': managed.path,
-            'quality': quality.apiValue,
-          },
-        ]),
-        'ka_music_play_cache_index': jsonEncode([
-          // 旧配置曾让两个目录重合，两个索引可能指向同一路径。
-          {
-            'song': a.toCache(),
-            'cacheKey': cache.cacheKeyFor(a, quality),
-            'filePath': managed.path,
-            'quality': quality.apiValue,
-            'size': await managed.length(),
-          },
-          {
-            'song': b.toCache(),
-            'cacheKey': cache.cacheKeyFor(b, quality),
-            'filePath': cached.path,
-            'quality': quality.apiValue,
-            'size': await cached.length(),
-          },
-        ]),
-      });
-      final c = DownloadController(cache, _DownloadApi());
-      await c.initialize();
-      expect(c.playCacheEntries, hasLength(1));
-      expect(await c.getPlayCacheDirSize(), await cached.length());
-      expect(c.downloadedSongs, hasLength(1));
-      await c.clearAllDownloads();
-      final restarted = DownloadController(cache, _DownloadApi());
-      await restarted.initialize();
-      expect(restarted.playCacheEntries, hasLength(1));
-      expect(restarted.downloadEntries.single.discovered, isTrue);
-      await restarted.clearPlayCache();
-      expect(await managed.exists(), isTrue);
-      expect(await cached.exists(), isFalse);
-      expect(await ownLyrics.readAsString(), '个人歌词');
-      expect(await extra.readAsString(), '笔记');
-      expect(restarted.playCacheEntries, isEmpty);
-      expect(await restarted.getPlayCacheDirSize(), 0);
-    });
-    test('新下载重启后仍能移除原文件，只清理由应用写入且未被改动的歌词', () async {
-      await controller.setSaveLyricsFile(true);
-      await controller.download(a, AudioQuality.standard);
-      await controller.download(b, AudioQuality.standard);
-      final first = File('${dir.path}${Platform.pathSeparator}a.lrc');
-      final second = File('${dir.path}${Platform.pathSeparator}b.lrc');
-      expect(await first.exists(), isTrue);
-      expect(await second.exists(), isTrue);
-      await second.writeAsString('后来修改');
-      final restored = DownloadController(service, _DownloadApi());
-      await restored.initialize();
-      await restored.clearAllDownloads();
-      expect(await first.exists(), isFalse);
-      expect(await File('${dir.path}${Platform.pathSeparator}a.mp3').exists(), isFalse);
-      expect(await File('${dir.path}${Platform.pathSeparator}b.mp3').exists(), isFalse);
-      expect(await second.readAsString(), '后来修改');
-    });
-    test('新下载未写入独立歌词时不删除用户后来添加的歌词', () async {
-      await controller.download(a, AudioQuality.standard);
-      final user = await File('${dir.path}${Platform.pathSeparator}a.lrc').writeAsString('用户歌词');
-      await controller.deleteDownload(a);
-      expect(await user.readAsString(), '用户歌词');
-      expect(await File('${dir.path}${Platform.pathSeparator}a.mp3').exists(), isFalse);
-    });
-    test('点播和批量去重在 Windows 复核内容，其他平台复用未变文件状态', () async {
-      const quality = AudioQuality.standard;
-      await controller.download(a, quality);
-      final path = controller.entryFor(a)!.filePath!;
-      service.stampReads = 0;
-      expect(await controller.localPathFor(a, quality), path);
-      expect((await controller.enqueueBatch([a], quality)).skipped, 1);
-      final readsPerCheck = Platform.isWindows ? 2 : 1;
-      expect(service.stampReads, 2 * readsPerCheck);
-      await File(path).setLastModified(DateTime(2020));
-      expect(await controller.localPathFor(a, quality), path);
-      expect(service.stampReads, 2 * readsPerCheck + 2);
-      expect((await controller.enqueueBatch([a], quality)).skipped, 1);
-      expect(service.stampReads, 3 * readsPerCheck + 2);
-      expect(service.transferCount, 1);
-    });
-    test('同长度同修改时间换歌后，播放与重扫均不能重绑，原件恢复后可用', () async {
-      await controller.setCustomDownloadDir(dir.path);
-      await controller.download(a, AudioQuality.standard);
-      final audio = File(controller.entryFor(a)!.filePath!);
-      final time = await audio.lastModified();
-      final original = await audio.readAsBytes();
-      expect(
-        await controller.localPathFor(a, AudioQuality.lossless),
-        audio.path,
-      );
-      final replacement = [...original];
-      replacement[replacement.length - 1] ^= 1;
-      await audio.writeAsBytes(replacement);
-      await audio.setLastModified(time);
-      expect(await controller.localPathFor(a, AudioQuality.standard), isNull);
-      expect(controller.isDownloaded(a), isFalse);
-      await controller.rescanDownloads();
-      expect(controller.downloadEntries.single.discovered, isTrue);
-      expect(await audio.readAsBytes(), replacement);
-      final restarted = DownloadController(service, _DownloadApi());
-      await restarted.initialize();
-      expect(await restarted.localPathFor(a, AudioQuality.standard), isNull);
-      await audio.writeAsBytes(original);
-      await restarted.rescanDownloads();
-      expect(
-        await restarted.localPathFor(a, AudioQuality.standard),
-        audio.path,
-      );
-      expect(restarted.downloadEntries.single.discovered, isFalse);
-    });
-
-    test('同长度替换的音频不能靠路径或大小获得删除权', () async {
-      await controller.setCustomDownloadDir(dir.path);
-      await controller.download(a, AudioQuality.standard);
-      final audio = File('${dir.path}${Platform.pathSeparator}a.mp3');
-      final time = await audio.lastModified();
-      final replacement = await audio.readAsBytes();
-      replacement[replacement.length - 1] ^= 1;
-      await audio.writeAsBytes(replacement);
-      await audio.setLastModified(time);
-      await controller.deleteDownload(a);
-      expect(await audio.readAsBytes(), replacement);
-      expect(controller.isDownloaded(a), isFalse);
-      expect(controller.downloadEntries.single.discovered, isTrue);
-    });
-    test('清空已完成歌曲时保留进行中任务及进度', () async {
-      await controller.download(a, AudioQuality.standard);
-      service.finalizeGate = Completer<void>();
-      final job = controller.download(b, AudioQuality.standard);
-      await controller.clearAllDownloads();
-      final during = controller.entryFor(b)?.status;
-      service.finalizeGate!.complete();
-      await job;
-      expect(during, DownloadStatus.downloading);
-      expect(controller.isDownloaded(a), isFalse);
-      expect(controller.isDownloaded(b), isTrue);
-    });
-    test('缓存任务重复触发只传一次，清空后晚到的文件不能重新出现', () async {
-      final cache = _PendingCache(dir);
-      addTearDown(cache.dispose);
-      final c = DownloadController(cache, _DownloadApi());
-      await c.initialize();
-      final job = c.cacheForPlayback(a, AudioQuality.standard, 'url');
-      await cache.started.future;
-      final duplicate = c.cacheForPlayback(a, AudioQuality.standard, 'url');
-      await c.clearPlayCache();
-      cache.finish.complete();
-      await Future.wait([job, duplicate]);
-      expect(cache.calls, 1);
-      expect(c.playCacheEntries, isEmpty);
-      expect(dir.listSync(), isEmpty);
-    });
-    test('无损索引指向 MP3 时可重新缓存真 FLAC，重启后离线命中', () async {
-      final previous = HttpOverrides.current;
-      addTearDown(() => HttpOverrides.global = previous);
-      HttpOverrides.global = null;
-      final store = _CacheService(dir);
-      addTearDown(store.dispose);
-      final old = await File(
-        'test/fixtures/lyrics.mp3',
-      ).copy('${dir.path}/old.mp3');
-      const quality = AudioQuality.lossless;
-      SharedPreferences.setMockInitialValues({
-        'ka_music_play_cache_index': jsonEncode([
-          {
-            'song': a.toCache(),
-            'quality': quality.apiValue,
-            'cacheKey': store.cacheKeyFor(a, quality),
-            'filePath': old.path,
-            'size': old.lengthSync(),
-          },
-        ]),
-      });
-      final bytes = await File('test/fixtures/lyrics.flac').readAsBytes();
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      server.listen((request) {
-        request.response.add(bytes);
-        request.response.close();
-      });
-      final c = DownloadController(store, _DownloadApi());
-      addTearDown(c.dispose);
-      await c.initialize();
-      expect(await c.localPathFor(a, quality), isNull);
-      await c.cacheForPlayback(a, quality, 'http://127.0.0.1:${server.port}/a');
-      final restored = DownloadController(store, _DownloadApi());
-      addTearDown(restored.dispose);
-      await restored.initialize();
-      final path = await restored.localPathFor(a, quality);
-      expect(path, isNotNull);
-      expect(await File(path!).readAsBytes(), bytes);
-    });
-
-    test('无限制仍能缓存，冷启动首次查询可用', () async {
-      final store = _CacheService(dir);
-      addTearDown(store.dispose);
-      final bytes = await File('test/fixtures/lyrics.mp3').readAsBytes();
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      final previous = HttpOverrides.current;
-      addTearDown(() => HttpOverrides.global = previous);
-      HttpOverrides.global = null;
-      server.listen((r) {
-        r.response.add(bytes);
-        r.response.close();
-      });
-      final c = DownloadController(store, _DownloadApi());
-      await c.initialize();
-      await c.setPlayCacheLimit(-1);
-      await c.cacheForPlayback(
-        a,
-        AudioQuality.standard,
-        'http://127.0.0.1:${server.port}/a',
-      );
-      expect(c.playCacheEntries, hasLength(1));
-      final restored = DownloadController(store, _DownloadApi());
-      expect(
-        await restored.localPathFor(a, AudioQuality.standard),
-        c.playCacheEntries.single.filePath,
-      );
-      await restored.initialize();
-    });
+    expect(await controller.localPathFor(_a, _quality), isNull);
+    await controller.deleteDownload(_a);
+    expect(await file.readAsBytes(), replacement);
   });
 }

@@ -43,6 +43,21 @@ class _PendingTask {
   final void Function(int received, int total)? onProgress;
 }
 
+class _ResumeDiscardException extends FormatException {
+  const _ResumeDiscardException(super.message);
+}
+
+class _ResumeStateChangedException extends StateError {
+  _ResumeStateChangedException(super.message);
+}
+
+typedef _ResumePathState = ({
+  FileSystemEntityType type,
+  int size,
+  int modified,
+  int changed,
+});
+
 /// 歌曲下载服务（IO 层 + dio 下载 + 并发管理）。
 ///
 /// 下载到持久目录（用户主动下载），播放缓存到临时目录（系统可清理）。
@@ -73,6 +88,118 @@ class DownloadService {
 
   static String _pathKey(String path) =>
       _caseInsensitivePaths ? path.toLowerCase() : path;
+
+  static FileSystemEntityType _typeWithoutFollowingLinks(String path) {
+    return FileSystemEntity.typeSync(path, followLinks: false);
+  }
+
+  static bool _isLinkPath(String path) {
+    return FileSystemEntity.isLinkSync(path) ||
+        _typeWithoutFollowingLinks(path) == FileSystemEntityType.link;
+  }
+
+  static bool _isRegularFilePath(String path) {
+    return !_isLinkPath(path) &&
+        _typeWithoutFollowingLinks(path) == FileSystemEntityType.file;
+  }
+
+  static bool _isMissingPath(String path) {
+    return !_isLinkPath(path) &&
+        _typeWithoutFollowingLinks(path) == FileSystemEntityType.notFound;
+  }
+
+  static bool _isRegularOrMissingPath(String path) {
+    return _isRegularFilePath(path) || _isMissingPath(path);
+  }
+
+  Future<_ResumePathState> _resumePathState(String path) async {
+    final type = _typeWithoutFollowingLinks(path);
+    if (type != FileSystemEntityType.file) {
+      return (type: type, size: 0, modified: 0, changed: 0);
+    }
+    final stat = await File(path).stat();
+    return (
+      type: type,
+      size: stat.size,
+      modified: stat.modified.microsecondsSinceEpoch,
+      changed: stat.changed.microsecondsSinceEpoch,
+    );
+  }
+
+  Future<bool> _sameResumePathState(
+    String path,
+    _ResumePathState expected,
+  ) async {
+    final actual = await _resumePathState(path);
+    return actual == expected;
+  }
+
+  Future<void> _deleteSafeFile(String path) async {
+    if (!_isRegularFilePath(path)) return;
+    try {
+      await File(path).delete();
+    } on PathNotFoundException {
+      // The file was removed concurrently.
+    }
+  }
+
+  Future<void> _clearResumeFiles(File part, File validator) async {
+    await _deleteSafeFile(part.path);
+    await _deleteSafeFile(validator.path);
+  }
+
+  static bool _looksLikeErrorPayload(List<int> bytes) {
+    var start = 0;
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xef &&
+        bytes[1] == 0xbb &&
+        bytes[2] == 0xbf) {
+      start = 3;
+    }
+    while (start < bytes.length &&
+        (bytes[start] == 0x20 ||
+            bytes[start] == 0x09 ||
+            bytes[start] == 0x0a ||
+            bytes[start] == 0x0d)) {
+      start++;
+    }
+    if (start >= bytes.length) return false;
+    final probe = utf8
+        .decode(bytes.sublist(start), allowMalformed: true)
+        .toLowerCase();
+    if (probe.startsWith('{') || probe.startsWith('[')) return true;
+    if (!probe.startsWith('<')) return false;
+    return RegExp(
+      r'^<(?:!doctype\s+html(?:\s|>)|html(?:\s|>)|head(?:\s|>)|body(?:\s|>)|title(?:\s|>)|script(?:\s|>))',
+    ).hasMatch(probe);
+  }
+
+  static bool _looksLikeKnownAudioPayload(List<int> bytes) {
+    if (bytes.length >= 4) {
+      if (bytes[0] == 0x4f &&
+          bytes[1] == 0x67 &&
+          bytes[2] == 0x67 &&
+          bytes[3] == 0x53) {
+        return true;
+      }
+      if (bytes[0] == 0x66 &&
+          bytes[1] == 0x4c &&
+          bytes[2] == 0x61 &&
+          bytes[3] == 0x43) {
+        return true;
+      }
+      if (bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46) {
+        return true;
+      }
+    }
+    return bytes.length >= 3 &&
+        bytes[0] == 0x49 &&
+        bytes[1] == 0x44 &&
+        bytes[2] == 0x33;
+  }
 
   bool _hasActivePath(Map<String, int> targets, String path) {
     if (targets.containsKey(path)) return true;
@@ -256,7 +383,9 @@ class DownloadService {
       try {
         final downloads = await getDownloadsDirectory();
         if (downloads != null) {
-          final dir = Directory(_joinPath(downloads.path, AppConfig.downloadDirName));
+          final dir = Directory(
+            _joinPath(downloads.path, AppConfig.downloadDirName),
+          );
           if (!dir.existsSync()) {
             await dir.create(recursive: true);
           }
@@ -371,10 +500,10 @@ class DownloadService {
 
   /// 缓存 key：{hash}_{quality.apiValue}（hash 统一小写，避免跨入口大小写差异）。
   String cacheKeyFor(Song song, AudioQuality quality) {
-    final safeHash = song.hash
-        .trim()
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9_-]'), '');
+    final safeHash = song.hash.trim().toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9_-]'),
+      '',
+    );
     return '${safeHash}_${quality.apiValue}';
   }
 
@@ -482,6 +611,10 @@ class DownloadService {
     final dir = task.kind == DownloadTaskKind.download
         ? await downloadDir()
         : await playCacheDir();
+    final dirType = _typeWithoutFollowingLinks(dir.path);
+    if (dirType != FileSystemEntityType.directory || _isLinkPath(dir.path)) {
+      throw StateError('下载目录不能是符号链接或非目录');
+    }
     if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
     final target = _joinPath(dir.path, fileNameFor(task.song, task.quality));
     final capture = task.capture;
@@ -489,24 +622,35 @@ class DownloadService {
         ? File('$target.part')
         : await capture.completed;
     if (part == null) throw StateError('顺播未完整接收');
+    if (!_isRegularOrMissingPath(part.path)) {
+      throw StateError('临时下载路径不能是符号链接或目录');
+    }
     final writingKey = _pathKey(part.path);
     if (!_writing.add(writingKey)) throw StateError('同名文件正在下载');
     final validator = File('${part.path}.etag');
+    if (!_isRegularOrMissingPath(validator.path)) {
+      _writing.remove(writingKey);
+      throw StateError('断点标识路径不能是符号链接或目录');
+    }
     try {
       if (capture == null) {
         await _receive(task, part, validator);
-      } else if (await part.length() != capture.length) {
+      } else if (!_isRegularFilePath(part.path) ||
+          await part.length() != capture.length) {
         throw const FormatException('播放副本长度不符');
+      }
+      if (!_isRegularFilePath(part.path)) {
+        throw StateError('临时下载路径已变为符号链接或非普通文件');
       }
       final ext = await audioExtension(part);
       if (ext == null) {
-        await part.delete();
+        await _deleteSafeFile(part.path);
         throw const FormatException('下载内容不是可识别的音频');
       }
       if (task.kind == DownloadTaskKind.playCache &&
           task.quality == AudioQuality.lossless &&
           !const {'flac', 'ape', 'wav'}.contains(ext)) {
-        await part.delete();
+        await _deleteSafeFile(part.path);
         throw const FormatException('返回的文件未确认无损，请选择其他音质重试');
       }
       final stem = target.substring(0, target.lastIndexOf('.'));
@@ -517,7 +661,15 @@ class DownloadService {
       for (var i = 0; ; i++) {
         final name = i == 0 ? stem : '$stem ($i)';
         final file = File('$name.$ext');
-        if (await File('$name.lrc').exists()) continue;
+        final fileType = _typeWithoutFollowingLinks(file.path);
+        if (_isLinkPath(file.path)) {
+          throw StateError('成品路径不能是符号链接');
+        }
+        if (fileType == FileSystemEntityType.directory) {
+          throw StateError('成品路径已被目录占用');
+        }
+        final lyricPath = '$name.lrc';
+        if (await File(lyricPath).exists()) continue;
         _retainActivePath(activeTargets, file.path);
         try {
           await file.create(exclusive: true);
@@ -530,24 +682,24 @@ class DownloadService {
         }
         try {
           if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
+          if (!_isRegularFilePath(part.path) ||
+              !_isRegularFilePath(file.path)) {
+            throw StateError('发布路径已变为符号链接或非普通文件');
+          }
           await part.rename(file.path);
           return file.path;
         } catch (_) {
-          try {
-            await file.delete();
-          } finally {
-            _releaseActivePath(activeTargets, file.path);
-          }
+          await _deleteSafeFile(file.path);
+          _releaseActivePath(activeTargets, file.path);
           rethrow;
         }
       }
     } finally {
       try {
-        if (task.cancelToken.isCancelled && await part.exists()) {
-          await part.delete();
-        }
-        if (!await part.exists() && await validator.exists()) {
-          await validator.delete();
+        if (task.cancelToken.isCancelled) {
+          await _clearResumeFiles(part, validator);
+        } else if (!_isRegularFilePath(part.path)) {
+          await _deleteSafeFile(validator.path);
         }
       } on FileSystemException catch (error) {
         debugPrint('[Download] 无法清理临时文件: $error');
@@ -568,23 +720,94 @@ class DownloadService {
       task.url,
     ]);
     final resource = sha256.convert(utf8.encode(identity)).toString();
+
+    var partState = await _resumePathState(part.path);
+    var validatorState = await _resumePathState(validator.path);
+    if (partState.type == FileSystemEntityType.link ||
+        validatorState.type == FileSystemEntityType.link) {
+      throw StateError('断点路径不能是符号链接');
+    }
+    if (partState.type != FileSystemEntityType.file &&
+        partState.type != FileSystemEntityType.notFound) {
+      throw StateError('临时下载路径不是普通文件');
+    }
+    if (validatorState.type != FileSystemEntityType.file &&
+        validatorState.type != FileSystemEntityType.notFound) {
+      throw StateError('断点标识路径不是普通文件');
+    }
+
     String? tag;
+    int? knownTotal;
     var offset = 0;
-    if (await part.exists() &&
-        await validator.exists() &&
-        await validator.length() <= 4096) {
+    if (partState.type == FileSystemEntityType.file &&
+        validatorState.type == FileSystemEntityType.file) {
       try {
-        final lines = await validator.readAsLines();
-        if (lines.length == 2 &&
-            lines.first == resource &&
-            _strongTag.hasMatch(lines.last)) {
-          tag = lines.last;
-          offset = await part.length();
+        if (validatorState.size > 4096) {
+          await _clearResumeFiles(part, validator);
+          partState = await _resumePathState(part.path);
+          validatorState = await _resumePathState(validator.path);
+        } else {
+          final lines = await validator.readAsLines();
+          final parsedTotal = lines.length == 3 ? int.tryParse(lines[2]) : null;
+          if (lines.length == 3 &&
+              lines[0] == resource &&
+              _strongTag.hasMatch(lines[1]) &&
+              parsedTotal != null &&
+              parsedTotal >= -1) {
+            tag = lines[1];
+            knownTotal = parsedTotal == -1 ? null : parsedTotal;
+            offset = partState.size;
+            if (offset <= 0 || (knownTotal != null && offset >= knownTotal)) {
+              await _clearResumeFiles(part, validator);
+              partState = await _resumePathState(part.path);
+              validatorState = await _resumePathState(validator.path);
+            }
+          } else {
+            await _clearResumeFiles(part, validator);
+            partState = await _resumePathState(part.path);
+            validatorState = await _resumePathState(validator.path);
+          }
         }
+      } on FormatException {
+        await _clearResumeFiles(part, validator);
+        partState = await _resumePathState(part.path);
+        validatorState = await _resumePathState(validator.path);
       } on FileSystemException {
-        // 旧断点或损坏的版本标识不能证明资源一致，从头请求。
+        // 暂存文件或标识暂时不可读时保留现场，恢复权限后仍可重试。
+        rethrow;
+      }
+    } else if (partState.type == FileSystemEntityType.file ||
+        validatorState.type == FileSystemEntityType.file) {
+      // 只有一半断点元数据时，不能把残件当作新文件的前缀。
+      await _clearResumeFiles(part, validator);
+      partState = await _resumePathState(part.path);
+      validatorState = await _resumePathState(validator.path);
+    }
+
+    Future<void> assertResumeState() async {
+      if (!_isRegularOrMissingPath(part.path) ||
+          !_isRegularOrMissingPath(validator.path) ||
+          !await _sameResumePathState(part.path, partState) ||
+          !await _sameResumePathState(validator.path, validatorState)) {
+        throw _ResumeStateChangedException('断点文件已被其他任务替换');
       }
     }
+
+    Future<void> discardResumeIfOwned() async {
+      try {
+        await assertResumeState();
+      } on _ResumeStateChangedException {
+        return;
+      }
+      await _clearResumeFiles(part, validator);
+    }
+
+    Future<void> writeMarker(String value) async {
+      await assertResumeState();
+      await validator.writeAsString(value, flush: true);
+      validatorState = await _resumePathState(validator.path);
+    }
+
     Future<Response<ResponseBody>> request() => _dio.get<ResponseBody>(
       task.url,
       cancelToken: task.cancelToken,
@@ -597,111 +820,217 @@ class DownloadService {
         },
       ),
     );
+
+    Future<void> cancelResponse(Response<ResponseBody> response) async {
+      try {
+        await response.data?.stream.listen(null).cancel();
+      } catch (_) {
+        // The response is being abandoned anyway.
+      }
+    }
+
     late Response<ResponseBody> response;
     try {
       response = await request();
-    } on DioException catch (e) {
-      if (offset == 0 || e.response?.statusCode != 416) rethrow;
-      // 已过期的断点只重试一次整文件下载。
+    } on DioException catch (error) {
+      if (offset == 0 || error.response?.statusCode != 416) rethrow;
+      // 已过期的断点只重试一次整文件下载，旧断点不再参与后续写入。
+      await discardResumeIfOwned();
       offset = 0;
+      tag = null;
+      knownTotal = null;
+      partState = await _resumePathState(part.path);
+      validatorState = await _resumePathState(validator.path);
       response = await request();
     }
-    // 某些 CDN 忽略 If-Range，仍返回 206。未确认版本时不能拼接。
+
+    var responseTag = response.headers.value(HttpHeaders.etagHeader);
     if (offset > 0 &&
-        response.statusCode == 206 &&
-        response.headers.value(HttpHeaders.etagHeader) != tag) {
-      await response.data!.stream.listen(null).cancel();
+        response.statusCode == HttpStatus.partialContent &&
+        responseTag != tag) {
+      await cancelResponse(response);
+      await discardResumeIfOwned();
       offset = 0;
+      tag = null;
+      knownTotal = null;
+      partState = await _resumePathState(part.path);
+      validatorState = await _resumePathState(validator.path);
       response = await request();
+      responseTag = response.headers.value(HttpHeaders.etagHeader);
     }
+
     final stream = response.data!.stream;
     final type =
         response.headers.value(HttpHeaders.contentTypeHeader)?.toLowerCase() ??
         '';
     if (type.startsWith('application/json') || type.startsWith('text/html')) {
-      await stream.listen(null).cancel();
+      await cancelResponse(response);
+      // 尚未写入响应正文，原断点仍可用于重试。
       throw const FormatException('服务器返回错误页面');
     }
+
+    final requestOffset = offset;
+    final sameStrongTag = requestOffset > 0 && responseTag == tag;
+    final expectedTotal = sameStrongTag ? knownTotal : null;
     var total = response.data!.contentLength;
-    if (response.statusCode == 206) {
+    if (response.statusCode == HttpStatus.partialContent) {
       final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(
         response.headers.value(HttpHeaders.contentRangeHeader) ?? '',
       );
-      if (range == null ||
-          int.parse(range[1]!) != offset ||
-          int.parse(range[2]!) + 1 != int.parse(range[3]!) ||
-          int.parse(range[3]!) <= offset ||
-          (total >= 0 && offset + total != int.parse(range[3]!))) {
-        await stream.listen(null).cancel();
-        throw const FormatException('续传区间与本地文件不一致');
+      final rangeStart = range == null ? null : int.tryParse(range[1]!);
+      final rangeEnd = range == null ? null : int.tryParse(range[2]!);
+      final rangeTotal = range == null ? null : int.tryParse(range[3]!);
+      if (rangeStart == null ||
+          rangeEnd == null ||
+          rangeTotal == null ||
+          rangeStart != requestOffset ||
+          rangeEnd + 1 != rangeTotal ||
+          rangeTotal <= requestOffset ||
+          (total >= 0 && requestOffset + total != rangeTotal) ||
+          (expectedTotal != null && rangeTotal != expectedTotal)) {
+        await cancelResponse(response);
+        await discardResumeIfOwned();
+        throw const _ResumeDiscardException('续传区间或总长与本地断点不一致');
       }
-      total = int.parse(range[3]!);
-    } else if (response.statusCode == 200) {
-      offset = 0; // 服务端忽略 Range，必须从头写入。
+      total = rangeTotal;
+      if (knownTotal == null) {
+        await writeMarker('$resource\n${responseTag ?? tag}\n$total');
+        knownTotal = total;
+      }
+    } else if (response.statusCode == HttpStatus.ok) {
+      if (response.headers.value(HttpHeaders.contentRangeHeader) != null ||
+          (expectedTotal != null && total >= 0 && total != expectedTotal)) {
+        await cancelResponse(response);
+        await discardResumeIfOwned();
+        throw const _ResumeDiscardException('完整响应总长与本地断点不一致');
+      }
+      offset = 0;
+      total = total >= 0 ? total : (expectedTotal ?? -1);
     } else {
-      await stream.listen(null).cancel();
+      await cancelResponse(response);
       throw const FormatException('下载响应异常');
     }
+
+    await assertResumeState();
+    if (offset == 0) {
+      if (responseTag != null && _strongTag.hasMatch(responseTag)) {
+        await writeMarker(
+          '$resource\n$responseTag\n${total >= 0 ? total : -1}',
+        );
+      } else {
+        await _deleteSafeFile(validator.path);
+        validatorState = await _resumePathState(validator.path);
+      }
+    }
+
+    await assertResumeState();
     final output = await part.open(
       mode: offset > 0 ? FileMode.append : FileMode.write,
     );
+    if (!_isRegularFilePath(part.path)) {
+      await output.close();
+      throw StateError('临时下载路径已变为符号链接或非普通文件');
+    }
+    partState = await _resumePathState(part.path);
     var received = offset;
+    var discardOnError = false;
     try {
-      if (offset == 0) {
-        // 先截断旧文件再更新版本标识，进程中断也不会把旧内容当成新版本。
-        final next = response.headers.value(HttpHeaders.etagHeader);
-        if (next != null && _strongTag.hasMatch(next)) {
-          await validator.writeAsString('$resource\n$next', flush: true);
-        } else if (await validator.exists()) {
-          await validator.delete();
-        }
-      }
-      // 聚合小 TCP 分块至 256KB 再落盘，大幅减少 30~100MB 无损音频的写盘系统调用。
       const writeBufferSize = 256 * 1024;
       final writeBuffer = Uint8List(writeBufferSize);
       var buffered = 0;
       Future<void> flushWriteBuffer() async {
         final count = buffered;
         if (count == 0) return;
-        buffered = 0;
+        await assertResumeState();
         await output.writeFrom(writeBuffer, 0, count);
+        buffered = 0;
+        partState = await _resumePathState(part.path);
       }
 
-      try {
-        await for (final chunk in stream) {
-          if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
-          if (chunk.length >= writeBufferSize) {
-            await flushWriteBuffer();
-            await output.writeFrom(chunk);
-          } else {
-            if (buffered + chunk.length > writeBufferSize) {
-              await flushWriteBuffer();
-            }
-            writeBuffer.setRange(buffered, buffered + chunk.length, chunk);
-            buffered += chunk.length;
-          }
+      Future<void> writeChunk(List<int> chunk) async {
+        await assertResumeState();
+        if (chunk.length >= writeBufferSize) {
+          await flushWriteBuffer();
+          await assertResumeState();
+          await output.writeFrom(chunk);
           received += chunk.length;
-          task.onProgress?.call(received, total);
-        }
-        await flushWriteBuffer();
-      } catch (error) {
-        if (!task.cancelToken.isCancelled &&
-            error is! FormatException &&
-            error is! FileSystemException) {
-          try {
+          partState = await _resumePathState(part.path);
+        } else {
+          if (buffered + chunk.length > writeBufferSize) {
             await flushWriteBuffer();
-          } catch (_) {}
+          }
+          writeBuffer.setRange(buffered, buffered + chunk.length, chunk);
+          buffered += chunk.length;
+          received += chunk.length;
+        }
+        task.onProgress?.call(received, total);
+      }
+
+      final iterator = StreamIterator<Uint8List>(stream);
+      final pending = <Uint8List>[];
+      final sample = <int>[];
+      try {
+        Future<bool> readSampleChunk() async {
+          if (!await iterator.moveNext()) return false;
+          final chunk = iterator.current;
+          pending.add(chunk);
+          final remaining = 4096 - sample.length;
+          sample.addAll(
+            chunk.length <= remaining ? chunk : chunk.sublist(0, remaining),
+          );
+          if (_looksLikeErrorPayload(sample)) {
+            await iterator.cancel();
+            throw const _ResumeDiscardException('服务器返回错误页面');
+          }
+          return true;
+        }
+
+        await readSampleChunk();
+        while (sample.length < 4096 &&
+            requestOffset == 0 &&
+            !_looksLikeKnownAudioPayload(sample) &&
+            await readSampleChunk()) {}
+        while (pending.isNotEmpty) {
+          await writeChunk(pending.removeAt(0));
+        }
+        while (await iterator.moveNext()) {
+          await writeChunk(iterator.current);
+        }
+      } catch (error) {
+        if (error is! FormatException &&
+            error is! _ResumeStateChangedException &&
+            !task.cancelToken.isCancelled) {
+          try {
+            for (final chunk in pending) {
+              await writeChunk(chunk);
+            }
+            await flushWriteBuffer();
+          } catch (_) {
+            // Preserve the original transfer error.
+          }
         }
         rethrow;
+      } finally {
+        await iterator.cancel();
       }
-      if (received == offset || (total >= 0 && received != total)) {
+      await flushWriteBuffer();
+      if (received == requestOffset && response.statusCode == 206) {
+        throw const _ResumeDiscardException('续传响应没有正文');
+      }
+      if (total >= 0 && received > total) {
+        throw const _ResumeDiscardException('下载内容超过声明总长');
+      }
+      if (total >= 0 && received != total) {
         throw const FormatException('下载长度不完整');
       }
-    } on FormatException {
-      await output.truncate(offset);
+    } catch (error) {
+      discardOnError = error is _ResumeDiscardException;
       rethrow;
     } finally {
       await output.close();
+      if (discardOnError) {
+        await discardResumeIfOwned();
+      }
     }
   }
 
@@ -741,15 +1070,47 @@ class DownloadService {
 
   /// 删除文件（若存在）。
   Future<void> deleteFile(String path) async {
-    final file = File(path);
-    if (await file.exists()) {
-      await file.delete();
+    await _deleteSafeFile(path);
+  }
+
+  /// 只删除索引记录对应的下载目录直属普通文件。
+  /// 根目录、目录、符号链接和目录外路径都会被拒绝。
+  Future<bool> deleteManagedDownloadFile(
+    String path, {
+    FutureOr<bool> Function(String path)? isProtected,
+  }) async {
+    final type = await FileSystemEntity.type(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return true;
+    if (type != FileSystemEntityType.file) return false;
+    final root = (await downloadDir()).path;
+    final parent = File(path).parent.path;
+    if (parent != root && !await FileSystemEntity.identical(root, parent)) {
+      return false;
+    }
+    final normalized = File(path).absolute.uri.normalizePath().toFilePath();
+    final normalizedRoot = Directory(
+      root,
+    ).absolute.uri.normalizePath().toFilePath();
+    if (normalized == normalizedRoot || normalized == root) return false;
+    final protected = isProtected?.call(path);
+    if (protected is Future<bool> ? await protected : (protected ?? false)) {
+      return false;
+    }
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    try {
+      await File(path).delete();
+      return true;
+    } on PathNotFoundException {
+      return true;
     }
   }
 
   /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
   Future<String?> downloadStamp(String path) async {
-    if (await FileSystemEntity.isLink(path)) return null;
+    if (!_isRegularFilePath(path)) return null;
     final stat = await File(path).stat();
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
     return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
@@ -758,6 +1119,7 @@ class DownloadService {
 
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
+    if (!_isRegularFilePath(path)) return 0;
     final stat = await FileStat.stat(path);
     return stat.type == FileSystemEntityType.file ? stat.size : 0;
   }
@@ -782,12 +1144,24 @@ class DownloadService {
     await Future.wait([for (var i = 0; i < workers; i++) run()]);
   }
 
+  /// 只接受播放缓存根目录下的直属普通文件。
+  Future<bool> isCacheFile(String path, {String? root}) async {
+    final dir = root ?? (await playCacheDir()).path;
+    if (File(path).parent.path != dir &&
+        !await FileSystemEntity.identical(dir, File(path).parent.path)) {
+      return false;
+    }
+    return await FileSystemEntity.type(path, followLinks: false) ==
+        FileSystemEntityType.file;
+  }
+
   /// 只删除缓存索引指定的直属文件，不遍历同目录的下载和用户文件。
   /// 返回 true 表示文件已实际删除或本就不存在；返回 false 表示因保护/符号链接/目录不匹配跳过删盘。
   Future<bool> deleteCacheFile(
     String path, {
     FutureOr<bool> Function(String path)? isProtected,
     Future<String> Function()? resolveCacheDirPath,
+    void Function(int bytes)? onDeleted,
   }) async {
     if (_hasActivePath(_activeDownloadPaths, path)) return false;
     final before = isProtected?.call(path);
@@ -809,7 +1183,9 @@ class DownloadService {
     final after = isProtected?.call(path);
     if (after is Future<bool> ? await after : (after ?? false)) return false;
     if (_hasActivePath(_activeDownloadPaths, path)) return false;
+    final size = await fileSize(path);
     await deleteFile(path);
+    onDeleted?.call(size);
     return true;
   }
 

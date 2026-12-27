@@ -163,11 +163,7 @@ class Id3TagWriter {
   }
 
   /// 构建通用文本帧（UTF-16LE with BOM 编码，ID3v2.3 标准支持）。
-  static void _appendTextFrame(
-    BytesBuilder out,
-    String frameId,
-    String text,
-  ) {
+  static void _appendTextFrame(BytesBuilder out, String frameId, String text) {
     final utf16Bytes = _encodeUtf16LeWithBom(text);
     _appendFrameHeader(out, frameId, 1 + utf16Bytes.length);
     out.addByte(0x01); // UTF-16 with BOM

@@ -119,17 +119,14 @@ class LocalPlaybackPath {
     // 别名目录本身必须全 ASCII：父目录含中文时别名的完整路径仍然打不开，
     // 这时直接放弃，不要造一个同样失败的路径。
     if (dir == null || !_isAscii(dir.path)) {
-      debugPrint(
-        '[KA Music][playback] alias dir is not ASCII, skipping alias',
-      );
+      debugPrint('[KA Music][playback] alias dir is not ASCII, skipping alias');
       return null;
     }
 
     // 别名按「原路径 + 大小 + 修改时间」寻址：内容没变就复用，
     // 变了会得到新名字，不会读到旧的硬链接。
     final stat = file.statSync();
-    final stamp =
-        '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
+    final stamp = '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
     final digest = md5.convert(utf8.encode(stamp)).toString();
     final ext = _extensionOf(path);
 

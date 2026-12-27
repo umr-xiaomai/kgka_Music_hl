@@ -42,6 +42,7 @@ class LocalMusicController extends ChangeNotifier {
     desktopScannerOverride,
     bool autoInit = true,
   }) : _downloads = downloads,
+       _filtersLoaded = !autoInit,
        _desktopDefaultRootsOverride = desktopDefaultRootsOverride,
        _coverCacheDirOverride = coverCacheDirOverride,
        _desktopScannerOverride = desktopScannerOverride {
@@ -52,8 +53,9 @@ class LocalMusicController extends ChangeNotifier {
 
   final DownloadController? _downloads;
 
-  /// 已读取手选目录和排除规则。下载目录的扫描独立完成。
+  /// 已读取手选目录、排除和隐藏规则。下载目录的扫描独立完成。
   late final Future<void> initialized;
+  bool _filtersLoaded;
   int _filesRevision = -1;
   bool _syncingDownloads = false;
   bool _downloadScanIncomplete = false;
@@ -67,7 +69,7 @@ class LocalMusicController extends ChangeNotifier {
   // 标识或移除下载的权限带进本地音乐，也不把自动来源写入手选目录。
   void _syncDownloads() {
     final downloads = _downloads;
-    if (downloads == null) return;
+    if (downloads == null || !_filtersLoaded) return;
     if (downloads.scanning) {
       if (!_syncingDownloads) {
         _syncingDownloads = true;
@@ -101,10 +103,20 @@ class LocalMusicController extends ChangeNotifier {
 
   static final _pathSepRegExp = RegExp(r'[/\\]');
 
-  String _canonicalDesktopPathKey(
-    String path, [
-    Map<String, String>? resolvedParents,
-  ]) {
+  // 文件去重和排除规则共用本次扫描的物理父目录，同目录下的新文件也遵守排除。
+  final _resolvedParents = <String, String>{};
+  final _excludedAliases = <String, String>{};
+  final _inheritedAliases = <String, String>{};
+
+  String _physicalFolder(String path) => _resolvedParents.putIfAbsent(path, () {
+    try {
+      return Directory(path).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path;
+    }
+  });
+
+  String _canonicalDesktopPathKey(String path) {
     final normalized = path.trim();
     if (normalized.isEmpty) return normalized;
     final fold = Platform.isWindows || Platform.isMacOS;
@@ -112,12 +124,7 @@ class LocalMusicController extends ChangeNotifier {
       final sep = normalized.lastIndexOf(_pathSepRegExp);
       final name = sep >= 0 ? normalized.substring(sep + 1) : normalized;
       final parentPath = File(normalized).parent.path;
-      final parentResolved = resolvedParents != null
-          ? resolvedParents.putIfAbsent(
-              parentPath,
-              () => Directory(parentPath).resolveSymbolicLinksSync(),
-            )
-          : Directory(parentPath).resolveSymbolicLinksSync();
+      final parentResolved = _physicalFolder(parentPath);
       final joined = '$parentResolved${Platform.pathSeparator}$name';
       return fold ? joined.toLowerCase() : joined;
     } catch (_) {
@@ -125,17 +132,38 @@ class LocalMusicController extends ChangeNotifier {
     }
   }
 
+  bool _preferDesktopAlias(String currentPath, String candidatePath) {
+    final current = FolderFilter.parentFolderOf(currentPath);
+    final candidate = FolderFilter.parentFolderOf(candidatePath);
+    if (current == null || candidate == null || current == candidate) {
+      return false;
+    }
+    // 重启后两路扫描可能以任意顺序完成，优先保留命中排除规则的路径。
+    final excluded = isFolderExcluded(candidate);
+    if (excluded != isFolderExcluded(current)) return excluded;
+    // 取消排除或再次扫描时，沿用上一轮仍在本次结果中的目录。
+    return _folderDisplayNames.containsKey(candidate) &&
+        !_folderDisplayNames.containsKey(current);
+  }
+
   void _mergeDesktopSongs() {
+    _resolvedParents.clear();
+    _excludedAliases.clear();
+    _inheritedAliases.clear();
     if (_downloads == null) {
       _rawSongs = _folderSongs;
     } else {
-      final resolvedParents = <String, String>{};
-      final byPath = <String, Song>{
-        for (final song in _downloadSongs)
-          _canonicalDesktopPathKey(song.id, resolvedParents): song,
-        for (final song in _folderSongs)
-          _canonicalDesktopPathKey(song.id, resolvedParents): song,
-      };
+      final byPath = <String, Song>{};
+      for (final song in _downloadSongs.followedBy(_folderSongs)) {
+        final key = _canonicalDesktopPathKey(song.id);
+        final existing = byPath[key];
+        // 路径相同时仍可用手选扫描的封面等信息。
+        if (existing == null ||
+            existing.id == song.id ||
+            _preferDesktopAlias(existing.id, song.id)) {
+          byPath[key] = song;
+        }
+      }
       _rawSongs = byPath.values.toList()
         ..sort((a, b) => a.title.compareTo(b.title));
     }
@@ -166,6 +194,7 @@ class LocalMusicController extends ChangeNotifier {
   }
 
   static const _excludedFoldersKey = 'settings.local_music_excluded_folders';
+  static const _hiddenTrackPathsKey = 'settings.local_music_hidden_track_paths';
   static const _customFoldersKey = 'settings.local_music_custom_folders';
   static const _desktopInitializedKey =
       'settings.local_music_desktop_initialized';
@@ -191,6 +220,9 @@ class LocalMusicController extends ChangeNotifier {
   bool _hasPermission = false;
   List<Song> _songs = [];
   List<Song> _rawSongs = [];
+  Set<String> _hiddenTrackPaths = const {};
+  List<Song> _hiddenSongs = const [];
+  late Future<void> _hiddenWrites = initialized;
   final Set<String> _excludedFolders = {};
   final List<String> _customFolders = [];
   List<String> _unavailableFolders = const [];
@@ -205,7 +237,7 @@ class LocalMusicController extends ChangeNotifier {
   /// 专辑封面缓存（albumId -> bytes，Android MediaStore 使用）
   final Map<String, Uint8List> _albumArtCache = {};
 
-  /// 规范化文件夹路径 -> 原始大小写路径（仅用于界面展示）。
+  /// 最近一次合并的目录，规范化路径映射到界面展示的原始大小写路径。
   final Map<String, String> _folderDisplayNames = {};
 
   bool get isDesktopMode =>
@@ -218,6 +250,13 @@ class LocalMusicController extends ChangeNotifier {
   bool get hasPermission => _hasPermission;
   List<Song> get songs => _songs;
   bool get isScanning => _isScanning || (_syncingDownloads && _songs.isEmpty);
+
+  /// 所有隐藏规则，包括目录被排除或暂时无法扫描到的路径。
+  Set<String> get hiddenTrackPaths => _hiddenTrackPaths;
+
+  /// 本次扫描且未被目录排除的隐藏歌曲，顺序与扫描结果一致。
+  List<Song> get hiddenSongs => _hiddenSongs;
+  int get hiddenTrackCount => _hiddenSongs.length;
 
   /// 桌面端已配置的扫描根目录列表。
   List<String> get customFolders => List.unmodifiable(_customFolders);
@@ -246,7 +285,9 @@ class LocalMusicController extends ChangeNotifier {
   /// 该目录是否被直接加入排除列表（不含继承自上级目录的排除）。
   bool isFolderExcludedDirectly(String folder) {
     final normalized = FolderFilter.normalizeFolderPath(folder);
-    return normalized != null && _excludedFolders.contains(normalized);
+    return normalized != null &&
+        (_excludedFolders.contains(normalized) ||
+            _excludedAliases.containsKey(normalized));
   }
 
   /// 若该目录因某个上级目录被排除而继承排除，返回对应上级目录路径（用于展示提示）。
@@ -258,7 +299,7 @@ class LocalMusicController extends ChangeNotifier {
         return _folderDisplayNames[excluded] ?? excluded;
       }
     }
-    return null;
+    return _inheritedAliases[normalized];
   }
 
   bool isFolderExcluded(String folder) {
@@ -267,7 +308,10 @@ class LocalMusicController extends ChangeNotifier {
   }
 
   Future<void> _init() async {
-    await _loadExcludedFolders();
+    await _loadFilters();
+    // 下载快照可能先于偏好就绪，读取规则后再首次展示。
+    _filtersLoaded = true;
+    _syncDownloads();
     if (isDesktopMode) {
       await _initDesktopFolders();
       return;
@@ -371,9 +415,15 @@ class LocalMusicController extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadExcludedFolders() async {
+  Future<void> _loadFilters() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final hidden = prefs.get(_hiddenTrackPathsKey);
+      if (hidden is List) {
+        _hiddenTrackPaths = Set.unmodifiable(
+          hidden.whereType<String>().where((path) => path.trim().isNotEmpty),
+        );
+      }
       final stored = prefs.getStringList(_excludedFoldersKey) ?? const [];
       _excludedFolders
         ..clear()
@@ -381,8 +431,50 @@ class LocalMusicController extends ChangeNotifier {
           stored.map(FolderFilter.normalizeFolderPath).whereType<String>(),
         );
     } catch (e) {
-      debugPrint('Error loading excluded folders: $e');
+      debugPrint('Error loading local music filters: $e');
     }
+  }
+
+  String _trackPath(String path) =>
+      isDesktopMode ? _canonicalDesktopPathKey(path) : path.trim();
+
+  /// 只持久化本地身份的路径，不改扫描源、下载记录和播放队列。
+  Future<int> hideTracks(Iterable<Song> songs) {
+    final paths = {
+      for (final song in songs)
+        if (song.source == SongSource.local && song.id.trim().isNotEmpty)
+          _trackPath(song.id),
+    };
+    return _editHiddenPaths((next) => next.addAll(paths));
+  }
+
+  Future<bool> unhideTrack(String path) async {
+    final key = _trackPath(path);
+    return await _editHiddenPaths((next) => next.remove(key)) > 0;
+  }
+
+  /// 清空所有规则，包括本次扫描未命中的路径。
+  Future<int> restoreAllHiddenTracks() =>
+      _editHiddenPaths((next) => next.clear());
+
+  // 连续操作按提交顺序读改写。保存失败由调用方提示，后续操作仍可重试。
+  Future<int> _editHiddenPaths(void Function(Set<String>) edit) {
+    final result = _hiddenWrites.then((_) async {
+      final next = {..._hiddenTrackPaths};
+      edit(next);
+      final count = (next.length - _hiddenTrackPaths.length).abs();
+      if (count == 0) return 0;
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setStringList(_hiddenTrackPathsKey, next.toList())) {
+        throw StateError('无法保存本地音乐隐藏设置');
+      }
+      _hiddenTrackPaths = Set.unmodifiable(next);
+      _applyFolderFilter();
+      notifyListeners();
+      return count;
+    });
+    _hiddenWrites = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
   Future<void> _persistExcludedFolders() async {
@@ -398,9 +490,10 @@ class LocalMusicController extends ChangeNotifier {
   Future<void> setFolderExcluded(String folder, bool excluded) async {
     final normalized = FolderFilter.normalizeFolderPath(folder);
     if (normalized == null) return;
+    final rule = _excludedAliases[normalized] ?? normalized;
     final changed = excluded
-        ? _excludedFolders.add(normalized)
-        : _excludedFolders.remove(normalized);
+        ? _excludedFolders.add(rule)
+        : _excludedFolders.remove(rule);
     if (!changed) return;
     _applyFolderFilter();
     notifyListeners();
@@ -418,7 +511,57 @@ class LocalMusicController extends ChangeNotifier {
 
   /// 应用排除规则：从原始扫描结果生成展示列表。
   void _applyFolderFilter() {
-    _songs = FolderFilter.filterSongs(_rawSongs, _excludedFolders);
+    _excludedAliases.clear();
+    _inheritedAliases.clear();
+    if (_downloads != null && isDesktopMode && _excludedFolders.isNotEmpty) {
+      String? physicalKey(String folder) => FolderFilter.normalizeFolderPath(
+        _physicalFolder(_folderDisplayNames[folder] ?? folder),
+      );
+      final rules = {
+        for (final folder in _excludedFolders) physicalKey(folder): folder,
+      };
+      for (final folder in _folderDisplayNames.keys) {
+        if (_excludedFolders.contains(folder)) continue;
+        // 去重后专辑本身可能只保留别名，子目录仍需沿物理路径查找上级规则。
+        final physical = physicalKey(folder);
+        for (
+          var parent = physical;
+          parent != null;
+          parent = FolderFilter.parentFolderOf(parent)
+        ) {
+          final rule = rules[parent];
+          if (rule == null) continue;
+          if (parent == physical) {
+            _excludedAliases[folder] = rule;
+          } else {
+            _inheritedAliases[folder] = _folderDisplayNames[rule] ?? rule;
+          }
+          break;
+        }
+      }
+    }
+    final filtered = FolderFilter.filterSongs(
+      _rawSongs,
+      _excludedFolders
+          .followedBy(_excludedAliases.keys)
+          .followedBy(_inheritedAliases.keys),
+    );
+    if (_hiddenTrackPaths.isEmpty) {
+      _songs = filtered;
+      _hiddenSongs = const [];
+      return;
+    }
+    final visible = <Song>[];
+    final hidden = <Song>[];
+    for (final song in filtered) {
+      if (_hiddenTrackPaths.contains(_trackPath(song.id))) {
+        hidden.add(song);
+      } else {
+        visible.add(song);
+      }
+    }
+    _songs = visible;
+    _hiddenSongs = List.unmodifiable(hidden);
   }
 
   int _permissionGeneration = 0;
@@ -432,6 +575,7 @@ class LocalMusicController extends ChangeNotifier {
       _isScanning = false;
       _rawSongs = [];
       _songs = [];
+      _hiddenSongs = const [];
       _folderDisplayNames.clear();
       _albumArtCache.clear();
       _scanFailed = false;
@@ -467,7 +611,8 @@ class LocalMusicController extends ChangeNotifier {
     if (!usesMediaStore || _requesting) return false;
     _requesting = true;
     try {
-      final granted = await _channel.invokeMethod<bool>('requestPermission') ?? false;
+      final granted =
+          await _channel.invokeMethod<bool>('requestPermission') ?? false;
       _setAudioPermission(granted);
     } catch (e) {
       debugPrint('Error requesting audio permission: $e');
@@ -503,8 +648,9 @@ class LocalMusicController extends ChangeNotifier {
           final title = item['title'] as String? ?? '未知歌曲';
           final artist = item['artist'] as String? ?? '未知艺人';
           final rawAlbum = (item['album'] as String?)?.trim();
-          final albumName =
-              (rawAlbum != null && rawAlbum.isNotEmpty) ? rawAlbum : null;
+          final albumName = (rawAlbum != null && rawAlbum.isNotEmpty)
+              ? rawAlbum
+              : null;
           final durationMs = item['duration'] as int?;
 
           if (filePath.isNotEmpty) {
@@ -880,9 +1026,7 @@ void _pruneOrphanCoverCache(String coverCacheDir, List<String> coverUris) {
     try {
       final path = File.fromUri(Uri.parse(uri)).path;
       final sep = path.lastIndexOf(Platform.pathSeparator);
-      referenced.add(
-        (sep >= 0 ? path.substring(sep + 1) : path).toLowerCase(),
-      );
+      referenced.add((sep >= 0 ? path.substring(sep + 1) : path).toLowerCase());
     } catch (_) {}
   }
   try {
