@@ -17,19 +17,28 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 | 业务 | 谁管理状态 | 主要调用路径与核对点 |
 | --- | --- | --- |
 | 登录、资料与收藏 | [AuthController](../../lib/controllers/auth_controller.dart) 管理会话、个人资料、歌单摘要和喜欢列表 | 登录页、歌曲收藏按钮和系统媒体控件共用会话。切换账号时核对旧请求能否回写，见[收藏反馈测试](../../test/favorite_feedback_test.dart) |
-| 发现、搜索与云盘 | 首页、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。首页按账号和保存时间复用推荐缓存，过期后再刷新，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
+| 发现、搜索与云盘 | [首页](../../lib/ui/pages/home_page.dart)、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。[首页分栏显示和缓存](#首页分栏显示和缓存)，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
 | 歌单详情与导入 | [歌单页](../../lib/ui/pages/playlist_detail_page.dart)管理曲目、选择和分页，`AuthController` 刷新用户歌单 | [导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)调用 [PlaylistImportService](../../lib/services/playlist_import_service.dart) 匹配和写入。分别核对匹配结果、远端写入和刷新后的列表 |
 | 播放、队列与歌词 | [PlayerController](../../lib/controllers/player_controller.dart) 管理当前歌曲、队列、播放意图与歌词。歌词组件保留浏览选句 | [MusicAudioHandler](../../lib/services/music_audio_handler.dart) 连接 `audio_service` 和 `just_audio`。页面和系统控制都能触发播放，焦点、耳机状态和主动暂停共同决定能否恢复出声 |
 | 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、只读发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
 | 偏好、历史与统计 | [ThemeController](../../lib/controllers/theme_controller.dart) 管理主题和方向，搜索偏好由 `SearchUiSettings` 管理 | 播放器分别调用 `PlaybackHistoryService`、`PlaybackStatsService` 保存历史与统计。清理数据缓存时需单独核对这些记录 |
+
+## 首页分栏显示和缓存
+
+[AppShell](../../lib/ui/pages/app_shell.dart) 在普通和车机布局复用首页。[HomePage](../../lib/ui/pages/home_page.dart) 每次切号或下拉都创建独立的 `_HomeRequest`。会话还在恢复时，在线推荐等待身份核对。每日推荐、歌单、专辑商店、新歌、新碟和推荐卡并发读取。每栏返回时核对页面仍挂载、轮次和账号仍匹配，再合入当时的最新数据。失败保留本栏旧值，点重试只重取这一栏，进行中按钮禁用。下拉指示器等待整轮及 FM 预览结束。
+
+每日推荐就绪即可点播。收到当轮每日推荐或命中新鲜快照时，首页等待播放器设置恢复，延迟起播前再次核对账号、轮次、开关和播放意图。进程内最多自播一次，沿用播放器的自动播放限制。每日返回空时可预载已恢复的歌曲，等待中或请求抛错不会触发预载。专辑商店只提供车机私人 FM 后备封面，重试不参与起播。
+
+同账号的 `cache_home` 沿用 `savedAt` 和 `payload.userId`。仅本地当天且保存时间距今不足 30 分钟的快照可免请求复用。旧值可先展示，跨账号不展示。六栏全部成功且本轮仍在有效期内才更新内存，单张推荐卡沿用[独立降级](../api/contracts.md#22-发现推荐榜单与电台)。完整快照共用一个磁盘键，按序后台写入。写前核对账号、最新内存快照和时效，同号重建仍能完成已接收的写入。局部失败或悬置不会改写保存时间。
 
 ## 下载与播放状态的职责
 
 页面继续使用两个控制器。原导入路径仍导出[下载条目与批次结果](../../lib/models/download_models.dart)和[播放模式、队列来源及进度规则](../../lib/models/playback_state.dart)。
 
 - [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引。
-- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 读取文件状态并核对摘要。扫描、点播和下载去重共用文件状态检查，Windows 每次核对已有指纹，其他平台在状态变化、缺少状态或恢复原件时核对。删除单独核对归属。读取异常保留原记录。控制器在异步检查返回后复核扫描顺序和条目身份。
-- [fileSha256](../../lib/services/file_sha256.dart) 计算完整文件的 SHA-256。Android 通过原生通道调用系统 MessageDigest。带读取停滞时限的校验与普通下载摘要分用线程池，通道未注册时回退到 Dart。Apple 平台优先使用 CommonCrypto。点播校验仍按分块读取进度判断超时，读取失败不授予删除权。
+- [DownloadService](../../lib/services/download_service.dart) 处理后台传输和 [PlaybackCapture](../../lib/services/playback_capture.dart) 收齐的顺播副本。确认音频格式并独占命名后，控制器再核对文件大小、任务序号和下载占用，发布缓存索引。旧缓存[启动时合并](decisions/0001-download-ownership.md#索引与目录恢复)，与新缓存共用点播、单删和清空入口。有损、无损按各自上限和缓存时间淘汰。
+- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 检查非空音频与文件头。手动下载的扫描、点播和重复下载检查共用文件大小、修改时间和状态变更时间。播放缓存还须位于缓存根目录、是直属普通文件且长度与记录一致。检查超时保留记录，异步返回后复核扫描顺序和条目身份。
+- [DownloadController](../../lib/controllers/download_controller.dart) 按索引清理托管根目录的直属普通文件。删除受管下载后，按[同目录同名规则](decisions/0001-download-ownership.md#清理与冲突)清理未共用的普通 `.lrc`，包含用户放入的同名歌词。音频已缺失时只移除记录。不同名文件、符号链接及其目标保留。清播放缓存不联删歌词。
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
 
@@ -39,7 +48,9 @@ Android 命中下一首预缓冲时，[回环代理](../../lib/services/next_tra
 
 [PlaybackQueue](../../lib/core/playback_queue.dart) 保存来源列表、待播、最近 500 个播放步骤和历史游标。每个步骤记住来源位置，外部临时曲只在作为当前曲时加入展示列表。给系统媒体会话发布队列时再把待播歌曲放到当前项后面。系统选曲使用同一插入规则还原播放步骤。系统通知和小部件按 `MusicAudioHandler.publishedSong` 展示及收藏歌曲，加载中的选曲由播放器界面单独展示。[ShuffleCycle](../../lib/core/shuffle_cycle.dart) 预选下一项，补全只加入新曲目，确认起播后再扣除。
 
-PlayerController 选择目标后先更新界面。音源、播放请求和意图仍匹配且引擎已起播时才确认步骤。切歌失败保留待播，重试时核对已加载歌曲。系统媒体键与外部深链各自保留来源，切歌前和起播前都检查播放限制。进度流不改变队列。来源补全沿用进页请求，退出页面仍然有效，只在点击时的来源列表仍有效时应用。用户单删或清空会取消旧来源的重建，切歌本身不触发整单拉取。
+PlayerController 选择目标后先更新界面。引擎成功换源后，[MusicAudioHandler](../../lib/services/music_audio_handler.dart) 记录 `loadedSong`，随即由控制器核对请求序号并从最新队列计算系统列表与索引。已被取代的加载不再发布。单独编辑按已发布的歌曲定位，主动换来源后等待当前请求加载成功，即使两个列表共用同一个歌曲对象。旧曲无法定位时保留原发布。只有来源已就绪、选曲与已加载和已发布歌曲都一致时才能直接续播。
+
+音源、播放请求和意图仍匹配且引擎已起播时才确认步骤。切歌失败保留待播。系统媒体键与外部深链各自保留来源，切歌前和起播前都检查播放限制。进度流不改变队列。来源补全沿用进页请求，退出页面仍然有效，只在点击时的来源列表仍有效时应用。用户单删或清空会取消旧来源的重建，切歌本身不触发整单拉取。
 
 ## 系统音频与歌词同步
 
@@ -49,15 +60,23 @@ PlayerController 选择目标后先更新界面。音源、播放请求和意图
 
 ## 两条跨模块路径
 
-**点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次查找匹配当前音质的缓存。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。
+**点歌到出声**　`PlayerController.playSong` 在解析音源时先查询 `DownloadController.localPathFor`。在线歌曲优先使用手动下载，其次检查同曲同音质缓存的路径、大小和格式。没有返回本地路径时再解析网络地址。本地歌曲使用文件路径。切歌期间，旧请求返回时要检查请求序号。音源加载和系统媒体状态由 `MusicAudioHandler` 处理。核对[切歌超时与恢复](../../test/source_change_queue_test.dart)及[音频中断](../../test/audio_interruption_test.dart)。
 
 **音源到歌词**　`PlayerController.loadLyrics` 按歌曲来源选择路径。在线歌曲优先使用有效期 30 天的歌词缓存（含空结果），缺失或过期时请求刷新，下载到本地播放仍保留其线上身份。`SongSource.local` 交给 [LocalLyricsService](../../lib/services/local_lyrics_service.dart) 查找同名 LRC、内嵌歌词及在线匹配。切歌后返回的歌词须与当前歌曲对应。修改定位时同时核对[本地歌词](../../test/local_lyrics_test.dart)及[播放页交互](../../test/player_interaction_test.dart)。
+
+**失败与重载**　选曲决定歌词会话，切音质只替换音源请求。同一步骤尚未装入时可沿用在途请求或暂存结果，首次成功装入前取词已失败且无可用缓存才补取一次。换曲或换来源后，旧会话不能写回。有效加载回调同时读取队列和已就绪的当前句，`MusicAudioHandler` 发布媒体项时保留队列曲名。重载定位完成前，各歌词输出按目标进度计算。[系统歌词](../../lib/services/super_lyric_service.dart)等候注册期间只允许最新有效的输出，暂停、切歌或销毁撤销待发内容。见[恢复回归](../../test/playback_lyrics_recovery_test.dart)。
 
 ## 网络与存储边界
 
 全量接口路径、重试与外部服务契约见[接口契约](../api/contracts.md)；全量 `SharedPreferences` 键、文件目录与清理范围见[存储与平台矩阵](storage-and-platforms.md)。
 
 - [ApiClient](../../lib/core/api_client.dart) 的站内请求按登录状态附加会话信息，扫码、手机号登录与凭证刷新的候选请求独立传递并回收候选会话头，确认提交前不改写全局活跃会话；外部 `getRaw` 和 `getRawEnvelope` 不自动附加站内会话，也不更新它。普通请求会提取非空的 `data`，需要外层状态或分页字段时使用保留外层结构的方法。默认请求遇到 5xx 或 `ClientException` 最多重试两次。歌单创建、收藏、删除和增删曲目统一走 `MusicApi._writePlaylist`，通过 `postEnvelope(retry: false)` 保留外层与内层状态，禁止自动重发。确认删除后从当前账号的列表和缓存移除，避免最后一项被空列表保护逻辑恢复。
+- [MusicApi](../../lib/services/music_api.dart) 统一校验[用户歌单摘要与曲目响应](../api/contracts.md#24-歌单读取导出与写入)的内外层状态和列表结构。全量读取在发布前核对各页可用版本和必要的首页复查。首批可播放行单独交给详情页，预览不能代替完整结果。`AuthController` 只用有效结果更新空计数、摘要和喜欢，导入面板取得全量曲目后才交给匹配与写入服务。
+- [导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)等待会话核对，账号 ID 缺失时先尝试补齐。确认目标后按全局 ID 读取完整曲目，交给[导入服务](../../lib/services/playlist_import_service.dart)匹配。服务按小写 hash 排除目标已有和本批已提交的歌曲，使用账号内 `listId` 逐首添加。
+- 等待读取或搜索时可立即停止，已经提交的写入等本首结束后计入本批结果。退出或切号后不再继续提交，旧结果不能更新新账号。重开面板或重启后主动导入会重新读取目标，不保存跨批次回执。见[停止与重开回归](../../test/playlist_import_reopen_test.dart)和[重启验收](../testing/acceptance.md#停止导入后重启)。
+- [AuthController](../../lib/controllers/auth_controller.dart) 用账号代数、摘要版本与喜欢状态版本判断请求是否仍有效。主动刷新和导入刷新按次返回 `LibraryRefreshIssue`，创建、收藏与添加入口使用 `PlaylistWriteResult` 分开传递写入错误、创建 ID 和刷新失败。页面只展示本次操作的反馈，后台恢复不弹提示。见[刷新回归](../../test/playlist_refresh_test.dart)。
+- `AuthController.deleteOrUncollectPlaylist` 按次返回 `PlaylistRemoval` 和本次错误。[「我的」](../../lib/ui/pages/library_page.dart)按回执逐项计数，[详情页](../../lib/ui/pages/playlist_detail_page.dart)只在发起操作的页面仍处于前台且收到确认时返回。操作序号决定谁能更新全局 `errorMessage`。若刷新已接管结束通知，控制器在确认删除后单独通知列表，即使详情页已关闭也能更新。有有效 UID 时，歌单详情和完整曲目缓存按账号隔离。逐个清理前复核会话代数。见[删除与刷新回归](../../test/playlist_delete_test.dart)。
+- [歌单详情页](../../lib/ui/pages/playlist_detail_page.dart)同页复用进行中的曲目读取。不同页面同时刷新同一歌单时，`AuthController` 只允许该 ID 最近发起的在途读取写入详情和完整曲目缓存。较新读取失败、编辑使缓存失效或切号时，旧请求也不能补写。曲目完成后才等待详情落盘，点歌及来源补全无需等待详情。
 - [CacheService](../../lib/services/cache_service.dart) 优先使用 [FileCacheStore](../../lib/services/file_cache_store.dart)，兼容旧首选项中的数据。清除用户缓存与清除全部数据缓存范围不同。队列快照和进度单独使用 `playback_state` 命名空间，仍可读取旧首选项。变更持久化格式时检查[历史格式及进度归属](../../test/playback_state_test.dart)。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 按调用顺序保存队列。只保留上一次来源列表的浅拷贝和对应 JSON。歌曲对象和顺序不变时，切歌只重新编码当前曲、模式、导航和来源信息，仍写入完整快照。替换歌曲或调整顺序会重新编码。原生端对至少 500 首的来源使用 `compute` 编码，读取长度达到 128 × 1024 个 UTF-16 码元的快照或旧队列时也在后台解析。普通数据缓存采用相同的长度阈值，只把 JSON 解析交给后台，业务回调仍在调用端执行。
 - [歌曲模型](../../lib/models/music_models.dart) 同时涉及接口数据、缓存和本地文件。线上音源的歌曲标识、歌单内的曲目标识和本地路径各有用途。修改其中一个字段时，检查导入、队列恢复、移除歌曲和离线查找的读取方。
