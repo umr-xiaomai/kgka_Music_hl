@@ -179,7 +179,7 @@ void main() {
   });
 
   group('decide: 疑似外放态（B3/B5）', () {
-    test('只连通话通道的蓝牙：非用户来源一律 deny', () {
+    test('只连通话通道的蓝牙：非用户自动起播一律 deny，已播会话曲终顺播仍放行', () {
       final guard = PlaybackGuard();
       expect(
         guard.decide(PlayOrigin.systemMedia, _callOnlyBluetooth),
@@ -196,6 +196,70 @@ void main() {
       expect(
         guard.decide(PlayOrigin.userTap, _callOnlyBluetooth),
         PlayDecision.allow,
+      );
+      // 用户已主动开播且未发生断连时，曲终顺播下一首不应被仅通话蓝牙掐断。
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _callOnlyBluetooth),
+        PlayDecision.allow,
+      );
+    });
+
+    test('曲终顺播在断连、用户暂停或强焦点丢失时仍严格拦截，降音期间允许连续切歌', () {
+      final guard = PlaybackGuard();
+
+      // 降音（提示音/导航）：automatic 挂起，但正在播的曲终顺播继续低音量衔接。
+      guard.recordInterruptionBegin(
+        InterruptionPhase.ducked,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.defer,
+      );
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.allow,
+      );
+
+      // 来电与永久失焦仍严格拦截。
+      guard.recordInterruptionBegin(
+        InterruptionPhase.transient,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.defer,
+      );
+      guard.recordInterruptionBegin(
+        InterruptionPhase.permanent,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.deny,
+      );
+      guard.recordInterruptionEnd(permanentLossResolved: true);
+
+      // 断连后仅剩通话蓝牙或落回扬声器：曲终顺播绝不外放。
+      guard.recordPause(PauseCause.disconnect, _bluetooth);
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _callOnlyBluetooth),
+        PlayDecision.defer,
+      );
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _speaker),
+        PlayDecision.defer,
+      );
+
+      // 用户主动暂停后不得自动顺播。
+      guard.recordUserPlay();
+      guard.recordPause(PauseCause.user, _bluetooth);
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.defer,
       );
     });
 

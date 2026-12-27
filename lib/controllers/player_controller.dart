@@ -185,14 +185,7 @@ class PlayerController extends ChangeNotifier {
       onPrevious: () => _navigate(PlayOrigin.systemMedia, back: true),
       onPause: _handleExternalPause,
       onPlay: _handleManualPlay,
-      prepareSystemPlay: () {
-        final step = _order.selected;
-        if (step == null || identical(step.song, _audioHandler.loadedSong)) {
-          return null;
-        }
-        if (_isChangingSource) return Future<void>.value();
-        return _playStep(step, PlayOrigin.systemMedia, retrySelection: true);
-      },
+      prepareSystemPlay: _prepareSystemPlay,
       onSystemPlayStarted: () => _confirmPlaybackStarted(systemMedia: true),
       onSeek: (position) => _dispatchingEngineSeek ? null : seek(position),
       onSkipToQueueItem: _playMediaQueueAt,
@@ -915,7 +908,8 @@ class PlayerController extends ChangeNotifier {
     }
     const message = '本地音频文件不存在或已移动';
     errorMessage = FileSystemException(message, song.id).toString();
-    if (queueOrigin == PlayOrigin.automatic) {
+    if (queueOrigin == PlayOrigin.automatic ||
+        queueOrigin == PlayOrigin.trackTransition) {
       // 自然播完后停止，避免引擎继续报告播放中。保留待播项供重试。
       unawaited(_enginePause(userInitiated: false));
     }
@@ -1619,6 +1613,100 @@ class PlayerController extends ChangeNotifier {
       _guard.resolveDisconnectHold();
     }
     _persistDisconnectPause(false);
+    // 系统媒体键稳定确认窗口（50ms / iOS 500ms）内曲目可能已到达 completed：
+    // 彼时旧的用户暂停尚未解除导致完结事件被闸门跳过。暂停状态清除后在此
+    // 补检一次；已消费或陈旧的 completed 会被 _completionConsumed 拦截。
+    if (audioPlayer.playing &&
+        audioPlayer.processingState == ProcessingState.completed) {
+      _maybeHandleNativeCompletion();
+    }
+  }
+
+  /// 系统媒体会话（锁屏/通知栏/耳机键）触发 play 时的前置接管。
+  ///
+  /// 返回 null 表示当前已加载好可继续播放的音源，由 [MusicAudioHandler]
+  /// 直接恢复引擎播放；返回 Future 表示由控制器接管（重取源、推进未消费的
+  /// 曲终状态或从曲首重新起播），避免在 `ProcessingState.completed` 下
+  /// 裸调 `audioPlayer.play()` 导致无声卡在曲尾。
+  Future<void>? _prepareSystemPlay() {
+    final step = _order.selected;
+    if (step != null && !identical(step.song, _audioHandler.loadedSong)) {
+      if (_isChangingSource) return Future<void>.value();
+      return _playStep(step, PlayOrigin.systemMedia, retrySelection: true);
+    }
+    if (audioPlayer.processingState == ProcessingState.completed) {
+      if (_isChangingSource) return Future<void>.value();
+      return _resumeCompletedFromSystemMedia();
+    }
+    return null;
+  }
+
+  Future<void> _resumeCompletedFromSystemMedia() async {
+    if (!await _allowExternal(PlayOrigin.systemMedia)) return;
+    if (_isChangingSource ||
+        audioPlayer.processingState != ProcessingState.completed) {
+      return;
+    }
+
+    final requestSerial = _playRequestSerial;
+    final hasUnconsumedCompletion =
+        !_completionConsumed &&
+        _handlingCompletionRequest != requestSerial &&
+        _completedPlayRequest != requestSerial &&
+        currentSong != null &&
+        identical(_audioHandler.loadedSong, currentSong);
+    final singleLoop =
+        !_order.hasPriority &&
+        !_isPersonalFmActive &&
+        playbackMode == PlaybackMode.singleLoop;
+    if (hasUnconsumedCompletion && !singleLoop) {
+      final nextStep = _order.next(
+        shuffle: _shuffle,
+        fm: _isPersonalFmActive,
+      );
+      if (nextStep != null) {
+        _completionConsumed = true;
+        _completedPlayRequest = requestSerial;
+        await _playStep(nextStep, PlayOrigin.systemMedia);
+        if (_playRequestSerial == requestSerial &&
+            audioPlayer.processingState == ProcessingState.completed) {
+          _completionConsumed = false;
+          _completedPlayRequest = null;
+        }
+        return;
+      }
+      if (_isPersonalFmActive) {
+        _completionConsumed = true;
+        _completedPlayRequest = requestSerial;
+        await _loadNextPersonalFmBatch(PlayOrigin.systemMedia);
+        if (_playRequestSerial == requestSerial &&
+            audioPlayer.processingState == ProcessingState.completed) {
+          _completionConsumed = false;
+          _completedPlayRequest = null;
+        }
+        return;
+      }
+    }
+
+    // 已消费完结（例如睡眠定时播完当曲停止）、单曲循环或无下一首可切：
+    // 与 App 内 togglePlay 一致，先回到曲首并复位完结状态，再按 systemMedia 起播。
+    final intentSerial = _playbackIntentSerial;
+    _completionConsumed = true;
+    await _engineSeek(Duration.zero);
+    if (requestSerial != _playRequestSerial ||
+        intentSerial != _playbackIntentSerial) {
+      return;
+    }
+    _completedPlayRequest = null;
+    await _startPlayback(
+      expectedIntent: intentSerial,
+      expectedRequest: requestSerial,
+      origin: PlayOrigin.systemMedia,
+    );
+    if (requestSerial == _playRequestSerial &&
+        audioPlayer.processingState != ProcessingState.completed) {
+      _completionConsumed = false;
+    }
   }
 
   /// 启动固定为“红心 Radio + 根据口味”的私人 FM 会话。
@@ -3069,6 +3157,7 @@ class PlayerController extends ChangeNotifier {
       }
       _handleManualPlay();
     } else if (origin != PlayOrigin.automatic &&
+        origin != PlayOrigin.trackTransition &&
         !await _allowExternal(origin)) {
       return;
     }
@@ -3105,14 +3194,27 @@ class PlayerController extends ChangeNotifier {
       _handlingCompletionRequest != _playRequestSerial &&
       _completedPlayRequest != _playRequestSerial &&
       audioPlayer.playing &&
-      // 自动切歌也要过闸门：断连/焦点占用期间不自动播下一首。
-      _guard.decide(PlayOrigin.automatic, _currentRouteSnapshot()) ==
+      // 曲终连续顺播走 trackTransition：仍严格拦截断连、用户暂停与强焦点丢失，
+      // 但不被「仅通话蓝牙共存（isAmbiguous）」或提示音降音（ducked）掐断。
+      _guard.decide(PlayOrigin.trackTransition, _currentRouteSnapshot()) ==
           PlayDecision.allow &&
       currentSong != null &&
       identical(_audioHandler.loadedSong, currentSong);
 
   Future<void> _handleCompleted() async {
-    if (!_canHandleCompletion) return;
+    if (!_canHandleCompletion) {
+      if (_handlingCompletionRequest != _playRequestSerial &&
+          _completedPlayRequest != _playRequestSerial &&
+          audioPlayer.processingState == ProcessingState.completed) {
+        debugPrint(
+          '[KA Music][playback] skip completion: '
+          'changing=$_isChangingSource playing=${audioPlayer.playing} '
+          'loadedMatch=${identical(_audioHandler.loadedSong, currentSong)} '
+          'route=${_currentRouteSnapshot().short} guard=$_guard',
+        );
+      }
+      return;
+    }
     _completionConsumed = true;
     final requestSerial = _playRequestSerial;
     final completedSong = currentSong;
@@ -3151,7 +3253,10 @@ class PlayerController extends ChangeNotifier {
           return;
         }
         _completedPlayRequest = null;
-        await _startPlayback(expectedIntent: intentSerial);
+        await _startPlayback(
+          expectedIntent: intentSerial,
+          origin: PlayOrigin.trackTransition,
+        );
         if (requestSerial == _playRequestSerial &&
             audioPlayer.processingState != ProcessingState.completed) {
           // 位置兜底触发单曲循环时 processingState 从未变成 completed，
@@ -3161,7 +3266,7 @@ class PlayerController extends ChangeNotifier {
         return;
       }
 
-      await _navigate(PlayOrigin.automatic);
+      await _navigate(PlayOrigin.trackTransition);
     } catch (error) {
       if (requestSerial == _playRequestSerial &&
           intentSerial == _playbackIntentSerial) {
@@ -3423,6 +3528,10 @@ class PlayerController extends ChangeNotifier {
           enabled: () =>
               autoResumeAfterInterruption || !audioInterruptionEnabled,
         );
+      } else if (audioPlayer.playing &&
+          audioPlayer.processingState == ProcessingState.completed) {
+        // 若曲终恰逢短暂打断/降音且期间未能消费 completed，焦点恢复后立即补检。
+        _maybeHandleNativeCompletion();
       }
     }
   }
@@ -3661,6 +3770,12 @@ class PlayerController extends ChangeNotifier {
         expectedIntent: intentSerial,
         origin: PlayOrigin.automatic,
       );
+      if (serial == _autoResumeSerial &&
+          audioPlayer.playing &&
+          audioPlayer.processingState == ProcessingState.completed) {
+        // 曲终瞬间恰逢通话/瞬时打断：焦点归还起播后状态仍停在 completed，补切下一首。
+        _maybeHandleNativeCompletion();
+      }
     });
   }
 
@@ -4645,7 +4760,9 @@ class PlayerController extends ChangeNotifier {
     final current = currentSong;
     if (!_isPersonalFmActive || current == null || _isLoadingPersonalFm) return;
     final song = _order.anchor < 0 ? current : _order.source[_order.anchor];
-    final isOverplay = origin == PlayOrigin.automatic;
+    final isOverplay =
+        origin == PlayOrigin.automatic ||
+        origin == PlayOrigin.trackTransition;
     _isLoadingPersonalFm = true;
     final requestSerial = ++_personalFmRequestSerial;
     final intentSerial = _playbackIntentSerial;
