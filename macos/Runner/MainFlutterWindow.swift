@@ -34,6 +34,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
+    MacOSPlatformBridge.shared.stopSongRecognition()
     // 原生全屏窗口直接 orderOut 会留下纯黑幽灵 Space，先退出全屏再隐藏。
     if sender.styleMask.contains(.fullScreen) {
       hideAfterExitingFullScreen = true
@@ -45,6 +46,10 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     sender.orderOut(nil)
     MacOSPlatformBridge.shared.refreshDisplaySleepAssertion()
     return false
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    MacOSPlatformBridge.shared.stopSongRecognition()
   }
 
   func windowDidExitFullScreen(_ notification: Notification) {
