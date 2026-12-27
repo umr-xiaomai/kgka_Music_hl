@@ -24,6 +24,47 @@ void main() {
   };
 
   group('Song.fromSearch（酷狗搜索）', () {
+    test('非标量 hash 不作为歌曲身份或高音质资源', () {
+      final song = Song.fromSearch({
+        'FileHash': [],
+        'hash': {},
+        'hash_320': false,
+        'hash_flac': ' FLAC ',
+      });
+      expect(song.hash, 'FLAC');
+      expect(song.id, 'FLAC');
+      expect(song.resourceHash(AudioQuality.high), 'FLAC');
+      expect(song.resourceHash(AudioQuality.lossless), 'FLAC');
+    });
+
+    test('数字 hash 保留优先级，无效的音质字段可回退', () {
+      final song = Song.fromSearch({
+        'FileHash': 123,
+        'hash': 'fallback',
+        'hash_320': [],
+        'HQ': {'Hash': 320},
+        'hash_flac': {},
+      });
+      expect(song.hash, '123');
+      expect(song.highHash, '320');
+      expect(song.losslessHash, isNull);
+    });
+
+    test('空或纯空白音质 hash 回退到标准 hash', () {
+      final song = Song.fromSearch({
+        'FileHash': ' STANDARD ',
+        'hash_320': '   ',
+        'hash_flac': '',
+        'HQ': {'Hash': '  '},
+        'SQ': {'Hash': '\t'},
+      });
+      expect(song.hash, 'STANDARD');
+      expect(song.highHash, isNull);
+      expect(song.losslessHash, isNull);
+      expect(song.resourceHash(AudioQuality.high), 'STANDARD');
+      expect(song.resourceHash(AudioQuality.lossless), 'STANDARD');
+    });
+
     test('OriSongName + Suffix 拼出完整歌名', () {
       final song = Song.fromSearch(
         searchSong(
@@ -52,21 +93,14 @@ void main() {
 
     test('兜底剥离不误伤歌名本身含连字符的内容', () {
       final song = Song.fromSearch(
-        searchSong(
-          fileName: '汪峰 - 爱情 - Live版',
-          oriSongName: null,
-        ),
+        searchSong(fileName: '汪峰 - 爱情 - Live版', oriSongName: null),
       );
       expect(song.title, '爱情 - Live版');
     });
 
     test('前缀与歌手名不一致时不剥离', () {
       final song = Song.fromSearch(
-        searchSong(
-          fileName: '旭日阳刚 - 春天里',
-          singerName: '汪峰',
-          oriSongName: null,
-        ),
+        searchSong(fileName: '旭日阳刚 - 春天里', singerName: '汪峰', oriSongName: null),
       );
       expect(song.title, '旭日阳刚 - 春天里');
     });
@@ -129,10 +163,7 @@ void main() {
     });
 
     test('歌手名含正则特殊字符', () {
-      expect(
-        stripArtistNamePrefix('G.E.M.邓紫棋 - 光年之外', 'G.E.M.邓紫棋'),
-        '光年之外',
-      );
+      expect(stripArtistNamePrefix('G.E.M.邓紫棋 - 光年之外', 'G.E.M.邓紫棋'), '光年之外');
     });
 
     test('空歌手名或空余歌名时原样返回', () {

@@ -11,7 +11,6 @@ class PlaylistImportProgress {
     this.duplicates = 0,
     this.unmatched = const [],
     this.failed = const [],
-    this.unconfirmed = const [],
   });
 
   final int processed;
@@ -19,7 +18,13 @@ class PlaylistImportProgress {
   final int duplicates;
   final List<String> unmatched;
   final List<String> failed;
-  final List<String> unconfirmed;
+}
+
+/// Keeps the existing controller entry point while each import owns only its
+/// current batch state.
+class PlaylistImportWrites {
+  PlaylistImportService begin(MusicApi api, int _) =>
+      PlaylistImportService(api);
 }
 
 class PlaylistImportService {
@@ -63,8 +68,6 @@ class PlaylistImportService {
     final hashes = existingHashes.map((hash) => hash.toLowerCase()).toSet();
     final unmatched = <String>[];
     final failed = <String>[];
-    final unconfirmed = <String>[];
-    final pendingHashes = <String>{};
     var processed = 0;
     var added = 0;
     var duplicates = 0;
@@ -74,15 +77,16 @@ class PlaylistImportService {
       duplicates: duplicates,
       unmatched: List.unmodifiable(unmatched),
       failed: List.unmodifiable(failed),
-      unconfirmed: List.unmodifiable(unconfirmed),
     );
+
     for (final track in tracks) {
       if (shouldCancel()) break;
       try {
         final matchFuture = match(track);
         final Song? song;
         if (cancelSignal != null) {
-          // 检索为只读请求：用户点停止时立即唤醒退出，避免干等 20 秒超时。
+          // Searching is read-only, so stopping can finish the sheet without
+          // waiting for the search timeout.
           final cancelledSentinel = Object();
           final winner = await Future.any<Object?>([
             matchFuture,
@@ -99,22 +103,22 @@ class PlaylistImportService {
         if (shouldCancel()) break;
         if (song == null) {
           unmatched.add(track.displayName);
-        } else if (hashes.contains(song.hash.toLowerCase())) {
-          duplicates++;
         } else {
-          // Do not time out a write: its outcome would be unknown, and a retry
-          // could add it twice. Stop requests take effect after it finishes.
           final hash = song.hash.toLowerCase();
-          if (pendingHashes.contains(hash)) {
-            unconfirmed.add(track.displayName);
+          if (hashes.contains(hash)) {
+            duplicates++;
           } else {
+            // Reserve the hash for this batch before writing so duplicate
+            // source entries never submit the same song twice.
+            hashes.add(hash);
+            // A write is allowed to settle before stopping returns. Its result
+            // is then shown in this batch, and a later retry rereads the target
+            // playlist for deduplication.
             try {
               await _api.addSongsToPlaylist(listId, [song]);
-              hashes.add(hash);
               added++;
-            } on PlaylistWriteUnconfirmed {
-              pendingHashes.add(hash);
-              unconfirmed.add(track.displayName);
+            } catch (_) {
+              failed.add(track.displayName);
             }
           }
         }

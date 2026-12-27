@@ -1,10 +1,16 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:kgka_music_hl/controllers/auth_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
+import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/cache_service.dart';
+import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 http.Response _json(Object body) => http.Response(
   jsonEncode(body),
@@ -53,6 +59,58 @@ void main() {
     expect(playlists[1].id, 'gid-1');
     expect(playlists[2].id, 'gid-131');
     expect(playlists.last.id, 'gid-2');
+  });
+
+  test('同账号第二页被拒，刷新报错并保留内存和完整歌单缓存', () async {
+    const user = LoginSession(userId: '1', token: 'test-1');
+    const fileKey = 'cache_user_playlists_1';
+    const legacyKey = 'ka_music_cached_playlists_1';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final dir = await Directory.systemTemp.createTemp('ka-paging-');
+    addTearDown(() => dir.delete(recursive: true));
+    final disk = FileCacheStore(directory: dir);
+    final pages = <String?>[];
+    var reject = false;
+    final client = ApiClient(
+      client: MockClient((request) async {
+        expect(request.url.path, '/user/playlist');
+        expect(request.headers['X-Kg-Session-Id'], user.token);
+        final page = request.url.queryParameters['page'];
+        pages.add(page);
+        if (page == '1') {
+          return _json({
+            'userid': user.userId,
+            'info': List.generate(100, _item),
+          });
+        }
+        return _json({
+          'userid': user.userId,
+          'status': reject ? 0 : 1,
+          'info': [if (!reject) _item(100)],
+        });
+      }),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client)..setSession(user);
+    final auth = AuthController(api, CacheService(store: disk))
+      ..session = user
+      ..isRestoring = false;
+    addTearDown(auth.dispose);
+
+    expect(await auth.refreshLibrary(), isNull);
+    final complete = auth.playlists.map((p) => p.toCache()).toList();
+    expect(complete, hasLength(101));
+    final file = await disk.readString(fileKey);
+    expect(jsonDecode(file!)['payload']['playlists'], complete);
+    expect(prefs.containsKey(legacyKey), isFalse);
+
+    reject = true;
+    expect(await auth.refreshLibrary(), LibraryRefreshIssue.playlists);
+    expect(auth.errorMessage, '歌单读取失败，请重试');
+    expect(pages, ['1', '2', '1', '2']);
+    expect(auth.playlists.map((p) => p.toCache()), complete);
+    expect(await disk.readString(fileKey), file);
   });
 
   test('userPlaylistsAll 不足一页时只请求一次', () async {

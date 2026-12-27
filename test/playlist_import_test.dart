@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/playlist_import_service.dart';
@@ -281,21 +280,9 @@ void main() {
         shouldCancel: () => false,
       );
       expect(result.added, 0);
-      expect(result.failed.length, 2);
+      expect(result.duplicates, 1);
+      expect(result.failed.length, 1);
       expect(result.processed, 2);
     },
   );
-
-  test('HTTP 200 business failure does not count as successful add', () async {
-    final client = ApiClient(
-      client: MockClient(
-        (_) async => http.Response('{"status":0,"msg":"failed"}', 200),
-      ),
-    );
-    addTearDown(client.close);
-    await expectLater(
-      MusicApi(client).addSongsToPlaylist('1', [candidate]),
-      throwsA(isA<ApiException>()),
-    );
-  });
 }

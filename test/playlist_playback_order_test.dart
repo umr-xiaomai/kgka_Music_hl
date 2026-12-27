@@ -20,6 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/json_response.dart';
 import 'support/no_disk_store.dart';
 
+const _user = LoginSession(userId: '7', token: 'test-only');
+const _detailKey = 'cache_playlist_7_G';
 const _playlist = PlaylistSummary(
   id: 'G',
   listId: '12',
@@ -60,7 +62,9 @@ class _Api extends Fake implements MusicApi {
   Future<List<PlaylistSummary>> similarPlaylists(String id) async => [];
 }
 
-class _Downloads extends Fake with ChangeNotifier implements DownloadController {
+class _Downloads extends Fake
+    with ChangeNotifier
+    implements DownloadController {
   final submitted = <List<Song>>[];
 
   @override
@@ -102,6 +106,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     playRequestSerial++;
     requested = queue!;
@@ -136,15 +141,17 @@ void main() {
       (_) async => null,
     );
     SharedPreferences.setMockInitialValues({});
-    final cache = CacheService();
-    await cache.write('cache_playlist_G', {
+    final cache = CacheService(store: NoDiskStore());
+    await cache.write(_detailKey, {
       'songs': [_b.toCache(), _a.toCache()],
       if (complete) 'complete': true,
       if (complete) 'info': _playlist.toCache(),
     });
     final theme = ThemeController();
     api = _Api();
-    final auth = AuthController(api, cache)..playlists = [_playlist];
+    final auth = AuthController(api, cache)
+      ..session = _user
+      ..playlists = [_playlist];
     player = _Player();
     addTearDown(theme.dispose);
     addTearDown(auth.dispose);
@@ -229,9 +236,9 @@ void main() {
         }),
       );
       addTearDown(client.close);
-      final service = MusicApi(client);
+      final service = MusicApi(client)..setSession(_user);
       final cache = CacheService(store: NoDiskStore());
-      final auth = AuthController(service, cache);
+      final auth = AuthController(service, cache)..session = _user;
       final theme = ThemeController();
       player = _Player();
       addTearDown(theme.dispose);
@@ -278,7 +285,7 @@ void main() {
       expect(pages, [1, 2]);
       Future<bool> cached() async =>
           (await cache.read(
-            'cache_playlist_G',
+            _detailKey,
             decode: (json) => json['complete'],
           ))?.data ==
           true;

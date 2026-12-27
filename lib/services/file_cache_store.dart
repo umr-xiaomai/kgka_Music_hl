@@ -184,13 +184,16 @@ class FileCacheStore {
     // 带着错误完成，会成为未处理的异步错误（`whenComplete` 也会把错误
     // 复制到它返回的那个无人监听的 future 上），进而中断外层正在等待的
     // Future.wait。真正的结果通过 `completer` 单独交付。
-    final next = previous.catchError((Object _) {}).then((_) async {
-      try {
-        completer.complete(await action());
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    }).catchError((Object _) {});
+    final next = previous
+        .catchError((Object _) {})
+        .then((_) async {
+          try {
+            completer.complete(await action());
+          } catch (error, stackTrace) {
+            completer.completeError(error, stackTrace);
+          }
+        })
+        .catchError((Object _) {});
     _chains[key] = next;
     // 链尾完成后清理，避免 map 无限增长。
     next.whenComplete(() {
@@ -282,8 +285,7 @@ class FileCacheStore {
             // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
             // 重试处理；其它错误（磁盘满、路径非法）重试也没意义。
             final transient =
-                error.osError?.errorCode == 32 ||
-                error.osError?.errorCode == 5;
+                error.osError?.errorCode == 32 || error.osError?.errorCode == 5;
             if (!transient || attempt == maxAttempts - 1) {
               rethrow;
             }
@@ -303,9 +305,7 @@ class FileCacheStore {
           await file.writeAsString(value, flush: flush);
           return true;
         } catch (fallbackError) {
-          debugPrint(
-            '[KA Music][cache] write failed for $key: $fallbackError',
-          );
+          debugPrint('[KA Music][cache] write failed for $key: $fallbackError');
           return false;
         }
       }

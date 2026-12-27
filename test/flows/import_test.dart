@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/ui/widgets/import_playlist_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/import_directory.dart';
 import '../support/json_response.dart';
 import '../support/no_disk_store.dart';
 
@@ -25,6 +27,7 @@ void main() {
   late List<String> created;
   late AuthController auth;
   late bool incomplete;
+  late bool failWrites;
   Completer<http.Response>? pendingSearch;
   Completer<http.Response>? pendingWrite;
   const target = PlaylistSummary(
@@ -34,6 +37,24 @@ void main() {
     sourceGlobalId: 'global',
     type: 0,
   );
+
+  setUp(() async {
+    final root = await Directory.systemTemp.createTemp('ka-import-flow-');
+    useImportDirectory(root);
+    addTearDown(() => root.delete(recursive: true));
+  });
+
+  Future<void> waitForWrite(WidgetTester tester, {bool pending = false}) async {
+    final watch = Stopwatch()..start();
+    while (pending ? writes.isEmpty : find.text('完成').evaluate().isEmpty) {
+      if (watch.elapsed > const Duration(seconds: 5)) fail('等待导入写入超时');
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+  }
 
   Future<void> openImport(
     WidgetTester tester,
@@ -49,6 +70,7 @@ void main() {
     searches = [];
     created = [];
     incomplete = false;
+    failWrites = false;
     pendingSearch = null;
     pendingWrite = null;
     final client = ApiClient(
@@ -89,7 +111,9 @@ void main() {
           case '/playlist/tracks/add':
             writes.add(request);
             if (pendingWrite != null) return pendingWrite!.future;
-            return newPlaylist ? _ok({}) : http.Response('timeout', 503);
+            return newPlaylist || !failWrites
+                ? _ok({})
+                : http.Response('timeout', 503);
           case '/user/playlist':
             return _ok({
               'info': [
@@ -117,9 +141,10 @@ void main() {
       }),
     );
     addTearDown(client.close);
-    final api = MusicApi(client);
+    const account = LoginSession(token: 'test-only', userId: '7');
+    final api = MusicApi(client)..setSession(account);
     auth = AuthController(api, CacheService(store: NoDiskStore()))
-      ..session = const LoginSession(token: 'test-only', userId: '7')
+      ..session = account
       ..playlists = newPlaylist
           ? []
           : const [
@@ -164,7 +189,7 @@ void main() {
   testWidgets('空资料库导入到新歌单，按全局 ID 读、按账号内 ID 写，刷新后曲数可见', (tester) async {
     await openImport(tester, ['新曲'], newPlaylist: true);
     await tester.tap(find.text('开始导入'));
-    await tester.pumpAndSettle();
+    await waitForWrite(tester);
     expect(created, ['外站歌单']);
     expect(reads, [target.id]);
     expect(writes, hasLength(1));
@@ -203,13 +228,14 @@ void main() {
       if (id == null) {
         expect(writes, isEmpty);
       } else {
+        await waitForWrite(tester);
         expect(reads, ['global82']);
         expect(jsonDecode(writes.single.body)['listId'], '82');
       }
     });
   }
 
-  testWidgets('目标列表不完整时不写入，重试去重，写入未确认时只发一次', (tester) async {
+  testWidgets('目标列表不完整时不写入，失败后重试并按现有歌曲去重', (tester) async {
     await openImport(tester, ['原曲', '新曲', '新曲']);
     incomplete = true;
     await tester.tap(find.text('开始导入'));
@@ -221,13 +247,18 @@ void main() {
     expect(writes, isEmpty);
 
     incomplete = false;
+    failWrites = true;
     await tester.tap(find.text('开始导入'));
-    await tester.pumpAndSettle();
-    expect(find.text('新增 0 · 已存在 1 · 未匹配 0 · 待确认 2 · 失败 0'), findsOneWidget);
-    expect(writes.single.method, 'POST');
-    final body = jsonDecode(writes.single.body);
-    expect(body['listId'], target.listId);
-    expect(body['songs'].single['hash'], 'new');
+    await waitForWrite(tester);
+    expect(find.text('新增 0 · 已存在 2 · 未匹配 0 · 失败 1'), findsOneWidget);
+    expect(writes, hasLength(1));
+    expect(jsonDecode(writes.first.body)['listId'], target.listId);
+    expect(jsonDecode(writes.first.body)['songs'].single['hash'], 'new');
+    failWrites = false;
+    await tester.tap(find.text('重新导入（跳过已有歌曲）'));
+    await waitForWrite(tester);
+    expect(find.text('新增 1 · 已存在 2 · 未匹配 0 · 失败 0'), findsOneWidget);
+    expect(writes, hasLength(2));
   });
 
   testWidgets('搜索期间退出登录，迟到的命中结果不能触发歌单写入', (tester) async {
@@ -271,7 +302,7 @@ void main() {
     await openImport(tester, ['首曲', '下一首']);
     pendingWrite = Completer<http.Response>();
     await tester.tap(find.text('开始导入'));
-    await tester.pump();
+    await waitForWrite(tester, pending: true);
     expect(writes, hasLength(1));
     await tester.ensureVisible(find.text('停止导入'));
     await tester.tap(find.text('停止导入'));
@@ -280,7 +311,7 @@ void main() {
     expect(find.textContaining('已停止'), findsNothing);
 
     pendingWrite!.complete(_ok({}));
-    await tester.pumpAndSettle();
+    await waitForWrite(tester);
     expect(find.text('已停止：1/2 首'), findsOneWidget);
     expect(find.text('新增 1 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
     expect(searches, ['首曲']);

@@ -103,12 +103,10 @@ void main() {
       }),
     );
     addTearDown(client.close);
-    final auth = AuthController(
-      MusicApi(client),
-      CacheService(store: NoDiskStore()),
-    )
-      ..session = _session
-      ..playlists = [_playlist];
+    final auth =
+        AuthController(MusicApi(client), CacheService(store: NoDiskStore()))
+          ..session = _session
+          ..playlists = [_playlist];
     addTearDown(auth.dispose);
     await tester.pumpWidget(
       MaterialApp(

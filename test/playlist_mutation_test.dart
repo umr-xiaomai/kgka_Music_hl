@@ -88,6 +88,77 @@ void main() {
     });
   }
 
+  for (final path in ['/playlist/tracks/add', '/playlist/tracks/del']) {
+    test('$path 可空字段不否定成功，也不能单独确认或掩盖拒绝', () async {
+      Object? response;
+      final client = ApiClient(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(response), 200),
+        ),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final write = mutations[path]!;
+      response = {'status': 1, 'error_code': null};
+      await write(api);
+      response = {
+        'data': {'status': null, 'error_code': '0'},
+      };
+      await write(api);
+      for (response in [
+        {'status': null, 'error_code': null},
+        {'status': 1, 'error_code': []},
+        {'status': '?', 'error_code': 0},
+        {'status': 1, 'errorCode': null},
+      ]) {
+        await expectLater(
+          write(api),
+          throwsA(isA<PlaylistWriteUnconfirmed>()),
+          reason: '$response',
+        );
+      }
+      response = {'status': null, 'error_code': 0, 'errcode': 42};
+      await expectLater(
+        write(api),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, '错误码', contains('42')),
+        ),
+      );
+    });
+  }
+
+  test('删曲只凭 listid 确认时要求符合 int64 格式', () async {
+    Object? id;
+    final client = ApiClient(
+      client: MockClient(
+        (_) async => http.Response(jsonEncode({'listid': id}), 200),
+      ),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    for (id in [
+      [],
+      {},
+      true,
+      1.5,
+      '',
+      ' ',
+      'abc',
+      '01',
+      '0x10',
+      '9223372036854775808',
+    ]) {
+      await expectLater(
+        api.removeFromPlaylist('1', song),
+        throwsA(isA<PlaylistWriteUnconfirmed>()),
+        reason: 'listid=$id',
+      );
+    }
+    for (id in [1, '1']) {
+      await api.removeFromPlaylist('1', song);
+    }
+  });
+
   for (final entry in mutations.entries) {
     test('${entry.key} 校验外层与 data 内层，任何一层拒绝都不能成功', () async {
       Object? response;
@@ -100,8 +171,16 @@ void main() {
       );
       addTearDown(client.close);
       final api = MusicApi(client);
+      if (!entry.key.startsWith('/playlist/tracks/')) {
+        response = {'status': 1, 'error_code': null};
+        await expectLater(
+          entry.value(api),
+          throwsA(isA<PlaylistWriteUnconfirmed>()),
+        );
+      }
       for (response in [
         {'success': false, 'error_code': 123},
+        {'status': 0, 'msg': 'failed'},
         {
           'status': 0,
           'data': {'status': 1},

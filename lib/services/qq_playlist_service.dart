@@ -37,7 +37,9 @@ class QqPlaylistService {
         (RegExp(r'playlist|taoge|playsquare').hasMatch(uri.path)
             ? uri.queryParameters['id']
             : null) ??
-        RegExp(r'/(?:playlist|playsquare)/(\d+)').firstMatch(uri.path)?.group(1);
+        RegExp(
+          r'/(?:playlist|playsquare)/(\d+)',
+        ).firstMatch(uri.path)?.group(1);
     return id != null && RegExp(r'^\d+$').hasMatch(id) ? id : null;
   }
 

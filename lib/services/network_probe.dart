@@ -10,8 +10,10 @@ import 'quality_policy.dart';
 /// 每次起播都查一次系统网络类型代价不高，但连续切歌会重复查询，
 /// 因此缓存 [ttl]；[current] 传 `forceRefresh: true` 可强制刷新。
 class NetworkProbe {
-  NetworkProbe({Connectivity? connectivity, this.ttl = const Duration(seconds: 15)})
-    : _connectivity = connectivity ?? Connectivity();
+  NetworkProbe({
+    Connectivity? connectivity,
+    this.ttl = const Duration(seconds: 15),
+  }) : _connectivity = connectivity ?? Connectivity();
 
   final Connectivity _connectivity;
   final Duration ttl;
