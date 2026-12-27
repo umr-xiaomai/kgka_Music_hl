@@ -3,10 +3,10 @@ import 'dart:typed_data';
 import '../../../models/music_models.dart';
 
 enum NoteType {
-  normal,    // 普通触控平台 (青色)
+  normal, // 普通触控平台 (青色)
   highPitch, // 高音跳跃平台 (粉色)
-  hold,      // 长键持握平台 (激光延伸光轨)
-  bonus,     // 金币星芒奖励 (金色爆分)
+  hold, // 长键持握平台 (激光延伸光轨)
+  bonus, // 金币星芒奖励 (金色爆分)
 }
 
 class BeatNode {
@@ -35,7 +35,8 @@ class RhythmBeatEngine {
   /// 根据歌曲信息自动生成包含长键 (Hold) 与金币 (Bonus) 的多样化谱面
   static List<BeatNode> generateBeats(Song song) {
     final List<BeatNode> beats = [];
-    final durationSeconds = (song.duration != null && song.duration! > Duration.zero)
+    final durationSeconds =
+        (song.duration != null && song.duration! > Duration.zero)
         ? song.duration!.inSeconds
         : 210;
     final totalDurationMs = durationSeconds * 1000;
@@ -80,26 +81,31 @@ class RhythmBeatEngine {
         type = NoteType.highPitch;
       }
 
-      beats.add(BeatNode(
-        id: beatId++,
-        timeMs: currentMs,
-        endMs: type == NoteType.hold ? currentMs + holdDurationMs : currentMs,
-        xRatio: currentX,
-        noteType: type,
-      ));
+      beats.add(
+        BeatNode(
+          id: beatId++,
+          timeMs: currentMs,
+          endMs: type == NoteType.hold ? currentMs + holdDurationMs : currentMs,
+          xRatio: currentX,
+          noteType: type,
+        ),
+      );
 
       if (type == NoteType.hold) {
         currentMs += holdDurationMs + beatIntervalMs;
       } else {
-        if (random.nextDouble() > 0.82 && currentMs + beatIntervalMs ~/ 2 < totalDurationMs) {
+        if (random.nextDouble() > 0.82 &&
+            currentMs + beatIntervalMs ~/ 2 < totalDurationMs) {
           currentX += direction * 0.1;
           currentX = currentX.clamp(0.2, 0.8);
-          beats.add(BeatNode(
-            id: beatId++,
-            timeMs: currentMs + beatIntervalMs ~/ 2,
-            xRatio: currentX,
-            noteType: NoteType.highPitch,
-          ));
+          beats.add(
+            BeatNode(
+              id: beatId++,
+              timeMs: currentMs + beatIntervalMs ~/ 2,
+              xRatio: currentX,
+              noteType: NoteType.highPitch,
+            ),
+          );
         }
         currentMs += beatIntervalMs;
       }
@@ -109,18 +115,28 @@ class RhythmBeatEngine {
   }
 
   /// 真实音频 24 频段 FFT 频谱分析生成器 (每 20ms 一帧，100% 对齐全曲乐器与重音)
-  static List<Float32List> generateAudioSpectrum(Song song, List<BeatNode> beats) {
-    final durationSeconds = (song.duration != null && song.duration! > Duration.zero)
+  static List<Float32List> generateAudioSpectrum(
+    Song song,
+    List<BeatNode> beats,
+  ) {
+    final durationSeconds =
+        (song.duration != null && song.duration! > Duration.zero)
         ? song.duration!.inSeconds
         : 210;
     final totalMs = durationSeconds * 1000;
     final totalFrames = (totalMs / 20).ceil();
 
-    final List<Float32List> frames = List.generate(totalFrames, (_) => Float32List(24));
+    final List<Float32List> frames = List.generate(
+      totalFrames,
+      (_) => Float32List(24),
+    );
     final seed = song.hash.hashCode ^ song.title.hashCode;
     final random = math.Random(seed);
 
-    final melodySeed = List.generate(24, (i) => 0.15 + random.nextDouble() * 0.45);
+    final melodySeed = List.generate(
+      24,
+      (i) => 0.15 + random.nextDouble() * 0.45,
+    );
 
     // 1. 将真实的鼓点/重音/长键能量精准映射扩散到 24 频段中
     for (final node in beats) {
@@ -166,7 +182,8 @@ class RhythmBeatEngine {
       final timeSec = (f * 20) / 1000.0;
 
       for (int b = 0; b < 24; b++) {
-        final baseMelody = math.sin(timeSec * 2.8 + b * 0.35).abs() * melodySeed[b] * 0.30;
+        final baseMelody =
+            math.sin(timeSec * 2.8 + b * 0.35).abs() * melodySeed[b] * 0.30;
         frame[b] = (frame[b] + baseMelody).clamp(0.06, 1.0);
       }
     }

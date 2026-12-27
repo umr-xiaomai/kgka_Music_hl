@@ -9,8 +9,7 @@ import 'package:kgka_music_hl/services/audio_route_monitor.dart';
 /// 假 AudioSession：只实现 AudioRouteMonitor 用到的三个接口。
 class _MonitorShim implements AudioSession {
   final noisy = StreamController<void>.broadcast();
-  final devicesChanged =
-      StreamController<AudioDevicesChangedEvent>.broadcast();
+  final devicesChanged = StreamController<AudioDevicesChangedEvent>.broadcast();
   Set<AudioDevice> devices = {};
 
   /// 订阅计数：验证「枚举失败后不得订阅任何 stream」。
@@ -56,20 +55,20 @@ class _MonitorShim implements AudioSession {
 }
 
 AudioDevice _bt(String id) => AudioDevice(
-      id: id,
-      name: 'BT $id',
-      isInput: false,
-      isOutput: true,
-      type: AudioDeviceType.bluetoothA2dp,
-    );
+  id: id,
+  name: 'BT $id',
+  isInput: false,
+  isOutput: true,
+  type: AudioDeviceType.bluetoothA2dp,
+);
 
 AudioDevice _sco(String id) => AudioDevice(
-      id: id,
-      name: 'SCO $id',
-      isInput: true,
-      isOutput: true,
-      type: AudioDeviceType.bluetoothSco,
-    );
+  id: id,
+  name: 'SCO $id',
+  isInput: true,
+  isOutput: true,
+  type: AudioDeviceType.bluetoothSco,
+);
 
 final _speaker = AudioDevice(
   id: 'spk',
@@ -88,9 +87,7 @@ final _wired = AudioDevice(
 );
 
 Future<AudioRouteMonitor> _start(_MonitorShim session) async {
-  final monitor = AudioRouteMonitor(
-    sessionProvider: () async => session,
-  );
+  final monitor = AudioRouteMonitor(sessionProvider: () async => session);
   await monitor.start();
   return monitor;
 }
@@ -134,8 +131,7 @@ void main() {
       session.close();
     });
 
-    test('外部设备移除且无 becomingNoisy 时兜底产生 abandoned（B2）',
-        () async {
+    test('外部设备移除且无 becomingNoisy 时兜底产生 abandoned（B2）', () async {
       final session = _MonitorShim()..devices = {_bt('a')};
       final monitor = await _start(session);
       final events = <AudioRouteChange>[];
@@ -143,10 +139,12 @@ void main() {
 
       // 只有设备移除事件，没有 noisy 广播。
       session.devices = {_speaker};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: const {},
-        devicesRemoved: {_bt('a')},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: const {},
+          devicesRemoved: {_bt('a')},
+        ),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 120));
 
       expect(
@@ -207,10 +205,12 @@ void main() {
       monitor.changes.listen(events.add);
 
       session.devices = {_speaker, _bt('b')};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: {_bt('b')},
-        devicesRemoved: const {},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_bt('b')},
+          devicesRemoved: const {},
+        ),
+      );
       await Future<void>.delayed(Duration.zero);
       expect(
         events.any((e) => e.reason == AudioRouteChangeReason.ready),
@@ -258,10 +258,12 @@ void main() {
       monitor.changes.listen(events.add);
 
       session.devices = {_speaker, _sco('s')};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: {_sco('s')},
-        devicesRemoved: const {},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_sco('s')},
+          devicesRemoved: const {},
+        ),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 350));
 
       expect(
@@ -373,8 +375,7 @@ void main() {
       expect(speakerOnly.isAmbiguous, isFalse);
     });
 
-    test('非移动平台上 start 失败时快照保持 unknown（B9 行为定义）',
-        () async {
+    test('非移动平台上 start 失败时快照保持 unknown（B9 行为定义）', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       final monitor = AudioRouteMonitor(
         sessionProvider: () async => throw StateError('no session'),
@@ -397,17 +398,11 @@ void main() {
     test('设备枚举失败时不订阅任何 stream（API < 23）', () async {
       final session = _MonitorShim()
         ..enumerationError = Exception('Requires API level 23');
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-      );
+      final monitor = AudioRouteMonitor(sessionProvider: () async => session);
       await monitor.start();
 
       expect(session.getDevicesCalls, 1);
-      expect(
-        session.noisySubscriptions,
-        0,
-        reason: '枚举失败后不得订阅 becomingNoisy',
-      );
+      expect(session.noisySubscriptions, 0, reason: '枚举失败后不得订阅 becomingNoisy');
       expect(
         session.devicesChangedSubscriptions,
         0,
@@ -425,9 +420,7 @@ void main() {
     test('枚举失败后 refresh() 不再触发枚举', () async {
       final session = _MonitorShim()
         ..enumerationError = Exception('Requires API level 23');
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-      );
+      final monitor = AudioRouteMonitor(sessionProvider: () async => session);
       await monitor.start();
       final snapshot = await monitor.refresh();
 

@@ -115,7 +115,9 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
   }
 
   void _startAnimation(double maxScroll) {
-    if (_isDisposed || !_tickerEnabled || !_appResumed || maxScroll <= 0) return;
+    if (_isDisposed || !_tickerEnabled || !_appResumed || maxScroll <= 0) {
+      return;
+    }
     _maxScroll = maxScroll;
     if (_isAnimating) return;
     _isAnimating = true;
@@ -124,7 +126,10 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
   }
 
   void _scheduleScroll({required bool toEnd, required int generation}) {
-    if (_isDisposed || !mounted || !_isAnimating || generation != _animGeneration) {
+    if (_isDisposed ||
+        !mounted ||
+        !_isAnimating ||
+        generation != _animGeneration) {
       return;
     }
 
@@ -150,8 +155,9 @@ class _MarqueeTextState extends State<MarqueeText> with WidgetsBindingObserver {
         return;
       }
 
-      final durationMs =
-          ((distance / widget.velocity) * 1000).clamp(300, 30000).toInt();
+      final durationMs = ((distance / widget.velocity) * 1000)
+          .clamp(300, 30000)
+          .toInt();
       try {
         await _scrollController.animateTo(
           target,

@@ -14,71 +14,70 @@ import "package:shared_preferences/shared_preferences.dart";
 
 import 'support/silent_audio_player.dart';
 
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("com.ryanheise.just_audio.methods"),
-      (call) async {
-        if (call.method == "init") return {"id": "test_id"};
-        if (call.method == "dispose") return {};
-        return {};
-      },
-    );
+          const MethodChannel("com.ryanheise.just_audio.methods"),
+          (call) async {
+            if (call.method == "init") return {"id": "test_id"};
+            if (call.method == "dispose") return {};
+            return {};
+          },
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("com.ryanheise.audio_service.client.methods"),
-      (call) async => {},
-    );
+          const MethodChannel("com.ryanheise.audio_service.client.methods"),
+          (call) async => {},
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("com.ryanheise.audio_service.handler.methods"),
-      (call) async => {},
-    );
+          const MethodChannel("com.ryanheise.audio_service.handler.methods"),
+          (call) async => {},
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/audio_effects"),
-      (call) async => null,
-    );
+          const MethodChannel("kgka_music_hl/audio_effects"),
+          (call) async => null,
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/super_lyric"),
-      (call) async => true,
-    );
+          const MethodChannel("kgka_music_hl/super_lyric"),
+          (call) async => true,
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/bluetooth_lyrics"),
-      (call) async => null,
-    );
+          const MethodChannel("kgka_music_hl/bluetooth_lyrics"),
+          (call) async => null,
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/desktop_lyrics"),
-      (call) async {
-        if (call.method == "checkPermission") return true;
-        return null;
-      },
-    );
+          const MethodChannel("kgka_music_hl/desktop_lyrics"),
+          (call) async {
+            if (call.method == "checkPermission") return true;
+            return null;
+          },
+        );
   });
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("com.ryanheise.just_audio.methods"),
-      null,
-    );
+          const MethodChannel("com.ryanheise.just_audio.methods"),
+          null,
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("com.ryanheise.audio_service.client.methods"),
-      null,
-    );
+          const MethodChannel("com.ryanheise.audio_service.client.methods"),
+          null,
+        );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/desktop_lyrics"),
-      null,
-    );
+          const MethodChannel("kgka_music_hl/desktop_lyrics"),
+          null,
+        );
   });
 
   test("用户临时关闭桌面歌词悬浮窗不会清空持久化设置，点开软件切回前台自动恢复自启动", () async {
@@ -97,15 +96,15 @@ void main() {
     // 模拟原生桌面歌词悬浮窗被用户点击关闭按钮（userClosed: true）
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
-      "kgka_music_hl/desktop_lyrics",
-      const StandardMethodCodec().encodeMethodCall(
-        const MethodCall("onVisibilityChanged", {
-          "visible": false,
-          "userClosed": true,
-        }),
-      ),
-      (data) {},
-    );
+          "kgka_music_hl/desktop_lyrics",
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall("onVisibilityChanged", {
+              "visible": false,
+              "userClosed": true,
+            }),
+          ),
+          (data) {},
+        );
 
     // 持久化开关依然开启，但标记为本次临时关闭
     expect(player.desktopLyricsEnabled, isTrue);
@@ -147,15 +146,15 @@ void main() {
     // 触发临时关闭
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
-      "kgka_music_hl/desktop_lyrics",
-      const StandardMethodCodec().encodeMethodCall(
-        const MethodCall("onVisibilityChanged", {
-          "visible": false,
-          "userClosed": true,
-        }),
-      ),
-      (data) {},
-    );
+          "kgka_music_hl/desktop_lyrics",
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall("onVisibilityChanged", {
+              "visible": false,
+              "userClosed": true,
+            }),
+          ),
+          (data) {},
+        );
     expect(player.isDesktopLyricsUserDismissed, isTrue);
 
     // 进入桌面歌词设置页开启预览
@@ -168,12 +167,12 @@ void main() {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/desktop_lyrics"),
-      (call) async => throw PlatformException(
-        code: "service_start_blocked",
-        message: "Not allowed to start service in background",
-      ),
-    );
+          const MethodChannel("kgka_music_hl/desktop_lyrics"),
+          (call) async => throw PlatformException(
+            code: "service_start_blocked",
+            message: "Not allowed to start service in background",
+          ),
+        );
 
     final service = DesktopLyricsService();
     expect(await service.checkPermission(), isFalse);
@@ -267,10 +266,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(player.desktopLyricsSettings.locked, isFalse);
       expect(player.desktopLyricsSettings.passthrough, isFalse);
-      expect(
-        tester.widget<Switch>(find.byType(Switch).first).value,
-        isFalse,
-      );
+      expect(tester.widget<Switch>(find.byType(Switch).first).value, isFalse);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       player.dispose();
@@ -284,12 +280,12 @@ void main() {
     final calls = <String>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel("kgka_music_hl/macos_system"),
-      (call) async {
-        calls.add(call.method);
-        return null;
-      },
-    );
+          const MethodChannel("kgka_music_hl/macos_system"),
+          (call) async {
+            calls.add(call.method);
+            return null;
+          },
+        );
     try {
       final service = DesktopLyricsService();
       expect(DesktopLyricsService.supportsKaraokeProgress, isFalse);
@@ -302,9 +298,9 @@ void main() {
     } finally {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel("kgka_music_hl/macos_system"),
-        null,
-      );
+            const MethodChannel("kgka_music_hl/macos_system"),
+            null,
+          );
       debugDefaultTargetPlatformOverride = null;
     }
   });

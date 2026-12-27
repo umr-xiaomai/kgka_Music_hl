@@ -334,7 +334,6 @@ class _SettingsSliderTileState extends State<SettingsSliderTile> {
   }
 }
 
-
 /// 设置条目前的圆角图标底座。
 class SettingsIcon extends StatelessWidget {
   const SettingsIcon({

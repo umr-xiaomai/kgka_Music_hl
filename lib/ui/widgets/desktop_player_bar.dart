@@ -92,7 +92,9 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
                     top: BorderSide(color: colorScheme.outlineVariant),
                   ),
                 ),
-                padding: EdgeInsets.symmetric(horizontal: compactWidth ? 12 : 18),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compactWidth ? 12 : 18,
+                ),
                 child: Row(
                   children: [
                     // 左区：封面 + 歌曲信息 + 喜欢

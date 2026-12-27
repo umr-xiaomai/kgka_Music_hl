@@ -115,7 +115,8 @@ class PlaybackGuard extends ChangeNotifier {
         _lastPause = PauseCause.interruption;
         _routeAtPause = currentRoute;
       }
-      _resumeAfterInterruption = wasPlaying && _lastPause == PauseCause.interruption;
+      _resumeAfterInterruption =
+          wasPlaying && _lastPause == PauseCause.interruption;
     }
     if (previous != _focus) notifyListeners();
   }
@@ -202,12 +203,9 @@ class PlaybackGuard extends ChangeNotifier {
       final recentUserPause =
           _lastPause == PauseCause.user &&
           _lastPauseRecordedAt != null &&
-          now.difference(_lastPauseRecordedAt!) <
-              const Duration(seconds: 5);
+          now.difference(_lastPauseRecordedAt!) < const Duration(seconds: 5);
       if (_lastPause == PauseCause.user && !recentUserPause) {
-        debugPrint(
-          '[KA Music][gate] disconnect ignored (real user pause)',
-        );
+        debugPrint('[KA Music][gate] disconnect ignored (real user pause)');
         return;
       }
       final previousPause = _lastPause;
@@ -376,9 +374,7 @@ class PlaybackGuard extends ChangeNotifier {
       // （或暂停前就没有外部输出，即用户本来就在外放听歌）。
       if (origin == PlayOrigin.automatic && !route.hasExternalOutput) {
         final atPause = _routeAtPause;
-        if (atPause != null &&
-            atPause.known &&
-            atPause.hasExternalOutput) {
+        if (atPause != null && atPause.known && atPause.hasExternalOutput) {
           return PlayDecision.defer;
         }
       }

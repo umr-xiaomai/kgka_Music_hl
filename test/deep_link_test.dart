@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,9 @@ import 'package:kgka_music_hl/ui/pages/search_page.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/json_response.dart';
+import 'support/no_disk_store.dart';
+import 'support/playback.dart';
 import 'support/silent_audio_player.dart';
 
 class _Player extends Fake with ChangeNotifier implements PlayerController {
@@ -45,7 +49,6 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
   @override
   Duration get duration => Duration.zero;
 }
-
 
 class _SilentHandler extends Fake implements MusicAudioHandler {
   @override
@@ -146,19 +149,106 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('DeepLink URI parsing and structure validation', () {
-    final playUri = Uri.parse(
-      'kgka://play?keyword=%E5%91%A8%E6%9D%B0%E4%BC%A6',
-    );
-    expect(playUri.scheme, equals('kgka'));
-    expect(playUri.host, equals('play'));
-    expect(playUri.queryParameters['keyword'], equals('周杰伦'));
-
-    final controlUri = Uri.parse('kgka://control?action=next');
-    expect(controlUri.scheme, equals('kgka'));
-    expect(controlUri.host, equals('control'));
-    expect(controlUri.queryParameters['action'], equals('next'));
-  });
+  for (final route in ['正常', '蓝牙断连', '仅 SCO']) {
+    testWidgets('已登录 kgka://play 中文搜索在途，返回时路由为$route', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final search = Completer<http.Response>();
+      final keywords = <String?>[];
+      final urls = <String?>[];
+      final client = ApiClient(
+        client: MockClient((request) async {
+          final query = request.url.queryParameters;
+          if (request.url.path == '/search') {
+            keywords.add(query['keywords']);
+            return search.future;
+          }
+          if (request.url.path == '/song/url') {
+            urls.add(query['hash']);
+            return jsonResponse({
+              'url': ['https://audio.invalid/${query['hash']}.flac'],
+            });
+          }
+          return jsonResponse({});
+        }),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final auth = AuthController(api, CacheService(store: NoDiskStore()))
+        ..session = const LoginSession(token: 'test')
+        ..isRestoring = false;
+      addTearDown(auth.dispose);
+      final rig = PlaybackRig(api);
+      final session = rig.session;
+      final sco = route == '仅 SCO';
+      final device = AudioDevice(
+        id: 'bt',
+        name: '耳机',
+        isInput: sco,
+        isOutput: true,
+        type: sco
+            // ignore: experimental_member_use
+            ? AudioDeviceType.bluetoothSco
+            // ignore: experimental_member_use
+            : AudioDeviceType.bluetoothA2dp,
+      );
+      if (!sco) session.devices = {device};
+      try {
+        await rig.player.settingsRestored;
+        await tester.pump();
+        const old = Song(id: 'a', hash: 'OLD', title: '原曲', artist: '歌手');
+        rig.player.restoreFromServerQueue(const [old]);
+        final pending = DeepLinkService.handleLink(
+          'kgka://play?keyword=%E5%91%A8%E6%9D%B0%E4%BC%A6',
+          player: rig.player,
+          api: api,
+          auth: auth,
+        );
+        await tester.pump();
+        expect(keywords, ['周杰伦']);
+        expect(rig.player.currentSong, same(old));
+        if (route == '蓝牙断连') {
+          session.devices = {};
+          session.noisy.add(null);
+        } else if (sco) {
+          session.devices = {device};
+          session.devicesChanged.add(
+            AudioDevicesChangedEvent(
+              devicesAdded: session.devices,
+              devicesRemoved: const {},
+            ),
+          );
+        }
+        await tester.pump();
+        search.complete(
+          jsonResponse({
+            'lists': [
+              {'FileHash': 'FIRST', 'OriSongName': '第一首'},
+              {'FileHash': 'SECOND', 'OriSongName': '第二首'},
+            ],
+          }),
+        );
+        await advancePlayback(tester, pending);
+        final allowed = route == '正常';
+        // 起播后允许预取第二首，实际交给引擎的仍只有第一首。
+        expect(urls, allowed ? contains('FIRST') : isEmpty);
+        expect(
+          rig.audio.loadAttempts,
+          allowed ? ['https://audio.invalid/FIRST.flac'] : isEmpty,
+        );
+        expect(
+          rig.player.queue.map((s) => s.hash),
+          allowed ? ['FIRST', 'SECOND'] : ['OLD'],
+        );
+        expect(rig.player.currentSong?.hash, allowed ? 'FIRST' : 'OLD');
+        expect(rig.handler.publishedSong?.hash, allowed ? 'FIRST' : isNull);
+        expect(rig.audio.playCallCount, allowed ? 1 : 0);
+        expect(rig.audio.playing, allowed);
+      } finally {
+        await rig.dispose();
+        await tester.pump(const Duration(seconds: 3));
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
 
   for (final platform in [TargetPlatform.macOS, TargetPlatform.android]) {
     test('$platform 外部 kgka://favorite 一律阻断，禁止绕过应用内收藏', () async {

@@ -4,7 +4,8 @@ import 'package:kgka_music_hl/services/url_warm_cache.dart';
 
 /// P2：下一首预取的地址预热缓存。
 void main() {
-  PlayUrl urlOf(String path) => PlayUrl(url: 'https://cdn.example.com/$path', hash: 'H');
+  PlayUrl urlOf(String path) =>
+      PlayUrl(url: 'https://cdn.example.com/$path', hash: 'H');
 
   group('UrlWarmCache', () {
     test('存入后可取出，且只能取一次（一次性签名）', () {
@@ -32,11 +33,19 @@ void main() {
       final t0 = DateTime(2026, 1, 1, 12, 0, 0);
       cache.store('H1', AudioQuality.high, urlOf('a.mp3'), now: t0);
 
-      final fresh = cache.take('H1', AudioQuality.high, now: t0.add(const Duration(seconds: 10)));
+      final fresh = cache.take(
+        'H1',
+        AudioQuality.high,
+        now: t0.add(const Duration(seconds: 10)),
+      );
       expect(fresh, isNotNull);
 
       cache.store('H2', AudioQuality.high, urlOf('b.mp3'), now: t0);
-      final stale = cache.take('H2', AudioQuality.high, now: t0.add(const Duration(seconds: 31)));
+      final stale = cache.take(
+        'H2',
+        AudioQuality.high,
+        now: t0.add(const Duration(seconds: 31)),
+      );
       expect(stale, isNull);
     });
 
@@ -44,8 +53,18 @@ void main() {
       final cache = UrlWarmCache(maxEntries: 2);
       final t0 = DateTime(2026, 1, 1, 12, 0, 0);
       cache.store('A', AudioQuality.high, urlOf('a.mp3'), now: t0);
-      cache.store('B', AudioQuality.high, urlOf('b.mp3'), now: t0.add(const Duration(seconds: 1)));
-      cache.store('C', AudioQuality.high, urlOf('c.mp3'), now: t0.add(const Duration(seconds: 2)));
+      cache.store(
+        'B',
+        AudioQuality.high,
+        urlOf('b.mp3'),
+        now: t0.add(const Duration(seconds: 1)),
+      );
+      cache.store(
+        'C',
+        AudioQuality.high,
+        urlOf('c.mp3'),
+        now: t0.add(const Duration(seconds: 2)),
+      );
 
       expect(cache.length, 2);
       final now = t0.add(const Duration(seconds: 3));
@@ -85,11 +104,19 @@ void main() {
 
       // 二次 peek 与后续 take 仍可命中
       expect(
-        cache.peekEntry('H1', AudioQuality.high, now: t0.add(const Duration(seconds: 10))),
+        cache.peekEntry(
+          'H1',
+          AudioQuality.high,
+          now: t0.add(const Duration(seconds: 10)),
+        ),
         isNotNull,
       );
       expect(
-        cache.take('H1', AudioQuality.high, now: t0.add(const Duration(seconds: 12))),
+        cache.take(
+          'H1',
+          AudioQuality.high,
+          now: t0.add(const Duration(seconds: 12)),
+        ),
         isNotNull,
       );
       expect(cache.length, 0);
@@ -97,7 +124,11 @@ void main() {
       // 过期项在 peekEntry 时会被清理
       cache.store('H2', AudioQuality.high, urlOf('b.mp3'), now: t0);
       expect(
-        cache.peekEntry('H2', AudioQuality.high, now: t0.add(const Duration(seconds: 31))),
+        cache.peekEntry(
+          'H2',
+          AudioQuality.high,
+          now: t0.add(const Duration(seconds: 31)),
+        ),
         isNull,
       );
       expect(cache.length, 0);

@@ -84,9 +84,7 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
   void _openArtist(Song song) {
     if (song.source != SongSource.kugou) {
       Toast.info(
-        song.source == SongSource.local
-            ? '本地歌曲暂不支持查看歌手'
-            : '其他平台歌曲暂不支持查看歌手',
+        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
       );
       return;
     }

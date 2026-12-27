@@ -49,5 +49,4 @@ class DeviceInfoService {
   static void resetCacheForTest() {
     _cachedAndroidSdkInt = null;
   }
-
 }

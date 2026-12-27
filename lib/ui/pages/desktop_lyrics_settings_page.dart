@@ -192,9 +192,8 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
                     ? '在此关闭即可解锁。已允许通知时也可点「解锁悬浮窗」'
                     : '锁定后无法拖动歌词悬浮窗',
                 value: _settings.locked,
-                onChanged: (v) => _update(
-                  (s) => s.copyWith(locked: v, passthrough: v),
-                ),
+                onChanged: (v) =>
+                    _update((s) => s.copyWith(locked: v, passthrough: v)),
               ),
               _SettingsDivider(),
               _SwitchTile(

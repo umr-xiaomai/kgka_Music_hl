@@ -146,7 +146,8 @@ class SettingsPage extends StatelessWidget {
                             title: '限制蓝牙音质',
                             subtitle: '使用蓝牙输出时，在线音质最高 320K',
                             value: !player.allowLosslessOnBluetooth,
-                            onChanged: (limit) => player.setAllowLosslessOnBluetooth(!limit),
+                            onChanged: (limit) =>
+                                player.setAllowLosslessOnBluetooth(!limit),
                           ),
                         ],
                         const SettingsDivider(),
@@ -232,7 +233,8 @@ class SettingsPage extends StatelessWidget {
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
                           title: '增加听歌时长',
-                          subtitle: '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
+                          subtitle:
+                              '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
@@ -244,8 +246,9 @@ class SettingsPage extends StatelessWidget {
                             subtitle: _audioInterruptionSummary(player),
                             onTap: () => Navigator.of(context).push(
                               MaterialPageRoute(
-                                builder: (_) =>
-                                    AudioInterruptionSettingsPage(player: player),
+                                builder: (_) => AudioInterruptionSettingsPage(
+                                  player: player,
+                                ),
                               ),
                             ),
                           ),
@@ -285,7 +288,8 @@ class SettingsPage extends StatelessWidget {
                                 return;
                               }
                               // 仅在用户主动开启悬浮歌词后申请解锁通知。拒绝也可从设置解锁。
-                              if (defaultTargetPlatform == TargetPlatform.android) {
+                              if (defaultTargetPlatform ==
+                                  TargetPlatform.android) {
                                 try {
                                   await Permission.notification.request();
                                 } on PlatformException catch (error) {
@@ -346,12 +350,13 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        if (!kIsWeb) SettingsTile(
-                          icon: Icons.storage_rounded,
-                          title: '缓存管理',
-                          subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
-                          onTap: () => _showCacheManagement(context),
-                        ),
+                        if (!kIsWeb)
+                          SettingsTile(
+                            icon: Icons.storage_rounded,
+                            title: '缓存管理',
+                            subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
+                            onTap: () => _showCacheManagement(context),
+                          ),
                         if (!kIsWeb) const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.dns_rounded,
@@ -365,7 +370,9 @@ class SettingsPage extends StatelessWidget {
                         SettingsTile(
                           icon: Icons.receipt_long_rounded,
                           title: '运行日志与诊断',
-                          subtitle: kIsWeb ? '查看和复制当前运行日志' : '查看实时日志、排查异常及导出日志文件',
+                          subtitle: kIsWeb
+                              ? '查看和复制当前运行日志'
+                              : '查看实时日志、排查异常及导出日志文件',
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => const LogViewerPage(),
@@ -916,6 +923,43 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
     );
   }
 
+  Future<void> _confirmClearDownloads(BuildContext context) async {
+    final downloads = widget.downloads;
+    if (_clearing || downloads == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清理下载文件'),
+        content: const Text(
+          '将删除全部应用托管的下载音频及同名 .lrc 歌词，并清空下载记录。仅保留用户手动放入目录的外部文件，删除后无法撤销。进行中的任务不受影响。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('清理'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _clearing) return;
+    setState(() => _clearing = true);
+    try {
+      final retained = await downloads.clearAllDownloads();
+      await _loadSizes();
+      if (mounted) {
+        Toast.success(retained == 0 ? '下载文件已清理' : '已清理下载文件，保留 $retained 首');
+      }
+    } catch (_) {
+      if (mounted) Toast.error('清理失败');
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -937,9 +981,10 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
               title: '数据缓存',
               size: _formatSize(_dataCacheSize),
               onClear:
-                  widget.cache != null &&
+                  (!_clearing &&
+                      widget.cache != null &&
                       _dataCacheSize != null &&
-                      _dataCacheSize! > 0
+                      _dataCacheSize! > 0)
                   ? () async {
                       setState(() => _clearing = true);
                       try {
@@ -964,7 +1009,13 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
               icon: Icons.download_rounded,
               title: '下载文件',
               size: _formatSize(_downloadSize),
-              onClear: null, // 下载文件用户主动管理，不提供一键清理
+              onClear:
+                  (!_clearing &&
+                      widget.downloads != null &&
+                      _downloadSize != null &&
+                      _downloadSize! > 0)
+                  ? () => _confirmClearDownloads(context)
+                  : null,
             ),
             if (widget.downloads != null)
               SwitchListTile(
@@ -1066,9 +1117,10 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         ),
                       TextButton(
                         onPressed: () async {
-                          final selected = await PlatformFileDialog.pickDirectory(
-                            dialogTitle: '选择下载目录',
-                          );
+                          final selected =
+                              await PlatformFileDialog.pickDirectory(
+                                dialogTitle: '选择下载目录',
+                              );
                           if (selected != null && selected.isNotEmpty) {
                             await _changeDownloadDir(selected);
                           }
@@ -1096,9 +1148,10 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
               title: '播放缓存',
               size: _formatSize(_playCacheSize),
               onClear:
-                  widget.downloads != null &&
+                  (!_clearing &&
+                      widget.downloads != null &&
                       _playCacheSize != null &&
-                      _playCacheSize! > 0
+                      _playCacheSize! > 0)
                   ? () async {
                       setState(() => _clearing = true);
                       try {

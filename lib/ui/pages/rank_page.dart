@@ -232,9 +232,7 @@ class _RankPageState extends State<RankPage> {
   void _openArtist(Song song) {
     if (song.source != SongSource.kugou) {
       Toast.info(
-        song.source == SongSource.local
-            ? '本地歌曲暂不支持查看歌手'
-            : '其他平台歌曲暂不支持查看歌手',
+        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
       );
       return;
     }
@@ -265,122 +263,116 @@ class _RankPageState extends State<RankPage> {
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           _buildHeader(),
-                      if (_boardsLoading && _boards.isEmpty)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(18, 60, 18, 0),
-                            child: Center(
-                              child: SizedBox.square(
-                                dimension: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.4,
-                                ),
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (_boardsError != null && _boards.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _RankEmpty(
-                            icon: Icons.error_outline_rounded,
-                            title: '榜单加载失败',
-                            message: _boardsError!,
-                            action: FilledButton.icon(
-                              onPressed: _loadBoards,
-                              icon: const Icon(Icons.refresh_rounded),
-                              label: const Text('重试'),
-                            ),
-                          ),
-                        )
-                      else ...[
-                        SliverToBoxAdapter(
-                          child: _BoardSelector(
-                            boards: _boards,
-                            selectedId: _selectedBoard?.id,
-                            controller: _boardScrollController,
-                            onSelected: _selectBoard,
-                          ),
-                        ),
-                        SliverToBoxAdapter(
-                          child: _RankActions(
-                            board: _selectedBoard,
-                            count: _total,
-                            loadedCount: _songs.length,
-                            loading: _songsLoading,
-                            onPlayAll: _songs.isEmpty ? null : _playAll,
-                          ),
-                        ),
-                        if (_songsLoading && _songs.isEmpty)
-                          const SliverToBoxAdapter(
-                            child: Padding(
-                              padding: EdgeInsets.fromLTRB(18, 40, 18, 0),
-                              child: Center(
-                                child: SizedBox.square(
-                                  dimension: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.4,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          )
-                        else if (_songsError != null && _songs.isEmpty)
-                          SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: _RankEmpty(
-                              icon: Icons.cloud_off_rounded,
-                              title: '榜单歌曲加载失败',
-                              message: _songsError!,
-                              action: FilledButton.icon(
-                                onPressed: () {
-                                  final board = _selectedBoard;
-                                  if (board != null) _loadSongs(board);
-                                },
-                                icon: const Icon(Icons.refresh_rounded),
-                                label: const Text('重试'),
-                              ),
-                            ),
-                          )
-                        else if (_songs.isEmpty)
-                          const SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: _RankEmpty(
-                              icon: Icons.queue_music_rounded,
-                              title: '这个榜单还没有歌曲',
-                              message: '换一个榜单看看吧',
-                            ),
-                          )
-                        else
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                            sliver: SliverList.separated(
-                              itemCount: _songs.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 4),
-                              itemBuilder: (context, index) {
-                                final song = _songs[index];
-                                return _RankSongRow(
-                                  song: song,
-                                  index: index + 1,
-                                  player: widget.player,
-                                  auth: widget.auth,
-                                  onTap: () => _play(song),
-                                  onAddToPlaylist: () =>
-                                      _addSongToPlaylist(song),
-                                  onViewArtist: () => _openArtist(song),
-                                );
-                              },
-                            ),
-                          ),
-                        SliverToBoxAdapter(
-                          child: SizedBox(
-                            height: widget.embedded
-                                ? AppLayout.mobileChromeHeight + 14
-                                : 150,
-                          ),
-                        ),
-                      ],
+          if (_boardsLoading && _boards.isEmpty)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(18, 60, 18, 0),
+                child: Center(
+                  child: SizedBox.square(
+                    dimension: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2.4),
+                  ),
+                ),
+              ),
+            )
+          else if (_boardsError != null && _boards.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _RankEmpty(
+                icon: Icons.error_outline_rounded,
+                title: '榜单加载失败',
+                message: _boardsError!,
+                action: FilledButton.icon(
+                  onPressed: _loadBoards,
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('重试'),
+                ),
+              ),
+            )
+          else ...[
+            SliverToBoxAdapter(
+              child: _BoardSelector(
+                boards: _boards,
+                selectedId: _selectedBoard?.id,
+                controller: _boardScrollController,
+                onSelected: _selectBoard,
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: _RankActions(
+                board: _selectedBoard,
+                count: _total,
+                loadedCount: _songs.length,
+                loading: _songsLoading,
+                onPlayAll: _songs.isEmpty ? null : _playAll,
+              ),
+            ),
+            if (_songsLoading && _songs.isEmpty)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(18, 40, 18, 0),
+                  child: Center(
+                    child: SizedBox.square(
+                      dimension: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    ),
+                  ),
+                ),
+              )
+            else if (_songsError != null && _songs.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _RankEmpty(
+                  icon: Icons.cloud_off_rounded,
+                  title: '榜单歌曲加载失败',
+                  message: _songsError!,
+                  action: FilledButton.icon(
+                    onPressed: () {
+                      final board = _selectedBoard;
+                      if (board != null) _loadSongs(board);
+                    },
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('重试'),
+                  ),
+                ),
+              )
+            else if (_songs.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: _RankEmpty(
+                  icon: Icons.queue_music_rounded,
+                  title: '这个榜单还没有歌曲',
+                  message: '换一个榜单看看吧',
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                sliver: SliverList.separated(
+                  itemCount: _songs.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
+                  itemBuilder: (context, index) {
+                    final song = _songs[index];
+                    return _RankSongRow(
+                      song: song,
+                      index: index + 1,
+                      player: widget.player,
+                      auth: widget.auth,
+                      onTap: () => _play(song),
+                      onAddToPlaylist: () => _addSongToPlaylist(song),
+                      onViewArtist: () => _openArtist(song),
+                    );
+                  },
+                ),
+              ),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: widget.embedded
+                    ? AppLayout.mobileChromeHeight + 14
+                    : 150,
+              ),
+            ),
+          ],
         ],
       ),
     );

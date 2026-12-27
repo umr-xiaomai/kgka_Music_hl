@@ -70,7 +70,9 @@ extension KugouQuality on MusicApi {
       // 未提供码率时按标准档处理，避免误入无损缓存或被下载器拒绝。
       return (
         substitute,
-        (substitute.kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard,
+        (substitute.kbps ?? 0) > 128
+            ? AudioQuality.high
+            : AudioQuality.standard,
       );
     }
     return (PlayUrl(url: '', hash: song.hash), requested);

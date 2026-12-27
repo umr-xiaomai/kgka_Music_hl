@@ -116,10 +116,7 @@ class PlaybackStats {
     return '0秒';
   }
 
-  static List<MapEntry<String, int>> _topN(
-    Map<String, int> counts,
-    int limit,
-  ) {
+  static List<MapEntry<String, int>> _topN(Map<String, int> counts, int limit) {
     if (counts.isEmpty || limit <= 0) return const [];
     final top = <MapEntry<String, int>>[];
     for (final entry in counts.entries) {
@@ -228,9 +225,7 @@ class PlaybackStatsService {
     int prefetchHits = 0,
     int adaptiveDowngrades = 0,
   }) {
-    if (prefetchAttempts == 0 &&
-        prefetchHits == 0 &&
-        adaptiveDowngrades == 0) {
+    if (prefetchAttempts == 0 && prefetchHits == 0 && adaptiveDowngrades == 0) {
       return Future<void>.value();
     }
     return _serialize(() async {

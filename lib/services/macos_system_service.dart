@@ -15,7 +15,8 @@ class MacosSystemService {
   static MacosMenuCommandHandler? _menuCommandHandler;
   static bool _attached = false;
 
-  static bool get isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  static bool get isMacOS =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   /// 注册来自 macOS 顶部主菜单（如 `Cmd+,`、`Cmd+F`、控制菜单）及状态栏菜单的指令回调。
   static void setMenuCommandHandler(MacosMenuCommandHandler? handler) {
@@ -33,9 +34,7 @@ class MacosSystemService {
       });
     }
     if (handler != null) {
-      unawaited(
-        _channel.invokeMethod<void>('ready').catchError((_) {}),
-      );
+      unawaited(_channel.invokeMethod<void>('ready').catchError((_) {}));
     }
   }
 
@@ -43,10 +42,9 @@ class MacosSystemService {
   static Future<bool> revealInFinder(String path) async {
     if (!isMacOS) return false;
     try {
-      final ok = await _channel.invokeMethod<bool>(
-        'revealInFinder',
-        {'path': path},
-      );
+      final ok = await _channel.invokeMethod<bool>('revealInFinder', {
+        'path': path,
+      });
       return ok ?? false;
     } on MissingPluginException {
       return false;
@@ -95,10 +93,9 @@ class MacosSystemService {
   static Future<String?> pickDirectory({String? title}) async {
     if (!isMacOS) return null;
     try {
-      final path = await _channel.invokeMethod<String>(
-        'pickDirectory',
-        {if (title != null && title.isNotEmpty) 'title': title},
-      );
+      final path = await _channel.invokeMethod<String>('pickDirectory', {
+        if (title != null && title.isNotEmpty) 'title': title,
+      });
       if (path == null || path.trim().isEmpty) return null;
       return path;
     } on MissingPluginException {
@@ -115,14 +112,11 @@ class MacosSystemService {
     String? title,
   }) async {
     if (!isMacOS) return null;
-    final path = await _channel.invokeMethod<String>(
-      'saveFile',
-      {
-        'fileName': fileName,
-        'bytes': bytes,
-        if (title != null && title.isNotEmpty) 'title': title,
-      },
-    );
+    final path = await _channel.invokeMethod<String>('saveFile', {
+      'fileName': fileName,
+      'bytes': bytes,
+      if (title != null && title.isNotEmpty) 'title': title,
+    });
     if (path == null || path.trim().isEmpty) return null;
     return path;
   }

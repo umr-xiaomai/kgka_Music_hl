@@ -82,10 +82,7 @@ void main() {
 
       expect(await api.listeningGradeSeconds(), isNull);
       expect(
-        await api.reportListeningTime(
-          baselineSeconds: 0,
-          deltaSeconds: 300,
-        ),
+        await api.reportListeningTime(baselineSeconds: 0, deltaSeconds: 300),
         isFalse,
       );
     });

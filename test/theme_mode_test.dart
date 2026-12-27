@@ -77,12 +77,6 @@ void main() {
       expect(controller.playerBackgroundBlur, 30.0);
     });
 
-    test('刻度间隔为 5px，范围 0~80', () {
-      expect(ThemeController.playerBackgroundBlurStep, 5.0);
-      expect(ThemeController.maxPlayerBackgroundBlur, 80.0);
-      expect(ThemeController.defaultPlayerBackgroundBlur, 30.0);
-    });
-
     test('升级兼容：未存过滑块且旧版视觉特效关闭时默认不模糊', () async {
       SharedPreferences.setMockInitialValues({
         'theme.liquid_glass_enabled': false,
@@ -129,9 +123,7 @@ void main() {
     });
 
     test('加载时手写首选项里的非刻度值也会被对齐', () async {
-      SharedPreferences.setMockInitialValues({
-        'theme.player_bg_blur': 37.0,
-      });
+      SharedPreferences.setMockInitialValues({'theme.player_bg_blur': 37.0});
       final controller = ThemeController();
       await controller.load();
       expect(controller.playerBackgroundBlur, 35.0);

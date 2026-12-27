@@ -494,7 +494,9 @@ class _CarProgressBarState extends State<_CarProgressBar> {
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 2,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 3),
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 3,
+                  ),
                   overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
                   activeTrackColor: widget.colorScheme.onSurface,
                   inactiveTrackColor: widget.isDark

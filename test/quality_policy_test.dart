@@ -105,11 +105,11 @@ void main() {
     });
 
     test('无网络/未知网络不额外降档', () {
-      for (final network in [QualityNetworkKind.none, QualityNetworkKind.unknown]) {
-        final d = decide(
-          requested: AudioQuality.lossless,
-          network: network,
-        );
+      for (final network in [
+        QualityNetworkKind.none,
+        QualityNetworkKind.unknown,
+      ]) {
+        final d = decide(requested: AudioQuality.lossless, network: network);
         expect(d.effective, AudioQuality.lossless);
       }
     });
@@ -117,12 +117,18 @@ void main() {
 
   group('NetworkProbe.classify', () {
     test('Wi-Fi/有线/VPN 归为 wifi', () {
-      expect(NetworkProbe.classify([ConnectivityResult.wifi]), QualityNetworkKind.wifi);
+      expect(
+        NetworkProbe.classify([ConnectivityResult.wifi]),
+        QualityNetworkKind.wifi,
+      );
       expect(
         NetworkProbe.classify([ConnectivityResult.ethernet]),
         QualityNetworkKind.wifi,
       );
-      expect(NetworkProbe.classify([ConnectivityResult.vpn]), QualityNetworkKind.wifi);
+      expect(
+        NetworkProbe.classify([ConnectivityResult.vpn]),
+        QualityNetworkKind.wifi,
+      );
     });
 
     test('移动网络归为 mobile', () {
@@ -143,7 +149,10 @@ void main() {
     });
 
     test('none 或空列表归为 none', () {
-      expect(NetworkProbe.classify([ConnectivityResult.none]), QualityNetworkKind.none);
+      expect(
+        NetworkProbe.classify([ConnectivityResult.none]),
+        QualityNetworkKind.none,
+      );
       expect(NetworkProbe.classify([]), QualityNetworkKind.none);
     });
   });

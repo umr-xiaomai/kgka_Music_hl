@@ -29,6 +29,16 @@ class Artwork extends StatelessWidget {
   final double borderRadius;
   final IconData icon;
 
+  // 仅匹配酷狗专辑封面的尺寸段。接口模板入库时通常已展开为 480。
+  static final _kugouCover = RegExp(
+    r'^(https?://imge\.kugou\.com/stdmusic/)(?:\{size\}|\{SIZE\}|0|240|400|480)/',
+  );
+
+  static String _thumbnailUrl(String url, int pixels) {
+    if (pixels > 150) return url;
+    return url.replaceFirstMapped(_kugouCover, (match) => '${match[1]}150/');
+  }
+
   /// 与封面组件共用解码尺寸和 ImageCache 键，取色不另发一次缩略图请求。
   static ImageProvider provider(String url, int width, int height) {
     final ImageProvider source;
@@ -43,7 +53,9 @@ class Artwork extends StatelessWidget {
     } else if (CoverService.isNeteaseImage(url)) {
       source = NeteaseImageProvider(CoverService.sized(url, width / 2) ?? url);
     } else {
-      source = NetworkImage(url);
+      source = NetworkImage(
+        _thumbnailUrl(url, width > height ? width : height),
+      );
     }
     return ResizeImage.resizeIfNeeded(width, height, source);
   }
@@ -89,7 +101,7 @@ class Artwork extends StatelessWidget {
       );
     }
     return RetryableNetworkImage(
-      url: imageUrl,
+      url: _thumbnailUrl(imageUrl, full),
       width: dimension,
       height: dimension,
       cacheWidth: full,
@@ -166,12 +178,8 @@ class _ContentUriImage extends StatelessWidget {
   }
 }
 
-class _ContentAlbumArtProvider
-    extends ImageProvider<_ContentAlbumArtProvider> {
-  const _ContentAlbumArtProvider({
-    required this.albumId,
-    required this.sizePx,
-  });
+class _ContentAlbumArtProvider extends ImageProvider<_ContentAlbumArtProvider> {
+  const _ContentAlbumArtProvider({required this.albumId, required this.sizePx});
 
   static const _channel = MethodChannel('kgka_music_hl/local_music');
   static const _maxMissingEntries = 256;
@@ -182,9 +190,7 @@ class _ContentAlbumArtProvider
   final int sizePx;
 
   @override
-  Future<_ContentAlbumArtProvider> obtainKey(
-    ImageConfiguration configuration,
-  ) {
+  Future<_ContentAlbumArtProvider> obtainKey(ImageConfiguration configuration) {
     return SynchronousFuture<_ContentAlbumArtProvider>(this);
   }
 
@@ -208,10 +214,10 @@ class _ContentAlbumArtProvider
     final existing = _inflight[inflightKey];
     if (existing != null) return existing;
     final future = _channel
-        .invokeMethod<Uint8List>(
-          'getAlbumArt',
-          {'albumId': albumId, 'sizePx': sizePx},
-        )
+        .invokeMethod<Uint8List>('getAlbumArt', {
+          'albumId': albumId,
+          'sizePx': sizePx,
+        })
         .then((bytes) {
           if (bytes == null || bytes.isEmpty) {
             _missingAlbumIds.remove(albumId);

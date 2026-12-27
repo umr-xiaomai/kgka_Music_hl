@@ -8,24 +8,68 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_lyric/render/lyric_painter.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/lyric_converter.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
+import 'package:kgka_music_hl/services/playback_guard.dart';
+import 'package:kgka_music_hl/ui/pages/app_shell.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
+import 'package:kgka_music_hl/ui/pages/search_page.dart';
+import 'package:kgka_music_hl/ui/pages/settings_page.dart';
+import 'package:kgka_music_hl/ui/widgets/car_left_player_panel.dart';
 import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/crossfade_artwork.dart';
 import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
+import 'package:kgka_music_hl/ui/widgets/player_queue_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioHandler extends MusicAudioHandler {
   @override
   Future<void> seek(Duration position) async {}
+}
+
+class _TapPlayer extends PlayerController {
+  _TapPlayer(MusicApi api) : super(api, _AudioHandler());
+
+  final taps = <String>[];
+
+  @override
+  Future<void> togglePlay({PlayOrigin origin = PlayOrigin.userTap}) async {
+    taps.add(isPlaying ? '暂停' : '播放');
+    isPlaying = !isPlaying;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> previous() async => taps.add('上一首');
+
+  @override
+  Future<void> next() async => taps.add('下一首');
+}
+
+class _TickerProbe extends StatelessWidget {
+  const _TickerProbe(this.onChanged);
+
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = TickerMode.valuesOf(context).enabled;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onChanged(enabled));
+    return Text(enabled ? 'ticker-on' : 'ticker-off');
+  }
 }
 
 void main() {
@@ -72,6 +116,7 @@ void main() {
     bool carMode = false,
     bool macFrame = false,
     AnimationController? transition,
+    PlayerController Function(MusicApi)? createPlayer,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -82,7 +127,8 @@ void main() {
     final client = ApiClient();
     final api = MusicApi(client);
     final auth = AuthController(api, CacheService());
-    final player = PlayerController(api, _AudioHandler());
+    final player =
+        createPlayer?.call(api) ?? PlayerController(api, _AudioHandler());
     await player.settingsRestored;
     player.currentSong = Song(
       id: 'song',
@@ -124,6 +170,131 @@ void main() {
     });
     return player;
   }
+
+  Future<({PlayerController player, FocusNode trigger})> openShell(
+    WidgetTester tester, {
+    required bool carMode,
+    FocusNode? trigger,
+  }) async {
+    tester.view.physicalSize = carMode
+        ? const Size(1280, 800)
+        : const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final client = ApiClient(
+      client: MockClient((_) async => http.Response('{}', 200)),
+    );
+    final api = MusicApi(client);
+    final auth = AuthController(api, CacheService())
+      ..session = const LoginSession(userId: 'test', token: 'test')
+      ..isRestoring = false;
+    final theme = ThemeController();
+    await theme.setCarModeEnabled(carMode);
+    final service = DownloadService();
+    final downloads = DownloadController(service, api);
+    final localMusic = LocalMusicController(autoInit: false);
+    final player = _TapPlayer(api);
+    await player.settingsRestored;
+    player.currentSong = const Song(
+      id: 'shell-song',
+      title: '测试',
+      artist: '歌手',
+      hash: 'shell-test',
+    );
+    player.duration = const Duration(minutes: 3);
+    player.notifyListeners();
+    final focus = trigger ?? FocusNode(debugLabel: 'player-trigger');
+    if (trigger == null) addTearDown(focus.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Focus(
+          focusNode: focus,
+          autofocus: true,
+          child: AppShell(
+            api: api,
+            auth: auth,
+            player: player,
+            cache: CacheService(),
+            downloads: downloads,
+            theme: theme,
+            localMusic: localMusic,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    addTearDown(() async {
+      player.dispose();
+      auth.dispose();
+      theme.dispose();
+      downloads.dispose();
+      service.dispose();
+      localMusic.dispose();
+      client.close();
+    });
+    return (player: player, trigger: focus);
+  }
+
+  for (final (key, modifier, page) in [
+    (LogicalKeyboardKey.keyF, LogicalKeyboardKey.metaLeft, SearchPage),
+    (LogicalKeyboardKey.comma, LogicalKeyboardKey.metaLeft, SettingsPage),
+  ]) {
+    testWidgets('播放器关闭后 $key 路由焦点不回到旧触发节点', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final shell = await openShell(tester, carMode: false);
+        expect(FocusManager.instance.primaryFocus, same(shell.trigger));
+        await tester.tap(find.byTooltip('全屏歌词'));
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(page), findsOneWidget);
+        expect(FocusManager.instance.primaryFocus, isNot(same(shell.trigger)));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets('车机播放器浮层覆盖内层路由时隔离 TickerMode，收起后恢复', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      final shell = await openShell(tester, carMode: true);
+      final ticker = ValueNotifier<bool?>(null);
+      addTearDown(ticker.dispose);
+      final innerNavigator = tester.state<NavigatorState>(
+        find.byType(Navigator).last,
+      );
+      innerNavigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => _TickerProbe((enabled) => ticker.value = enabled),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(ticker.value, isTrue);
+
+      final artwork = find.descendant(
+        of: find.byType(CarLeftPlayerPanel),
+        matching: find.byType(CrossfadeArtwork),
+      );
+      await tester.tap(artwork.hitTestable());
+      await tester.pumpAndSettle();
+      expect(ticker.value, isFalse);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(ticker.value, isTrue);
+      expect(shell.player.currentSong, isNotNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 
   testWidgets('播放页同曲更新资源和封面时，前景和背景同步收到新地址', (tester) async {
     final player = await openPlayer(tester);
@@ -665,12 +836,14 @@ void main() {
       for (final line in ['Line 0', 'Line 1']) {
         final label = find.text(line);
         expect(tester.getTopLeft(label).dx, closeTo(28, .1));
-        final viewport = find.ancestor(
-          of: label,
-          matching: find.byWidgetPredicate(
-            (w) => w is Flow && w.clipBehavior != Clip.none,
-          ),
-        ).first;
+        final viewport = find
+            .ancestor(
+              of: label,
+              matching: find.byWidgetPredicate(
+                (w) => w is Flow && w.clipBehavior != Clip.none,
+              ),
+            )
+            .first;
         expect(tester.getSize(viewport).width, closeTo(size.width - 56, .1));
       }
       await swipe(tester, -size.width * .8);
@@ -1330,25 +1503,263 @@ void main() {
     expect(closed, 1);
   });
 
-  testWidgets('Android 横屏/车机暂停浏览保持选行且显示回到当前歌词，更多菜单不展示无效音乐游戏开关', (
-    tester,
-  ) async {
+  testWidgets('展开转场未完成时下拉可接管并收起播放页', (tester) async {
+    var closed = 0;
+    final transition = AnimationController(
+      vsync: tester,
+      value: 1,
+      duration: const Duration(milliseconds: 300),
+    );
+    addTearDown(transition.dispose);
+    await openPlayer(
+      tester,
+      onClose: () {
+        closed++;
+        transition.reverse();
+      },
+      transition: transition,
+    );
+    transition.forward(from: 0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(transition.isAnimating, isTrue);
+    final start = tester.getCenter(cover);
+    final gesture = await tester.startGesture(start);
+    await gesture.moveBy(const Offset(0, 30));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(tester.getCenter(cover), start);
+    await gesture.moveBy(const Offset(0, 190));
+    await tester.pump();
+    expect(tester.getCenter(cover).dy - start.dy, closeTo(190, 2));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(closed, 1);
+    expect(transition.isDismissed, isTrue);
+  });
+
+  testWidgets('竖屏封面初始不挂载歌词页，接近歌词页后挂载', (tester) async {
+    await openPlayer(tester);
+    expect(find.byType(BlurredLyricView), findsNothing);
+
+    await swipe(tester, -340);
+    expect(find.byType(BlurredLyricView), findsOneWidget);
+  });
+
+  for (final button in [false, true]) {
+    testWidgets('封面与歌词往返不挂载队列，${button ? "按钮" : "左滑"}进入后保留当前曲位置', (
+      tester,
+    ) async {
+      var closed = 0;
+      final player = await openPlayer(tester, onClose: () => closed++);
+      player.queue = [
+        for (var i = 0; i < 48; i++)
+          Song(id: 's$i', hash: 'h$i', title: '曲目$i', artist: '歌手'),
+        player.currentSong!,
+      ];
+      final queue = find.byType(PlayerQueueView, skipOffstage: false);
+      final pages = find.byType(PageView);
+      final shell = tester.widget<PageView>(pages);
+      if (button) {
+        await tester.tap(find.byTooltip('播放列表').hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(queue, findsOneWidget);
+        await tester.pumpAndSettle();
+      } else {
+        for (var i = 0; i < 2; i++) {
+          await tester.drag(pages, const Offset(-340, 0));
+          await tester.pump();
+          expect(queue, findsNothing);
+          await tester.pumpAndSettle();
+          expect(queue, findsNothing);
+          await swipe(tester, 340);
+          expect(queue, findsNothing);
+        }
+        await swipe(tester, -340);
+        await swipe(tester, -340);
+      }
+      expect(find.text('播放队列').hitTestable(), findsOneWidget);
+      final state = tester.state(queue);
+      await tester.tap(find.byTooltip('定位到当前歌曲').hitTestable());
+      await tester.pumpAndSettle();
+      final selected = find.byWidgetPredicate(
+        (w) => w is ListTile && w.selected,
+      );
+      expect(selected.hitTestable(), findsOneWidget);
+      await tester.drag(selected, const Offset(0, 220));
+      await tester.pumpAndSettle();
+      expect(selected.hitTestable(), findsNothing);
+      expect(closed, 0);
+      await tester.tap(find.byTooltip('定位到当前歌曲').hitTestable());
+      await tester.pumpAndSettle();
+      await swipe(tester, 340);
+      await swipe(tester, 340);
+      expect(state.mounted, isTrue);
+      await swipe(tester, -340);
+      await swipe(tester, -340);
+      expect(tester.state(queue), same(state));
+      expect(selected.hitTestable(), findsOneWidget);
+      expect(tester.widget<PageView>(pages), same(shell));
+      expect(closed, 0);
+    });
+  }
+
+  testWidgets('滑回时封面已是当前页，只有按在封面上的下拉才收起', (tester) async {
+    var closed = 0;
+    await openPlayer(tester, onClose: () => closed++);
+    final pages = find.byType(PageView);
+    final controller = tester.widget<PageView>(pages).controller!;
+    for (final onLyrics in [true, false]) {
+      await swipe(tester, -340);
+      await tester.drag(pages, const Offset(260, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
+      // 模拟慢帧：落指时仍有超过 5% 的歌词页露在右侧。
+      expect(controller.page, allOf(greaterThan(.05), lessThan(.5)));
+      final start = onLyrics
+          ? tester.getRect(pages).centerRight - const Offset(8, 0)
+          : tester.getCenter(pages);
+      await tester.dragFrom(start, const Offset(0, 260));
+      await tester.pumpAndSettle();
+      expect(closed, onLyrics ? 0 : 1);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final delay in [350, 600]) {
+    testWidgets('歌词滑回封面后 $delay ms 弹簧尚未停止即可跟手下拉收起', (tester) async {
+      var closed = 0;
+      final transition = AnimationController(
+        vsync: tester,
+        value: 1,
+        duration: const Duration(milliseconds: 300),
+      );
+      addTearDown(transition.dispose);
+      await openPlayer(
+        tester,
+        transition: transition,
+        onClose: () {
+          closed++;
+          transition.reverse();
+        },
+      );
+      tester.view.physicalSize *= 3;
+      tester.view.devicePixelRatio = 3;
+      await swipe(tester, -340);
+      final pages = find.byType(PageView);
+      final controller = tester.widget<PageView>(pages).controller!;
+      await tester.drag(pages, const Offset(260, 0));
+      await tester.pump();
+      await tester.pump(Duration(milliseconds: delay));
+      expect(controller.position.isScrollingNotifier.value, isTrue);
+      expect(controller.page, allOf(greaterThan(0), lessThan(.05)));
+      final start = tester.getCenter(cover);
+      final drag = await tester.startGesture(start);
+      await drag.moveBy(const Offset(0, 30));
+      await drag.moveBy(const Offset(0, 200));
+      await tester.pump();
+      expect(tester.getCenter(cover).dy - start.dy, closeTo(200, 1));
+      expect(controller.page, 0);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(closed, 1);
+      expect(transition.isDismissed, isTrue);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('等值歌词样式复用模糊位图，字号、模糊强度和 DPR 变化时重建', (tester) async {
+    final controller = LyricController();
+    addTearDown(controller.dispose);
+    controller.loadLyricModel(
+      convertToFlutterLyricModel([
+        for (var i = 0; i < 12; i++)
+          LyricLine(
+            time: Duration(seconds: i),
+            text: 'Line $i',
+          ),
+      ]),
+    );
+    var hits = 0;
+    var created = 0;
+    BlurredLyricView.debugOnBlurCacheHit = () => hits++;
+    BlurredLyricView.debugOnBlurCacheCreate = () => created++;
+    addTearDown(() {
+      BlurredLyricView.debugOnBlurCacheHit = null;
+      BlurredLyricView.debugOnBlurCacheCreate = null;
+    });
+    Future<void> draw({
+      double font = 18,
+      double step = .45,
+      double dpr = 1,
+    }) async {
+      hits = created = 0;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: MediaQueryData(devicePixelRatio: dpr),
+            child: Center(
+              child: BlurredLyricView(
+                width: 320,
+                height: 440,
+                controller: controller,
+                style: LyricStyles.default1.copyWith(
+                  textStyle: TextStyle(fontSize: font, color: Colors.white),
+                  fadeRange: FadeRange(top: 0, bottom: 0),
+                ),
+                blurStep: step,
+              ),
+            ),
+          ),
+        ),
+        duration: const Duration(milliseconds: 16),
+      );
+    }
+
+    Future<void> repaint() async {
+      final layers = find.descendant(
+        of: view,
+        matching: find.byType(CustomPaint),
+      );
+      tester.renderObject(layers.first).markNeedsPaint();
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    await draw();
+    await tester.pumpAndSettle();
+    for (var frame = 0; frame < 12; frame++) {
+      await repaint();
+    }
+    expect(created, greaterThan(1));
+    final before = tester.widget<BlurredLyricView>(view).style;
+    await draw();
+    expect(tester.widget<BlurredLyricView>(view).style, isNot(same(before)));
+    await repaint();
+    expect(hits, greaterThan(1));
+    expect(created, 0);
+    await draw(font: 20);
+    expect(created, 1);
+    expect(hits, 0);
+    await draw(font: 20, step: .6);
+    expect(created, 1);
+    expect(hits, 0);
+    await draw(font: 20, step: .6, dpr: 2);
+    expect(created, 1);
+    expect(hits, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Android 横屏/车机暂停浏览保持选行且显示回到当前歌词，更多菜单不展示无效音乐游戏开关', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     try {
-      final player = await openPlayer(
-        tester,
-        size: const Size(960, 440),
-      );
+      final player = await openPlayer(tester, size: const Size(960, 440));
       await player.seek(const Duration(seconds: 60));
       await tester.pumpAndSettle();
       expect(find.byType(BlurredLyricView), findsOneWidget);
       final controller = tester
           .widget<BlurredLyricView>(find.byType(BlurredLyricView))
           .controller;
-      await tester.drag(
-        find.byType(BlurredLyricView),
-        const Offset(0, 220),
-      );
+      await tester.drag(find.byType(BlurredLyricView), const Offset(0, 220));
       await tester.pump(const Duration(milliseconds: 400));
       expect(controller.isSelectingNotifier.value, isTrue);
       // 暂停态等待超过自动回弹超时后仍应停留在浏览位置（LYRIC-02）。
@@ -1370,6 +1781,154 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets('竖屏抖动未过触摸阈值时封面、播控、队列及返回均可点按', (tester) async {
+    var closed = 0;
+    final transition = AnimationController(vsync: tester, value: 1);
+    addTearDown(transition.dispose);
+    final player =
+        await openPlayer(
+              tester,
+              transition: transition,
+              onClose: () => closed++,
+              createPlayer: _TapPlayer.new,
+            )
+            as _TapPlayer;
+    Future<void> tap(Finder target) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(target.hitTestable()),
+      );
+      await gesture.moveBy(const Offset(-2, 7));
+      await gesture.moveBy(const Offset(2, 5));
+      await tester.pump();
+      expect(transition.isCompleted, isTrue);
+      await gesture.up();
+      await tester.pump();
+    }
+
+    await tap(cover);
+    await tester.pumpAndSettle();
+    expect(find.text('定时关闭'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    const controls = ['播放', '暂停', '上一首', '下一首'];
+    for (final label in controls) {
+      await tap(find.byTooltip(label));
+    }
+    expect(player.taps, controls);
+    await tap(find.byTooltip('播放列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放队列').hitTestable(), findsOneWidget);
+    expect(closed, 0);
+    await swipe(tester, 340);
+    await swipe(tester, 340);
+    await tap(find.byTooltip('返回'));
+    expect(closed, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('手表封面上下滑动只滚动内容', (tester) async {
+    var closed = 0;
+    await openPlayer(
+      tester,
+      size: const Size(240, 240),
+      onClose: () => closed++,
+    );
+    final start = tester.getTopLeft(cover).dy;
+    await tester.drag(cover, const Offset(0, -110));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(cover).dy, lessThan(start));
+    await tester.drag(find.byType(PageView), const Offset(0, 160));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(cover).dy, start);
+    expect(closed, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('下拉锁定后向左偏移不会拖动封面，取消和多指抬起后能再次收起', (tester) async {
+    var closed = 0;
+    final transition = AnimationController(vsync: tester, value: 1);
+    addTearDown(transition.dispose);
+    await openPlayer(tester, onClose: () => closed++, transition: transition);
+    final start = tester.getCenter(cover);
+    final pages = tester.widget<PageView>(find.byType(PageView)).controller!;
+    final drag = await tester.startGesture(start);
+    await drag.moveBy(const Offset(-4, 30));
+    await drag.moveBy(const Offset(-36, 90));
+    await drag.moveBy(const Offset(-42, 110));
+    await tester.pump();
+    expect(pages.page, 0);
+    expect(tester.getCenter(cover) - start, const Offset(0, 200));
+    await drag.cancel();
+    await tester.pumpAndSettle();
+    expect(closed, 0);
+    expect(tester.getCenter(cover), start);
+    final first = await tester.startGesture(start);
+    await first.moveBy(const Offset(0, 30));
+    await first.moveBy(const Offset(0, 200));
+    final other = await tester.startGesture(start);
+    await first.up();
+    await other.moveBy(const Offset(0, 280));
+    await tester.pumpAndSettle();
+    expect(closed, 0);
+    await tester.drag(cover, const Offset(0, 250));
+    await other.up();
+    await tester.pumpAndSettle();
+    expect(closed, 0);
+    expect(tester.getCenter(cover), start);
+    final retry = await tester.startGesture(Offset(12, start.dy));
+    await retry.moveBy(const Offset(-4, 6));
+    await retry.moveBy(const Offset(0, 24));
+    await retry.moveBy(const Offset(0, 220));
+    await retry.up();
+    expect(closed, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('进度条与横向翻页锁定后向下偏移不收起播放页', (tester) async {
+    var closed = 0;
+    final player = await openPlayer(tester, onClose: () => closed++);
+    final pages = tester.widget<PageView>(find.byType(PageView)).controller!;
+    final slider = find.byType(Slider).hitTestable();
+    final rev = player.seekRevision;
+    final scrub = await tester.startGesture(tester.getCenter(slider));
+    await scrub.moveBy(const Offset(30, 4));
+    await scrub.moveBy(const Offset(60, 220));
+    await tester.pump();
+    expect(player.isScrubbing, isTrue);
+    await scrub.up();
+    await tester.pumpAndSettle();
+    expect(player.seekRevision, rev + 1);
+    expect(
+      player.positionNotifier.value,
+      greaterThan(const Duration(seconds: 90)),
+    );
+    expect(pages.page, 0);
+    expect(closed, 0);
+    final swipe = await tester.startGesture(tester.getCenter(cover));
+    await swipe.moveBy(const Offset(-30, 4));
+    await swipe.moveBy(const Offset(-260, 300));
+    await swipe.up();
+    await tester.pumpAndSettle();
+    expect(pages.page, 1);
+    expect(closed, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('短促下拉后停住回弹，直接快速松手可收起', (tester) async {
+    var closed = 0;
+    await openPlayer(tester, onClose: () => closed++);
+    for (final pause in [true, false]) {
+      final drag = await tester.startGesture(tester.getCenter(cover));
+      for (var i = 1; i <= 8; i++) {
+        await drag.moveBy(
+          const Offset(0, 10),
+          timeStamp: Duration(milliseconds: 8 * i),
+        );
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      if (pause) await tester.pump(const Duration(milliseconds: 300));
+      await drag.up(timeStamp: Duration(milliseconds: pause ? 364 : 64));
+      await tester.pumpAndSettle();
+      expect(closed, pause ? 0 : 1);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('覆盖层跟手下拉，短拖回弹，翻页与歌词滚动不收起', (tester) async {
     var closed = 0;
@@ -1412,7 +1971,8 @@ void main() {
     expect(miniLabel, findsNothing);
     expect(lyric, findsOne);
     var node = lyric.evaluate().single.parent;
-    while (node != null && !node.getSemanticsData().flagsCollection.scopesRoute) {
+    while (node != null &&
+        !node.getSemanticsData().flagsCollection.scopesRoute) {
       node = node.parent;
     }
     expect(node, isNotNull);
@@ -1449,6 +2009,55 @@ void main() {
       expect(find.byType(MiniPlayer), findsOneWidget);
     }
   });
+
+  testWidgets('PlayerRoute 在 448x997 dp 上可用 500ms 长程下拉收起纯封面页', (tester) async {
+    final player = await openPlayer(
+      tester,
+      mini: true,
+      size: const Size(448, 997),
+    );
+    player.lyrics = const [];
+    player.notifyListeners();
+    await tester.pump();
+    await tester.tap(find.text('测试\n歌手', findRichText: true));
+    await tester.pumpAndSettle();
+
+    await tester.timedDragFrom(
+      const Offset(224, 166),
+      const Offset(0, 600),
+      const Duration(milliseconds: 500),
+      frequency: 120,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(find.byType(MiniPlayer), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('封面下拉途中收到同尺寸窗口通知，继续跟手并按累计距离收起', (tester) async {
+    await openPlayer(tester, mini: true);
+    tester.view.physicalSize = const Size(1344, 2992);
+    tester.view.devicePixelRatio = 3;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('测试\n歌手', findRichText: true));
+    await tester.pumpAndSettle();
+
+    final start = tester.getCenter(cover);
+    final drag = await tester.startGesture(const Offset(224, 166));
+    await drag.moveBy(const Offset(0, 24));
+    await drag.moveBy(const Offset(0, 53));
+    await tester.pump();
+    tester.binding.handleMetricsChanged();
+    await tester.pump();
+    expect(tester.getCenter(cover).dy - start.dy, closeTo(53, 1));
+
+    // 两段分别不足屏高的 18%，合计超过阈值。
+    await drag.moveBy(const Offset(0, 140));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(find.byType(MiniPlayer), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('下拉未松手时按系统返回，短拖不残留在屏幕上、长拖不多退一级', (tester) async {
     await openPlayer(tester, mini: true);

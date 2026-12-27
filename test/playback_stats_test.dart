@@ -342,7 +342,7 @@ void main() {
       reported,
     ) async {
       if (rejectWrite) store.onStatsWrite = () async => false;
-        await tester.pump(const Duration(seconds: 14));
+      await tester.pump(const Duration(seconds: 14));
       expect(reported, ['300']);
       await tester.pump(const Duration(seconds: 3));
       store.onStatsWrite = null;
@@ -361,7 +361,7 @@ void main() {
       reported,
     ) async {
       store.onStatsWrite = () async => false;
-        await tester.pump(const Duration(seconds: 14));
+      await tester.pump(const Duration(seconds: 14));
       await tester.pump(const Duration(seconds: 5));
       store.onStatsWrite = null;
       store.removeResult = Future.value(cleared);

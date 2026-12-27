@@ -104,6 +104,8 @@ class _Handler extends Fake implements MusicAudioHandler {
   final _Player audioPlayer = _Player();
   @override
   Song? loadedSong;
+  @override
+  Song? publishedSong;
 
   int loadCalls = 0;
 
@@ -116,11 +118,13 @@ class _Handler extends Fake implements MusicAudioHandler {
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     loadCalls++;
     loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
     audioPlayer.setPosition(Duration.zero);
     if (leaveStaleCompletedOnce) {
       leaveStaleCompletedOnce = false;
@@ -170,6 +174,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     String? fullLyricLrc,
   }) {}
   @override
+  void cancelPendingPlay() {}
+
+  @override
   Future<void> pause({bool userInitiated = true}) async {
     audioPlayer.setPlaying(false);
   }
@@ -180,8 +187,9 @@ class _Handler extends Fake implements MusicAudioHandler {
   }
 
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     audioPlayer.setPlaying(true);
+    return audioPlayer.playing;
   }
 
   @override
@@ -198,10 +206,8 @@ class _Api extends Fake implements MusicApi {
     Song song, {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
-  }) async => PlayUrl(
-    url: 'https://example.test/${song.hash}.mp3',
-    hash: song.hash,
-  );
+  }) async =>
+      PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
@@ -283,11 +289,7 @@ void main() {
 
       await Future<void>.delayed(const Duration(milliseconds: 250));
 
-      expect(
-        player.currentSong,
-        same(b),
-        reason: '真实播完必须照常自动切歌，不能因为守卫而失效',
-      );
+      expect(player.currentSong, same(b), reason: '真实播完必须照常自动切歌，不能因为守卫而失效');
       expect(handler.loadCalls, 2);
     });
 

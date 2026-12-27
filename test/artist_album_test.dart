@@ -36,7 +36,8 @@ void main() {
       final album = ArtistAlbum.fromJson({
         'albumid': 960399,
         'albumname': '魔杰座',
-        'img': 'http://imge.kugou.com/stdmusic/240/20241118/20241118160622508429.jpg',
+        'img':
+            'http://imge.kugou.com/stdmusic/240/20241118/20241118160622508429.jpg',
       });
 
       expect(
@@ -224,11 +225,7 @@ void main() {
       final page = await api.artistAlbumsPage('3520', page: 1, pageSize: 30);
 
       expect(page.albums, hasLength(28));
-      expect(
-        page.hasMore,
-        isTrue,
-        reason: '原始一页是满的，不能因过滤后的 28 条提前结束分页',
-      );
+      expect(page.hasMore, isTrue, reason: '原始一页是满的，不能因过滤后的 28 条提前结束分页');
     });
   });
 

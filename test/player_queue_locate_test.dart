@@ -245,65 +245,66 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('swipe opens lyrics then queue and locate jumps to a distant track', (
-    tester,
-  ) async {
-    setScreen(tester);
-    await initializePlayer();
-    player.queue = List<Song>.of(songs);
-    // An earlier copy of the track must not hide the actual queue position.
-    player.queue[0] = Song(
-      id: songs[480].id,
-      hash: songs[480].hash,
-      title: 'Earlier copy',
-      artist: songs[480].artist,
-    );
-    player.changeTrack(songs[480]);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: PlayerPage(player: player, auth: auth),
-      ),
-    );
-    await tester.pumpAndSettle();
+  testWidgets(
+    'swipe opens lyrics then queue and locate jumps to a distant track',
+    (tester) async {
+      setScreen(tester);
+      await initializePlayer();
+      player.queue = List<Song>.of(songs);
+      // An earlier copy of the track must not hide the actual queue position.
+      player.queue[0] = Song(
+        id: songs[480].id,
+        hash: songs[480].hash,
+        title: 'Earlier copy',
+        artist: songs[480].artist,
+      );
+      player.changeTrack(songs[480]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(player: player, auth: auth),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final pages = find.byType(PageView);
-    // 页面顺序：封面 → 歌词 → 播放队列（已移除顶部三 tab 导航栏）。
-    await tester.drag(pages, const Offset(-365, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('暂无歌词').hitTestable(), findsOneWidget);
-    await tester.drag(pages, const Offset(-365, 0));
-    await tester.pumpAndSettle();
-    final queue = find.byType(PlayerQueueView);
-    final locateButton = find.descendant(
-      of: queue,
-      matching: find.byTooltip('定位到当前歌曲'),
-    );
-    final activeTitle = find.descendant(
-      of: queue,
-      matching: find.text(songs[480].title),
-    );
-    expect(locateButton.hitTestable(), findsOneWidget);
-    expect(activeTitle, findsNothing);
-    await tester.tap(locateButton);
-    await tester.pumpAndSettle();
-    expect(activeTitle.hitTestable(), findsOneWidget);
-    expect(
-      tester
-          .widget<ListTile>(
-            find.ancestor(of: activeTitle, matching: find.byType(ListTile)),
-          )
-          .selected,
-      isTrue,
-    );
+      final pages = find.byType(PageView);
+      // 页面顺序：封面 → 歌词 → 播放队列（已移除顶部三 tab 导航栏）。
+      await tester.drag(pages, const Offset(-365, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无歌词').hitTestable(), findsOneWidget);
+      await tester.drag(pages, const Offset(-365, 0));
+      await tester.pumpAndSettle();
+      final queue = find.byType(PlayerQueueView);
+      final locateButton = find.descendant(
+        of: queue,
+        matching: find.byTooltip('定位到当前歌曲'),
+      );
+      final activeTitle = find.descendant(
+        of: queue,
+        matching: find.text(songs[480].title),
+      );
+      expect(locateButton.hitTestable(), findsOneWidget);
+      expect(activeTitle, findsNothing);
+      await tester.tap(locateButton);
+      await tester.pumpAndSettle();
+      expect(activeTitle.hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widget<ListTile>(
+              find.ancestor(of: activeTitle, matching: find.byType(ListTile)),
+            )
+            .selected,
+        isTrue,
+      );
 
-    // 向左滑两次回到封面页。
-    await tester.drag(pages, const Offset(365, 0));
-    await tester.pumpAndSettle();
-    await tester.drag(pages, const Offset(365, 0));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('播放列表').hitTestable(), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      // 向左滑两次回到封面页。
+      await tester.drag(pages, const Offset(365, 0));
+      await tester.pumpAndSettle();
+      await tester.drag(pages, const Offset(365, 0));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放列表').hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     'playlist locate uses the sorted list and clears a hiding search',

@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/ui/widgets/scroll_to_top_button.dart';
 
 void main() {
-  testWidgets('ScrollToTopButton appears on scroll and scrolls to top on tap', (tester) async {
+  testWidgets('ScrollToTopButton appears on scroll and scrolls to top on tap', (
+    tester,
+  ) async {
     final controller = ScrollController();
 
     await tester.pumpWidget(

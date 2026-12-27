@@ -254,7 +254,11 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: SizedBox(width: 400, height: 32, child: MacosWindowDragArea()),
+            body: SizedBox(
+              width: 400,
+              height: 32,
+              child: MacosWindowDragArea(),
+            ),
           ),
         ),
       );

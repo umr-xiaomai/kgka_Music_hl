@@ -76,84 +76,91 @@ class _PlaybackSpeedSheetState extends State<_PlaybackSpeedSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-            Text(
-              '倍速播放',
-              style: Theme.of(
-                context,
-              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '调整音乐播放速度',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+              Text(
+                '倍速播放',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
               ),
-            ),
-            const SizedBox(height: 20),
-            // Current speed display
-            Center(
-              child: Text(
-                _formatSpeed(_speed),
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: _speed == 1.0
-                      ? colorScheme.onSurface
-                      : colorScheme.primary,
+              const SizedBox(height: 4),
+              Text(
+                '调整音乐播放速度',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            // Slider
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 6,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 10),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-                activeTrackColor: colorScheme.primary,
-                inactiveTrackColor: colorScheme.surfaceContainerHighest,
-                thumbColor: colorScheme.primary,
+              const SizedBox(height: 20),
+              // Current speed display
+              Center(
+                child: Text(
+                  _formatSpeed(_speed),
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    color: _speed == 1.0
+                        ? colorScheme.onSurface
+                        : colorScheme.primary,
+                  ),
+                ),
               ),
-              child: Slider(
-                value: _speed.clamp(_min, _max),
-                min: _min,
-                max: _max,
-                onChanged: (value) {
-                  setState(() => _speed = _snapToNearest(value));
-                },
-                onChangeEnd: (value) {
-                  final snapped = _snapToNearest(value);
-                  widget.player.setPlaybackSpeed(snapped);
-                },
+              const SizedBox(height: 8),
+              // Slider
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 6,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 10,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 18,
+                  ),
+                  activeTrackColor: colorScheme.primary,
+                  inactiveTrackColor: colorScheme.surfaceContainerHighest,
+                  thumbColor: colorScheme.primary,
+                ),
+                child: Slider(
+                  value: _speed.clamp(_min, _max),
+                  min: _min,
+                  max: _max,
+                  onChanged: (value) {
+                    setState(() => _speed = _snapToNearest(value));
+                  },
+                  onChangeEnd: (value) {
+                    final snapped = _snapToNearest(value);
+                    widget.player.setPlaybackSpeed(snapped);
+                  },
+                ),
               ),
-            ),
-            // Step labels
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('0.5x', style: _stepLabelStyle(context, _speed == 0.5)),
-                  Text('1x', style: _stepLabelStyle(context, _speed == 1.0)),
-                  Text('2x', style: _stepLabelStyle(context, _speed == 2.0)),
-                  Text('3x', style: _stepLabelStyle(context, _speed == 3.0)),
-                ],
+              // Step labels
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '0.5x',
+                      style: _stepLabelStyle(context, _speed == 0.5),
+                    ),
+                    Text('1x', style: _stepLabelStyle(context, _speed == 1.0)),
+                    Text('2x', style: _stepLabelStyle(context, _speed == 2.0)),
+                    Text('3x', style: _stepLabelStyle(context, _speed == 3.0)),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            // Reset button
-            Center(
-              child: TextButton.icon(
-                onPressed: _speed == 1.0
-                    ? null
-                    : () {
-                        setState(() => _speed = 1.0);
-                        widget.player.setPlaybackSpeed(1.0);
-                      },
-                icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                label: const Text('恢复默认'),
+              const SizedBox(height: 16),
+              // Reset button
+              Center(
+                child: TextButton.icon(
+                  onPressed: _speed == 1.0
+                      ? null
+                      : () {
+                          setState(() => _speed = 1.0);
+                          widget.player.setPlaybackSpeed(1.0);
+                        },
+                  icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                  label: const Text('恢复默认'),
+                ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
       ),

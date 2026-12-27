@@ -147,7 +147,9 @@ class WidgetSyncService {
   }
 
   String _stateSignature(Song? song, int durationMs, bool liked) {
-    final key = song == null ? '' : (song.hash.isNotEmpty ? song.hash : song.id);
+    final key = song == null
+        ? ''
+        : (song.hash.isNotEmpty ? song.hash : song.id);
     return '${song != null}|$key|${song?.title ?? ''}|${song?.artist ?? ''}|'
         '${song?.albumName ?? ''}|${song?.coverUrl ?? ''}|'
         '${player.isPlaying}|$durationMs|$liked|${auth.isLoggedIn}';
@@ -209,8 +211,10 @@ class WidgetSyncService {
       final durationMs = player.duration.inMilliseconds;
       final liked = song != null && auth.isLiked(song);
       final positionMs = player.position.inMilliseconds;
-      final clampedPos =
-          positionMs.clamp(0, durationMs > 0 ? durationMs : positionMs);
+      final clampedPos = positionMs.clamp(
+        0,
+        durationMs > 0 ? durationMs : positionMs,
+      );
       final signature = _stateSignature(song, durationMs, liked);
       final positionThreshold = player.isPlaying ? 3000 : 500;
       if (!forced &&
@@ -402,8 +406,6 @@ class WidgetSyncService {
   void _deleteOldCover({required String except}) {
     final old = _coverPath;
     if (!_ownsCoverFile || old == null || old == except) return;
-    unawaited(
-      File(old).delete().then<void>((_) {}, onError: (_) {}),
-    );
+    unawaited(File(old).delete().then<void>((_) {}, onError: (_) {}));
   }
 }

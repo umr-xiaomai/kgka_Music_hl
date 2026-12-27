@@ -27,5 +27,6 @@ class IdlePlayer extends Fake implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {}
 }

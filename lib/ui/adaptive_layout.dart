@@ -51,7 +51,8 @@ class AdaptiveLayout {
   /// 是否为超宽屏（宽高比 ≥ 2.5 或宽度 ≥ 1600dp）。
   static bool isUltraWide(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    return size.width >= 1600 || (size.height > 0 && size.width / size.height >= 2.5);
+    return size.width >= 1600 ||
+        (size.height > 0 && size.width / size.height >= 2.5);
   }
 
   /// 根据屏幕宽度计算内容区域的最大宽度。
@@ -94,11 +95,7 @@ class AdaptiveLayout {
 ///
 /// 已取消最大宽度限制，所有屏幕均铺满显示。
 class AdaptiveContentPadding extends StatelessWidget {
-  const AdaptiveContentPadding({
-    super.key,
-    required this.child,
-    this.maxWidth,
-  });
+  const AdaptiveContentPadding({super.key, required this.child, this.maxWidth});
 
   final Widget child;
   final double? maxWidth;

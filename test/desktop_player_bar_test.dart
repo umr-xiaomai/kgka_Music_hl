@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -30,10 +31,15 @@ import 'package:kgka_music_hl/ui/pages/desktop_lyrics_settings_page.dart';
 import 'package:kgka_music_hl/ui/pages/local_songs_page.dart';
 import 'package:kgka_music_hl/ui/pages/player_page.dart';
 import 'package:kgka_music_hl/ui/pages/settings_page.dart';
+import 'package:kgka_music_hl/ui/widgets/blurred_lyric_view.dart';
 import 'package:kgka_music_hl/ui/widgets/desktop_player_bar.dart';
 import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/json_response.dart';
+import 'support/no_disk_store.dart';
+import 'support/playback.dart';
 
 class _FakeSession extends Fake implements AudioSession {
   @override
@@ -232,7 +238,15 @@ void main() {
             return true;
           }
 
-          visit(tester.binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!);
+          visit(
+            tester
+                .binding
+                .renderViews
+                .first
+                .owner!
+                .semanticsOwner!
+                .rootSemanticsNode!,
+          );
           expect(children.difference(parents), isEmpty, reason: '浮层节点缺少读屏父节点');
         }
 
@@ -297,6 +311,327 @@ void main() {
       }
     });
   }
+
+  const landscape = Size(1080, 720);
+  const portrait = Size(800, 960);
+
+  Future<PlaybackRig> pumpDesktop(WidgetTester tester) async {
+    tester.view.physicalSize = landscape;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/song/url') {
+          return jsonResponse({
+            'url': ['https://audio.invalid/test.flac'],
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    final cache = CacheService(store: NoDiskStore());
+    final auth = AuthController(api, cache)..isRestoring = false;
+    final theme = ThemeController();
+    final service = DownloadService();
+    final downloads = DownloadController(service, api);
+    final local = LocalMusicController(autoInit: false);
+    addTearDown(auth.dispose);
+    addTearDown(theme.dispose);
+    addTearDown(service.dispose);
+    addTearDown(downloads.dispose);
+    addTearDown(local.dispose);
+    await theme.setCarModeEnabled(false);
+    final rig = PlaybackRig(api);
+    try {
+      await rig.player.settingsRestored;
+      rig.player.restoreFromServerQueue(const [
+        Song(id: 'a', hash: 'a', title: '歌曲A', artist: '歌手'),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: Toast.navigatorKey,
+          builder: (context, child) => AppShortcutScope(
+            navigatorKey: Toast.navigatorKey,
+            player: rig.player,
+            onEscape: AppEvents.requestEscape,
+            child: child!,
+          ),
+          home: AppShell(
+            api: api,
+            auth: auth,
+            player: rig.player,
+            theme: theme,
+            downloads: downloads,
+            cache: cache,
+            localMusic: local,
+          ),
+        ),
+      );
+      await tester.pump();
+      return rig;
+    } catch (_) {
+      await rig.dispose();
+      rethrow;
+    }
+  }
+
+  testWidgets('桌面键盘展开播放器，改窗后队列弹窗隔离焦点并返回原按钮', (tester) async {
+    final rig = await pumpDesktop(tester);
+    Future<void> key(LogicalKeyboardKey key, {bool shift = false}) async {
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+    }
+
+    T? focusedInside<T extends Widget>() =>
+        primaryFocus?.context?.findAncestorWidgetOfExactType<T>();
+    String? button() => focusedInside<IconButton>()?.tooltip;
+    Future<void> tabTo(String tooltip) async {
+      final visited = <FocusNode?>{};
+      while (button() != tooltip && visited.add(primaryFocus)) {
+        await key(LogicalKeyboardKey.tab);
+      }
+      expect(button(), tooltip);
+    }
+
+    try {
+      await tabTo('全屏歌词');
+      expect(focusedInside<DesktopPlayerBar>(), isNotNull);
+      final opener = primaryFocus;
+      await key(LogicalKeyboardKey.tab, shift: true);
+      expect(button(), '下一首');
+      await key(LogicalKeyboardKey.tab);
+      expect(primaryFocus, same(opener));
+      await key(LogicalKeyboardKey.enter);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(focusedInside<PlayerPage>(), isNotNull);
+      await key(LogicalKeyboardKey.escape);
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(primaryFocus, same(opener));
+
+      await key(LogicalKeyboardKey.enter);
+      expect(focusedInside<PlayerPage>(), isNotNull);
+      for (final size in [portrait, landscape]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(find.byType(PlayerPage), findsOneWidget);
+      }
+      await key(LogicalKeyboardKey.tab);
+      expect(focusedInside<PlayerPage>(), isNotNull);
+      await tabTo('播放列表');
+      expect(focusedInside<PlayerPage>(), isNotNull);
+      final queueOpener = primaryFocus;
+      await key(LogicalKeyboardKey.enter);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      await key(LogicalKeyboardKey.tab);
+      expect(button(), '定位到当前歌曲');
+      final first = primaryFocus;
+      for (final size in [const Size(920, 690), landscape]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(primaryFocus, same(first));
+        // 从首项反向跨过弹窗边界，再正向返回，不能落到底层播控。
+        await key(LogicalKeyboardKey.tab, shift: true);
+        expect(focusedInside<BottomSheet>(), isNotNull);
+        expect(primaryFocus, isNot(same(first)));
+        await key(LogicalKeyboardKey.tab);
+        expect(primaryFocus, same(first));
+      }
+      await key(LogicalKeyboardKey.escape);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(primaryFocus, same(queueOpener));
+      expect(focusedInside<PlayerPage>(), isNotNull);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.byType(BottomSheet), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await rig.dispose();
+      await tester.pump(const Duration(seconds: 3));
+    }
+  }, variant: TargetPlatformVariant.desktop());
+
+  testWidgets('从桌面播放栏展开并切换横竖窗口后仍可用语义操作播放器', (tester) async {
+    final rig = await pumpDesktop(tester);
+    try {
+      await tester.tap(find.byTooltip('全屏歌词'));
+
+      // 横向返回键的 Tooltip 和实际执行点击的按钮分属父子语义节点。
+      FinderBase<SemanticsNode> control(String tooltip) =>
+          find.semantics.descendant(
+            of: find.semantics.byPredicate((node) => node.tooltip == tooltip),
+            matching: find.semantics.byAction(SemanticsAction.tap),
+            matchRoot: true,
+          );
+      FinderBase<SemanticsNode> reachable(String name) {
+        final button = control(name);
+        expect(
+          button,
+          findsOne,
+          reason: '${tester.view.physicalSize} 缺少「$name」',
+        );
+        expect(
+          tester.semantics.simulatedAccessibilityTraversal(),
+          contains(button.evaluate().single),
+          reason: '无法遍历到「$name」',
+        );
+        return button;
+      }
+
+      void tapControl(String name) => tester.semantics.tap(reachable(name));
+
+      for (final size in [landscape, portrait, landscape]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(find.byType(PlayerPage), findsOneWidget);
+        expect(control('全屏歌词'), findsNothing);
+        expect(rig.player.lyrics, isEmpty);
+        for (final name in ['返回', '上一首', '播放', '下一首', '音量 100%', '播放列表']) {
+          reachable(name);
+        }
+      }
+
+      tapControl('播放');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(rig.audio.playing, isTrue);
+
+      rig.player.lyrics = const [
+        LyricLine(time: Duration.zero, text: '第一句'),
+        LyricLine(time: Duration(seconds: 3), text: '第二句'),
+      ];
+      rig.player.notifyListeners();
+      await tester.pump();
+      final prefs = await SharedPreferences.getInstance();
+      tapControl('放大歌词');
+      await tester.pump();
+      expect(prefs.getDouble('settings.lyric_scale'), 1.1);
+      tapControl('缩小歌词');
+      await tester.pump();
+      expect(prefs.getDouble('settings.lyric_scale'), 1.0);
+
+      // 加长歌词以便实际拖动，先让播放进度跨句，再在浏览时操作播控。
+      rig.player.lyrics = [
+        rig.player.lyrics.first,
+        const LyricLine(
+          time: Duration(seconds: 3),
+          text: '第二句',
+          words: [
+            LyricWord(
+              time: Duration(seconds: 3),
+              duration: Duration(seconds: 1),
+              text: '第二',
+            ),
+            LyricWord(
+              time: Duration(seconds: 4),
+              duration: Duration(seconds: 2),
+              text: '句',
+            ),
+          ],
+        ),
+        for (var i = 2; i < 32; i++)
+          LyricLine(
+            time: Duration(seconds: i * 3),
+            text: '第 $i 句',
+          ),
+      ];
+      rig.player.notifyListeners();
+      await tester.pump();
+      final mac = defaultTargetPlatform == TargetPlatform.macOS;
+      final panel = find.byType(mac ? BlurredLyricView : LyricView);
+      // 自绘歌词本身可能没有文字节点，另核对绘制区域仍在局部隔离内。
+      void expectIsolated(Finder view) {
+        expect(
+          find.ancestor(
+            of: view,
+            matching: find.byWidgetPredicate(
+              (w) => w is ExcludeSemantics && w.excluding,
+            ),
+          ),
+          findsWidgets,
+        );
+      }
+
+      expectIsolated(panel);
+      final controller = mac
+          ? tester.widget<BlurredLyricView>(panel).controller
+          : tester.widget<LyricView>(panel).controller;
+      expect(controller.activeIndexNotifiter.value, 0);
+      rig.audio.emitPosition(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.activeIndexNotifiter.value, 1);
+      final lyric = find.semantics.byLabel(RegExp('第.*句'));
+      if (mac) {
+        expect(find.semantics.byLabel('当前歌词：第二句'), findsOne);
+      } else {
+        expect(lyric, findsNothing);
+      }
+      await tester.drag(panel, const Offset(0, -240));
+      await tester.pump();
+      expect(controller.isSelectingNotifier.value, isTrue);
+      expect(controller.selectedIndexNotifier.value, greaterThan(1));
+      if (mac) {
+        expect(find.semantics.byLabel(RegExp('^已定位歌词：')), findsOne);
+      } else {
+        expect(lyric, findsNothing);
+      }
+      tapControl('暂停');
+      await tester.pumpAndSettle();
+      expect(rig.audio.playing, isFalse);
+
+      tester.view.physicalSize = portrait;
+      await tester.pumpAndSettle();
+      final preview = find.text('第 2 句');
+      expect(preview, findsOneWidget);
+      expectIsolated(preview);
+      expect(find.semantics.byLabel('第 2 句'), findsNothing);
+      await tester.drag(find.byType(PageView), const Offset(-640, 0));
+      await tester.pumpAndSettle();
+      final portraitLyrics = find.byType(BlurredLyricView).hitTestable();
+      expect(portraitLyrics, findsOneWidget);
+      expectIsolated(portraitLyrics);
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        expect(lyric, findsNothing);
+      } else {
+        expect(find.semantics.byLabel('当前歌词：第二句'), findsOne);
+      }
+      tester.view.physicalSize = landscape;
+      await tester.pumpAndSettle();
+      reachable('播放');
+      tapControl('音量 100%');
+      await tester.pumpAndSettle();
+      tapControl('静音');
+      await tester.pumpAndSettle();
+      expect(rig.audio.volume, 0);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(control('音量 0%'), findsOne);
+
+      tapControl('播放列表');
+      await tester.pumpAndSettle();
+      expect(find.text('播放队列'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      tapControl('返回');
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.byTooltip('全屏歌词').hitTestable(), findsOneWidget);
+      tapControl('全屏歌词');
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsOneWidget);
+      tapControl('返回');
+      await tester.pumpAndSettle();
+      reachable('全屏歌词');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await rig.dispose();
+      await tester.pump(const Duration(seconds: 3));
+    }
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets(
     'DesktopPlayerBar renders controls, mute, and queue toggle on macOS',

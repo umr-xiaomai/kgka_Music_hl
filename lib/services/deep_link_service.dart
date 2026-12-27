@@ -54,19 +54,22 @@ class DeepLinkService {
 
     // 检查冷启动传入的初始链接
     unawaited(
-      _channel.invokeMethod<String>('getInitialLink').then((link) {
-        if (link != null && link.isNotEmpty) {
-          handleLink(
-            link,
-            player: player,
-            api: api,
-            auth: auth,
-            playbackRestored: playbackRestored,
-            onOpenPlayer: onOpenPlayer,
-            onOpenSearch: onOpenSearch,
-          );
-        }
-      }).catchError((_) {}),
+      _channel
+          .invokeMethod<String>('getInitialLink')
+          .then((link) {
+            if (link != null && link.isNotEmpty) {
+              handleLink(
+                link,
+                player: player,
+                api: api,
+                auth: auth,
+                playbackRestored: playbackRestored,
+                onOpenPlayer: onOpenPlayer,
+                onOpenSearch: onOpenSearch,
+              );
+            }
+          })
+          .catchError((_) {}),
     );
   }
 
@@ -93,8 +96,9 @@ class DeepLinkService {
         if (auth != null) {
           if (auth.isRestoring) {
             try {
-              await auth.localCredentialsRestored
-                  .timeout(const Duration(seconds: 5));
+              await auth.localCredentialsRestored.timeout(
+                const Duration(seconds: 5),
+              );
             } catch (_) {}
           }
           if (!auth.isLoggedIn) {
@@ -102,7 +106,11 @@ class DeepLinkService {
             return;
           }
         }
-        final query = params['keyword'] ?? params['song'] ?? params['q'] ?? params['title'];
+        final query =
+            params['keyword'] ??
+            params['song'] ??
+            params['q'] ??
+            params['title'];
         if (query != null && query.trim().isNotEmpty) {
           final songs = await api.searchSongs(query.trim(), pageSize: 10);
           if (songs.isNotEmpty) {

@@ -237,16 +237,20 @@ class _Handler extends Fake implements MusicAudioHandler {
 
   @override
   Song? loadedSong;
+  @override
+  Song? publishedSong;
 
   @override
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     await sourceLoad?.future;
     loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
     audioPlayer.setProcessingState(ProcessingState.ready);
   }
 
@@ -279,7 +283,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     required List<Song> queueSongs,
     required int queueIndex,
     Song? currentSong,
-  }) async {}
+  }) async {
+    if (currentSong != null) publishedSong = currentSong;
+  }
 
   @override
   void detachTransportControls() {}
@@ -292,6 +298,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     String? romanizationText,
     String? fullLyricLrc,
   }) {}
+  @override
+  void cancelPendingPlay() {}
+
   @override
   Future<void> pause({bool userInitiated = true}) async {
     pauseCalls++;
@@ -321,14 +330,15 @@ class _Handler extends Fake implements MusicAudioHandler {
 
   /// controller 内部起播：过闸门、计数，但不触发 transport 回调。
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     final decision = gate?.call(origin);
     if (decision != null && decision != PlayDecision.allow) {
-      return;
+      return false;
     }
     automaticPlays++;
     audioPlayer.setPlaying(true);
     await pendingPlay?.future;
+    return audioPlayer.playing;
   }
 
   @override
@@ -358,6 +368,8 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
   @override
   bool get canStartAutomatically => true;
   @override
+  bool get isRecognitionActive => false;
+  @override
   bool get isPlaying => false;
   @override
   bool get isPersonalFmActive => false;
@@ -378,6 +390,7 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     requestedSong = song;
     requestedQueue = queue;
@@ -875,6 +888,60 @@ void _timedCases(TargetPlatform platform) {
       expect(handler.audioPlayer.playing, isTrue);
       expect(handler.automaticPlays, 1);
     });
+
+    for (final (first, resume, connect, unplug) in const [
+      (PauseCause.user, false, false, false),
+      (PauseCause.user, true, false, false),
+      (PauseCause.disconnect, false, true, false),
+      (PauseCause.disconnect, true, true, true),
+    ]) {
+      final order = first == PauseCause.user ? 'pause→noisy' : 'noisy→pause';
+      timedTest('$order 重连第 299ms 恢复=$resume、自播=$connect、再拔出=$unplug', (
+        tester,
+      ) async {
+        session.currentDevices = {
+          AudioDevice(
+            id: 'wired',
+            name: '有线耳机',
+            isInput: false,
+            isOutput: true,
+            // ignore: experimental_member_use
+            type: AudioDeviceType.wiredHeadphones,
+          ),
+        };
+        await tester.pump();
+        handler.audioPlayer.setPlaying(true);
+        await player.setAutoPlayOnDeviceConnected(true);
+
+        // 系统补发的 pause 可能在 noisy 前或后，媒体键均不得在扬声器上起播。
+        if (first == PauseCause.user) await handler.pause();
+        session.currentDevices = {};
+        session.noisy.add(null);
+        await tester.pump();
+        if (first == PauseCause.disconnect) await handler.pause();
+        await handler.play();
+        expect(handler.audioPlayer.playing, isFalse);
+        expect(handler.automaticPlays, 0);
+        expect(await PlayerController.isPausedByDisconnect(), isTrue);
+
+        session.addBluetoothMediaDevice();
+        await tester.pump(const Duration(milliseconds: 250)); // 路由确认
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(handler.automaticPlays, 0);
+        expect(await PlayerController.isPausedByDisconnect(), isTrue);
+        await player.setAutoResumeAfterInterruption(resume);
+        await player.setAutoPlayOnDeviceConnected(connect);
+        if (unplug) {
+          session.currentDevices = {};
+          session.noisy.add(null);
+        }
+        await tester.pump(const Duration(milliseconds: 1));
+        final shouldPlay = !unplug && (resume || connect);
+        expect(handler.audioPlayer.playing, shouldPlay);
+        expect(handler.automaticPlays, shouldPlay ? 1 : 0);
+        expect(await PlayerController.isPausedByDisconnect(), !shouldPlay);
+      });
+    }
 
     // 重建会话前停掉旧监听，保留上一次的偏好和断连标记。
     Future<void> restartWithSavedSettings({bool bluetooth = false}) async {

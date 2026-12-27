@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
@@ -61,10 +62,8 @@ class PlayerRouteSemantics extends StatelessWidget {
     return AnimatedBuilder(
       animation: animation,
       child: scope,
-      builder: (context, child) => ExcludeSemantics(
-        excluding: !animation.isCompleted,
-        child: child,
-      ),
+      builder: (context, child) =>
+          ExcludeSemantics(excluding: !animation.isCompleted, child: child),
     );
   }
 }
@@ -293,6 +292,8 @@ class _PlayerBody extends StatefulWidget {
 
 enum _DismissState { open, dragging, settling, closing }
 
+enum _RawDragAxis { none, horizontal, vertical }
+
 /// 网格操作项的音质副标题：一行内同时表达设置档位与服务端真实回传档位。
 ///
 /// 网格副标题只有一行，不能照搬横屏列表版的「请求 X，实际 Y」；
@@ -327,14 +328,22 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
   static const _queuePage = 2;
 
   final _pageController = PageController();
-  final _returnSnapshot = MacosSystemService.isMacOS ? SnapshotController() : null;
-  var _page = 0;
-  var _pageScrolling = false;
+  final _returnSnapshot = MacosSystemService.isMacOS
+      ? SnapshotController()
+      : null;
+  final _posterVisible = ValueNotifier(true);
+  final _lyricsVisible = ValueNotifier(false);
+  final _mountLyrics = ValueNotifier(false);
+  final _mountQueue = ValueNotifier(false);
+  final _lyricPreferences = SharedPreferences.getInstance();
+  bool _returningToCover = false;
   bool? _lastSystemUiLandscape;
   _DismissState _dismissState = _DismissState.open;
   double? _dragFraction;
-
-  bool get _lyricPageVisible => _page == _lyricPage || _pageScrolling;
+  double _dragDistance = 0;
+  final _activePointers = <int>{};
+  ({PointerDownEvent down, VelocityTracker velocity})? _rawPointer;
+  _RawDragAxis _rawDragAxis = _RawDragAxis.none;
 
   @override
   void initState() {
@@ -362,6 +371,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
       // 系统返回或关闭按钮已开始收起，立刻作废手势，防止旧拖动写回进度或二次关闭。
       _dismissState = _DismissState.closing;
       _dragFraction = null;
+      _dragDistance = 0;
     } else if (status == AnimationStatus.completed) {
       if (_dismissState != _DismissState.dragging) {
         _dismissState = _DismissState.open;
@@ -371,6 +381,12 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
 
   @override
   void didChangeMetrics() {
+    // Android 下拉时也会发出同尺寸的窗口通知。只有布局尺寸变化才中断手势。
+    final view = View.of(context);
+    final size = view.physicalSize / view.devicePixelRatio;
+    if (size == MediaQuery.sizeOf(context)) return;
+    _activePointers.clear();
+    _resetRawPointer();
     if (_dismissState == _DismissState.dragging ||
         _dismissState == _DismissState.settling) {
       _restoreOpenImmediately();
@@ -379,6 +395,7 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
 
   void _restoreOpenImmediately() {
     _dragFraction = null;
+    _dragDistance = 0;
     final transition = widget.transition;
     if (transition == null) {
       _dismissState = _DismissState.open;
@@ -399,11 +416,13 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
     if (_dismissState == _DismissState.closing) return;
     _dismissState = _DismissState.closing;
     _dragFraction = null;
+    _dragDistance = 0;
     widget.onClose();
   }
 
   void _goToPage(int page) {
     if (!_pageController.hasClients) return;
+    if (page == _queuePage) _mountQueue.value = true;
     unawaited(
       _pageController.animateToPage(
         page,
@@ -422,6 +441,10 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
       _restoreOpenImmediately();
     }
     _pageController.dispose();
+    _posterVisible.dispose();
+    _lyricsVisible.dispose();
+    _mountLyrics.dispose();
+    _mountQueue.dispose();
     _returnSnapshot?.dispose();
     super.dispose();
   }
@@ -460,31 +483,131 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
       }
       return content;
     }
-    final canDrag =
-        _page == _posterPage &&
-        !_pageScrolling &&
-        _dismissState != _DismissState.closing;
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: canDrag ? _startDrag : null,
-      onVerticalDragUpdate: canDrag ? _updateDrag : null,
-      onVerticalDragEnd: canDrag ? _endDrag : null,
-      onVerticalDragCancel: canDrag ? _cancelDrag : null,
+      onPointerDown: _handleRawPointerDown,
+      onPointerMove: _handleRawPointerMove,
+      onPointerUp: _finishRawPointer,
+      onPointerCancel: _finishRawPointer,
       child: content,
     );
   }
 
-  void _startDrag(DragStartDetails details) {
-    if (_dismissState != _DismissState.open) return;
-    final transition = widget.transition;
-    if (transition != null && !transition.isCompleted) return;
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) return;
-    _dismissState = _DismissState.dragging;
-    _dragFraction = 0;
+  void _handleRawPointerDown(PointerDownEvent event) {
+    // 第二指落下即取消下拉，所有手指离开后才接收下一次单指手势。
+    _activePointers.add(event.pointer);
+    if (_activePointers.length > 1) {
+      _cancelDrag();
+      _resetRawPointer();
+      return;
+    }
+    if (event.buttons != kPrimaryButton || !_pageController.hasClients) return;
+    // 按落指时的页判断。空白处的 PageView 可能在越过 slop 前就开始横移。
+    final page = _pageController.page;
+    if (page == null || page.round() != _posterPage) return;
+    if (page > 0) {
+      if (!_returningToCover) return;
+      // 与 PageView 的当前页判定一致，但仍露出的歌词部分只用于滚动歌词。
+      final position = _pageController.position;
+      final x = event.localPosition.dx - MediaQuery.paddingOf(context).left;
+      final onLyrics = position.axisDirection == AxisDirection.right
+          ? x >= position.viewportDimension - position.pixels
+          : x < position.pixels;
+      if (onLyrics) return;
+    }
+    _rawPointer = (
+      down: event,
+      velocity: VelocityTracker.withKind(event.kind)
+        ..addPosition(event.timeStamp, event.position),
+    );
   }
 
-  void _updateDrag(DragUpdateDetails details) {
+  void _handleRawPointerMove(PointerMoveEvent event) {
+    final raw = _rawPointer;
+    if (raw == null ||
+        raw.down.pointer != event.pointer ||
+        _rawDragAxis == _RawDragAxis.horizontal) {
+      return;
+    }
+    raw.velocity.addPosition(event.timeStamp, event.position);
+    if (_rawDragAxis == _RawDragAxis.none) {
+      final offset = event.position - raw.down.position;
+      final slop = computeHitSlop(
+        event.kind,
+        MediaQuery.gestureSettingsOf(context),
+      );
+      if (offset.distance < slop) return;
+      _rawDragAxis = offset.dy.abs() > offset.dx.abs()
+          ? _RawDragAxis.vertical
+          : _RawDragAxis.horizontal;
+      if (_rawDragAxis == _RawDragAxis.vertical) _startDrag();
+      return;
+    }
+    if (_dismissState == _DismissState.dragging) {
+      _stopPageDrag();
+      _updateDrag(event.delta.dy);
+    }
+  }
+
+  void _finishRawPointer(PointerEvent event) {
+    _activePointers.remove(event.pointer);
+    final raw = _rawPointer;
+    if (raw == null || raw.down.pointer != event.pointer) return;
+    _resetRawPointer();
+    if (_dismissState == _DismissState.dragging) {
+      if (event is PointerUpEvent) {
+        _stopPageDrag();
+        _endDrag(raw.velocity.getVelocity().pixelsPerSecond.dy);
+      } else {
+        _cancelDrag();
+      }
+    }
+  }
+
+  void _resetRawPointer() {
+    _rawPointer = null;
+    _rawDragAxis = _RawDragAxis.none;
+  }
+
+  // Listener 不参与手势竞技场。封面点击被判定为拖动后，PageView 仍可能
+  // 拿到横拖。下一次移动或松手前终止它，避免同时横移或松手后惯性翻页。
+  void _stopPageDrag() {
+    if (!_pageController.hasClients) return;
+    final position = _pageController.position;
+    if (position.isScrollingNotifier.value || position.pixels != 0) {
+      _pageController.jumpToPage(_posterPage);
+    }
+  }
+
+  void _startDrag() {
+    final transition = widget.transition;
+    final canInterruptEntry =
+        transition != null &&
+        transition.status == AnimationStatus.forward &&
+        transition.value > 0 &&
+        transition.value < 1;
+    if (_dismissState != _DismissState.open && !canInterruptEntry) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+
+    var visualFraction = 0.0;
+    if (transition != null) {
+      if (canInterruptEntry) {
+        // 竖屏入场使用 Curves.decelerate。当前视觉下移量为 (1 - t)²，
+        // 停止动画后以该实际位置作为本次手势的起点，避免接管时跳动。
+        visualFraction = math.pow(1 - transition.value, 2).toDouble();
+        transition.stop(canceled: false);
+      } else if (!transition.isCompleted) {
+        return;
+      }
+    }
+    _stopPageDrag();
+    _dismissState = _DismissState.dragging;
+    _dragFraction = visualFraction.clamp(0.0, 1.0);
+    _dragDistance = 0;
+  }
+
+  void _updateDrag(double dy) {
     if (_dismissState != _DismissState.dragging || _dragFraction == null) {
       return;
     }
@@ -496,10 +619,10 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
       _dragFraction = null;
       return;
     }
-    final fraction =
-        (_dragFraction! + details.delta.dy / MediaQuery.sizeOf(context).height)
-            .clamp(0.0, 1.0);
+    final fraction = (_dragFraction! + dy / MediaQuery.sizeOf(context).height)
+        .clamp(0.0, 1.0);
     _dragFraction = fraction;
+    _dragDistance += dy;
     // decelerate 的剩余位移为 (1-t)²，反算进度让位移严格跟手。
     // 未松手前不让路由进入 dismissed 状态。
     transition?.value = math.max(.001, 1 - math.sqrt(fraction));
@@ -507,7 +630,9 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
 
   void _cancelDrag() {
     if (_dismissState != _DismissState.dragging) return;
+    _stopPageDrag();
     _dragFraction = null;
+    _dragDistance = 0;
     final transition = widget.transition;
     if (transition == null) {
       _dismissState = _DismissState.open;
@@ -530,15 +655,16 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
     });
   }
 
-  void _endDrag(DragEndDetails details) {
+  void _endDrag(double velocity) {
     if (_dismissState != _DismissState.dragging) return;
     final fraction = _dragFraction;
     if (fraction == null) {
       _dismissState = _DismissState.open;
       return;
     }
-    final velocity = details.primaryVelocity ?? 0;
-    if (fraction >= .18 || (fraction > .025 && velocity > 750)) {
+    final addedFraction = (_dragDistance / MediaQuery.sizeOf(context).height)
+        .clamp(0.0, 1.0);
+    if (addedFraction >= .18 || (addedFraction > .025 && velocity > 750)) {
       _requestClose();
     } else {
       _cancelDrag();
@@ -583,59 +709,87 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
                     ),
                   Expanded(
                     child: isSplitLayout
-                        ? ExcludeSemantics(
-                            excluding:
-                                !kIsWeb &&
-                                defaultTargetPlatform == TargetPlatform.windows,
-                            child: _LandscapePlayerContent(
-                              player: widget.player,
-                              auth: widget.auth,
-                              song: widget.song,
-                              onClose: _requestClose,
-                              onQueue: widget.onQueue,
-                              onArtistTap: _openArtist,
-                            ),
+                        ? _LandscapePlayerContent(
+                            player: widget.player,
+                            auth: widget.auth,
+                            song: widget.song,
+                            onClose: _requestClose,
+                            onQueue: widget.onQueue,
+                            onArtistTap: _openArtist,
                           )
                         : NotificationListener<ScrollNotification>(
                             onNotification: _handlePageScrollNotification,
                             child: PageView(
                               controller: _pageController,
                               allowImplicitScrolling: true,
-                              onPageChanged: (value) =>
-                                  _setPageState(page: value),
+                              onPageChanged: (page) =>
+                                  _showPagesThrough(page.toDouble()),
                               children: [
-                                _PosterPlayerPage(
+                                ValueListenableBuilder<bool>(
                                   key: const PageStorageKey(
                                     'poster-player-page',
                                   ),
-                                  player: widget.player,
-                                  song: widget.song,
-                                  onQueue: () => _goToPage(_queuePage),
-                                  isPageVisible:
-                                      _page == _posterPage || _pageScrolling,
-                                  isWatch: isWatch,
+                                  valueListenable: _posterVisible,
+                                  builder: (context, visible, _) =>
+                                      _PosterPlayerPage(
+                                        key: const PageStorageKey(
+                                          'poster-player-page-content',
+                                        ),
+                                        player: widget.player,
+                                        song: widget.song,
+                                        onQueue: () => _goToPage(_queuePage),
+                                        isPageVisible: visible,
+                                        isWatch: isWatch,
+                                      ),
                                 ),
-                                _LyricPlayerPage(
+                                FutureBuilder<SharedPreferences>(
                                   key: const PageStorageKey(
                                     'lyric-player-page',
                                   ),
-                                  player: widget.player,
-                                  song: widget.song,
-                                  isPageVisible: _lyricPageVisible,
-                                  isWatch: isWatch,
-                                ),
-                                Theme(
-                                  data: ThemeData.dark(useMaterial3: true),
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    child: PlayerQueueView(
-                                      key: const PageStorageKey(
-                                        'player-queue-page',
+                                  future: _lyricPreferences,
+                                  builder: (context, snapshot) =>
+                                      ValueListenableBuilder(
+                                        valueListenable: _mountLyrics,
+                                        builder: (context, mount, _) {
+                                          if (!mount ||
+                                              snapshot.connectionState !=
+                                                  ConnectionState.done) {
+                                            return const SizedBox.expand();
+                                          }
+                                          return ValueListenableBuilder<bool>(
+                                            valueListenable: _lyricsVisible,
+                                            builder: (context, visible, _) =>
+                                                _LyricPlayerPage(
+                                                  key: const PageStorageKey(
+                                                    'lyric-player-page-content',
+                                                  ),
+                                                  player: widget.player,
+                                                  song: widget.song,
+                                                  isPageVisible: visible,
+                                                  isWatch: isWatch,
+                                                ),
+                                          );
+                                        },
                                       ),
-                                      player: widget.player,
-                                      auth: widget.auth,
-                                    ),
+                                ),
+                                ValueListenableBuilder(
+                                  key: const PageStorageKey(
+                                    'player-queue-page',
                                   ),
+                                  valueListenable: _mountQueue,
+                                  builder: (context, mount, _) {
+                                    if (!mount) return const SizedBox.expand();
+                                    return Theme(
+                                      data: ThemeData.dark(useMaterial3: true),
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        child: PlayerQueueView(
+                                          player: widget.player,
+                                          auth: widget.auth,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -673,27 +827,23 @@ class _PlayerBodyState extends State<_PlayerBody> with WidgetsBindingObserver {
       return false;
     }
 
-    if (notification is ScrollStartNotification) {
-      _cancelDrag();
-      _setPageState(scrolling: true);
-    } else if (notification is ScrollEndNotification) {
-      _setPageState(scrolling: false);
+    if (notification is ScrollUpdateNotification) {
+      _returningToCover = (notification.scrollDelta ?? 0) < 0;
+      final page = _pageController.page;
+      if (page == null) return false;
+      _showPagesThrough(page);
+      final posterVisible = page < _lyricPage;
+      final lyricsVisible = page > _posterPage && page < _queuePage;
+      _posterVisible.value = posterVisible;
+      _lyricsVisible.value = lyricsVisible;
     }
     return false;
   }
 
-  void _setPageState({int? page, bool? scrolling}) {
-    final nextPage = page ?? _page;
-    final nextScrolling = scrolling ?? _pageScrolling;
-
-    if (nextPage == _page && nextScrolling == _pageScrolling) {
-      return;
-    }
-
-    setState(() {
-      _page = nextPage;
-      _pageScrolling = nextScrolling;
-    });
+  // PageView 会预取相邻一页。横滑只唤醒即将露出的内容，不重建整个播放器。
+  void _showPagesThrough(double page) {
+    if (page > _posterPage + .05) _mountLyrics.value = true;
+    if (page > _lyricPage + .05) _mountQueue.value = true;
   }
 
   Future<void> _openArtist(Song song) async {
@@ -1659,8 +1809,10 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
     final lyricsChanged =
         !identical(incoming, _loadedLyrics) &&
         !listEquals(incoming, _loadedLyrics);
-    final changed = lyricsChanged || _lastPreparing != widget.player.isPreparing;
-    if (changed || (_useBlurredLandscapeView && _playing != widget.player.isPlaying)) {
+    final changed =
+        lyricsChanged || _lastPreparing != widget.player.isPreparing;
+    if (changed ||
+        (_useBlurredLandscapeView && _playing != widget.player.isPlaying)) {
       setState(() {
         _playing = widget.player.isPlaying;
         if (changed) {
@@ -1708,7 +1860,8 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
         _loadedLyrics.isNotEmpty &&
         !widget.player.isScrubbing &&
         // 浏览歌词时只固定视口，实际播放行和逐字高亮继续按音频时间更新。
-        (_useBlurredLandscapeView || !_lyricController.isSelectingNotifier.value);
+        (_useBlurredLandscapeView ||
+            !_lyricController.isSelectingNotifier.value);
     if (shouldTick && !_ticker.isActive) {
       _ticker.start();
     } else if (!shouldTick && _ticker.isActive) {
@@ -3039,7 +3192,11 @@ class _LyricViewportState extends State<_LyricViewport>
     );
   }
 
-  Widget _buildLyrics(BuildContext context, List<LyricLine> lyrics, double inset) {
+  Widget _buildLyrics(
+    BuildContext context,
+    List<LyricLine> lyrics,
+    double inset,
+  ) {
     final scale = widget.lyricScale;
     // 手表等极小屏上再乘一个基础缩小系数，避免一行歌词占满整屏。
     final baseScale = widget.compact ? .58 : 1.0;
@@ -3413,8 +3570,9 @@ class _KaraokeLineViewState extends State<_KaraokeLineView> {
   void _rebuildLayout() {
     _textPainter?.dispose();
     _highlightPainter?.dispose();
-    final layoutWidth =
-        widget.maxLines == 1 ? double.infinity : widget.maxWidth;
+    final layoutWidth = widget.maxLines == 1
+        ? double.infinity
+        : widget.maxWidth;
     final basePainter = TextPainter(
       text: TextSpan(
         text: widget.line.text,
@@ -3525,9 +3683,7 @@ class _KaraokeLinePainter extends CustomPainter {
       textPainter.paint(canvas, Offset.zero);
       if (minLeft < maxRight) {
         canvas.save();
-        canvas.clipRect(
-          Rect.fromLTRB(minLeft, 0, maxRight, size.height),
-        );
+        canvas.clipRect(Rect.fromLTRB(minLeft, 0, maxRight, size.height));
         highlightPainter.paint(canvas, Offset.zero);
         canvas.restore();
       }
@@ -3686,7 +3842,9 @@ class _ProgressState extends State<_Progress> {
       inactiveTrackColor: bright
           ? Colors.white.withValues(alpha: .20)
           : Theme.of(context).colorScheme.surfaceContainerHighest,
-      thumbColor: bright ? Colors.white : Theme.of(context).colorScheme.onSurface,
+      thumbColor: bright
+          ? Colors.white
+          : Theme.of(context).colorScheme.onSurface,
     );
 
     // 外层仅订阅歌曲时长与高潮点（每首歌变化一次），避免 5Hz 进度推进反复触发
@@ -3708,9 +3866,7 @@ class _ProgressState extends State<_Progress> {
               ? 1.0
               : meta.duration.inMilliseconds.toDouble();
           final climaxFraction =
-              meta.climaxMs != null &&
-                  max > 0 &&
-                  meta.climaxMs! <= max.toInt()
+              meta.climaxMs != null && max > 0 && meta.climaxMs! <= max.toInt()
               ? meta.climaxMs! / max
               : null;
 
