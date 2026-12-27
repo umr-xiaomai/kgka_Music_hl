@@ -8,12 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../config/app_config.dart';
 
-enum LogLevel {
-  debug,
-  info,
-  warning,
-  error,
-}
+enum LogLevel { debug, info, warning, error }
 
 class LogStats {
   const LogStats({
@@ -84,6 +79,154 @@ class LogService {
   static const int maxMemoryEntries = 1000;
   static const int maxFileDays = 7;
   static const int maxSingleFileSize = 5 * 1024 * 1024; // 5MB
+  static const String _redactedPlaceholder = '[REDACTED]';
+  static const String _redactedPathSegment = '<redacted>';
+
+  static const String _sensitiveKeyCore =
+      r'[a-z0-9_-]*authorization|'
+      r'[a-z0-9_-]*cookie|'
+      r'[a-z0-9_-]*session[_-]?id|'
+      r'[a-z0-9_-]*token|'
+      r'[a-z0-9_-]*password|'
+      r'[a-z0-9_-]*passwd|'
+      r'(?:[a-z0-9_-]*[_-])?pwd|'
+      r'[a-z0-9_-]*secret|'
+      r'[a-z0-9_-]*api[_-]?key|'
+      r't1|'
+      r'phone|'
+      r'mobile|'
+      r'cellphone|'
+      r'uid|'
+      r'user[_-]?id|'
+      r'dfid';
+  static const String _jsonArrayElement =
+      r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)""";
+
+  static final RegExp _urlUserInfoPattern = RegExp(
+    r'\b((?:https?|wss?)://)([^/\s@?#]+)@',
+    caseSensitive: false,
+  );
+  static final RegExp _jsonDoubleQuotedSensitiveArrayPattern = RegExp(
+    r'("(?:$_sensitiveKeyCore)"\s*:\s*)\[\s*(?:$_jsonArrayElement(?:\s*,\s*$_jsonArrayElement)*)\s*\]'
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore)
+        .replaceAll(r'$_jsonArrayElement', _jsonArrayElement),
+    caseSensitive: false,
+  );
+  static final RegExp _jsonSingleQuotedSensitiveArrayPattern = RegExp(
+    r"""(?<![A-Za-z0-9_])('(?:$_sensitiveKeyCore)'\s*:\s*)\[\s*(?:$_jsonArrayElement(?:\s*,\s*$_jsonArrayElement)*)\s*\]"""
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore)
+        .replaceAll(r'$_jsonArrayElement', _jsonArrayElement),
+    caseSensitive: false,
+  );
+  static final RegExp _jsonDoubleQuotedSensitivePattern = RegExp(
+    r'("(?:$_sensitiveKeyCore)"\s*:\s*)(?:"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\[REDACTED\])'
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore),
+    caseSensitive: false,
+  );
+  static final RegExp _jsonSingleQuotedSensitivePattern = RegExp(
+    r"""(?<![A-Za-z0-9_])('(?:$_sensitiveKeyCore)'\s*:\s*)(?:'(?:\\.|[^'\\])*'|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\[REDACTED\])"""
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore),
+    caseSensitive: false,
+  );
+  static final RegExp _sensitiveHeaderPattern = RegExp(
+    r"""(?<![A-Za-z0-9_'"-])((?:authorization|proxy-authorization|cookie|set-cookie)[\t ]*:[\t ]*)(?![\[{"'\t ])([^,}\]\r\n]+)""",
+    caseSensitive: false,
+  );
+  static final RegExp _sensitiveColonKeyValuePattern = RegExp(
+    r"""(?<![A-Za-z0-9_'"-])((?:$_sensitiveKeyCore)[\t ]*:[\t ]*)(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[(?!REDACTED\])[^\]\r\n]*\]|[^\s,;{}\[\])'"\r\n]+)"""
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore),
+    caseSensitive: false,
+  );
+  static final RegExp _sensitiveKeyValuePattern = RegExp(
+    r"""(?<![A-Za-z0-9_-])((?:$_sensitiveKeyCore)\s*=\s*)(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&;#,'"\)\]}]+)"""
+        .replaceAll(r'$_sensitiveKeyCore', _sensitiveKeyCore),
+    caseSensitive: false,
+  );
+  static final RegExp _standaloneBearerPattern = RegExp(
+    r'\b(Bearer)\s+(?:\[REDACTED\]|[A-Za-z0-9._~+/=-]+)',
+    caseSensitive: false,
+  );
+  static final RegExp _mobilePhonePattern = RegExp(
+    r'(?<![A-Za-z0-9_])(?:\+?86[-\s]?)?1[3-9]\d{9}(?![A-Za-z0-9_])',
+  );
+  static final RegExp _windowsUserPathWithSepPattern = RegExp(
+    r"""([A-Za-z]:\\{1,2}Users\\{1,2})([^\s\\:/\r\n"',;(){}\[\]=]+(?: [^\s\\:/\r\n"',;(){}\[\]=]+){0,2})(\\{1,2})""",
+    caseSensitive: false,
+  );
+  static final RegExp _windowsForwardUserPathWithSepPattern = RegExp(
+    r"""([A-Za-z]:/Users/)([^\s\\:/\r\n"',;(){}\[\]=]+(?: [^\s\\:/\r\n"',;(){}\[\]=]+){0,2})(/)""",
+    caseSensitive: false,
+  );
+  static final RegExp _windowsUserPathTrailingPattern = RegExp(
+    r"""([A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([^\s\\:/\r\n"',;)}\]]+)""",
+    caseSensitive: false,
+  );
+  static final RegExp _posixUserPathPattern = RegExp(
+    r"""(?<![A-Za-z0-9._-])(/(?:Users|home)/)([^\s/\\'",;)}\]]+)""",
+  );
+
+  /// 对日志与诊断文本执行幂等脱敏。
+  ///
+  /// 覆盖 URL 认证信息、敏感 HTTP 头、JSON/键值凭据字段、独立 11 位中国大陆手机号
+  /// 及本机用户目录名，同时保留曲名、歌词、13 位毫秒时间戳与普通长 ID。
+  static String redact(String text) {
+    if (text.isEmpty) return text;
+    var result = text;
+    result = result.replaceAllMapped(
+      _urlUserInfoPattern,
+      (m) => '${m.group(1)}$_redactedPlaceholder@',
+    );
+    result = result.replaceAllMapped(
+      _jsonDoubleQuotedSensitiveArrayPattern,
+      (m) => '${m.group(1)}["$_redactedPlaceholder"]',
+    );
+    result = result.replaceAllMapped(
+      _jsonSingleQuotedSensitiveArrayPattern,
+      (m) => "${m.group(1)}['$_redactedPlaceholder']",
+    );
+    result = result.replaceAllMapped(
+      _jsonDoubleQuotedSensitivePattern,
+      (m) => '${m.group(1)}"$_redactedPlaceholder"',
+    );
+    result = result.replaceAllMapped(
+      _jsonSingleQuotedSensitivePattern,
+      (m) => "${m.group(1)}'$_redactedPlaceholder'",
+    );
+    result = result.replaceAllMapped(
+      _sensitiveHeaderPattern,
+      (m) => '${m.group(1)}$_redactedPlaceholder',
+    );
+    result = result.replaceAllMapped(
+      _sensitiveColonKeyValuePattern,
+      (m) => '${m.group(1)}$_redactedPlaceholder',
+    );
+    result = result.replaceAllMapped(
+      _sensitiveKeyValuePattern,
+      (m) => '${m.group(1)}$_redactedPlaceholder',
+    );
+    result = result.replaceAllMapped(
+      _standaloneBearerPattern,
+      (m) => '${m.group(1)} $_redactedPlaceholder',
+    );
+    result = result.replaceAll(_mobilePhonePattern, _redactedPlaceholder);
+    result = result.replaceAllMapped(
+      _windowsUserPathWithSepPattern,
+      (m) => '${m.group(1)}$_redactedPathSegment${m.group(3)}',
+    );
+    result = result.replaceAllMapped(
+      _windowsForwardUserPathWithSepPattern,
+      (m) => '${m.group(1)}$_redactedPathSegment${m.group(3)}',
+    );
+    result = result.replaceAllMapped(
+      _windowsUserPathTrailingPattern,
+      (m) => '${m.group(1)}$_redactedPathSegment',
+    );
+    result = result.replaceAllMapped(
+      _posixUserPathPattern,
+      (m) => '${m.group(1)}$_redactedPathSegment',
+    );
+    return result;
+  }
 
   final List<LogEntry> _recentEntries = [];
   final List<String> _pendingWriteBuffer = [];
@@ -152,14 +295,20 @@ class LogService {
     record('=== KA Music Log Session Started (v${AppConfig.appVersion}) ===');
   }
 
+  @visibleForTesting
+  void resetHooksForTesting() {
+    _hooksInstalled = false;
+  }
+
   void _hookGlobalPrintsAndErrors() {
     if (_hooksInstalled) return;
     _hooksInstalled = true;
     final originalDebugPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {
-      originalDebugPrint(message, wrapWidth: wrapWidth);
-      if (message != null && message.isNotEmpty) {
-        _handleCapturedMessage(message);
+      final safeMessage = message == null ? null : redact(message);
+      originalDebugPrint(safeMessage, wrapWidth: wrapWidth);
+      if (safeMessage != null && safeMessage.isNotEmpty) {
+        _handleCapturedMessage(safeMessage);
       }
     };
 
@@ -174,10 +323,7 @@ class LogService {
     };
 
     PlatformDispatcher.instance.onError = (error, stack) {
-      record(
-        '[UncaughtError] $error\n$stack',
-        level: LogLevel.error,
-      );
+      record('[UncaughtError] $error\n$stack', level: LogLevel.error);
       return false;
     };
   }
@@ -196,25 +342,20 @@ class LogService {
   }
 
   /// 记录一条日志。
-  void record(
-    String message, {
-    LogLevel level = LogLevel.info,
-    String? tag,
-  }) {
+  void record(String message, {LogLevel level = LogLevel.info, String? tag}) {
+    final safeMessage = redact(message);
+    final safeTag = tag != null ? redact(tag) : null;
     final entry = LogEntry(
       timestamp: DateTime.now(),
       level: level,
-      message: message,
-      tag: tag,
+      message: safeMessage,
+      tag: safeTag,
     );
 
     // 内存环形缓存
     _recentEntries.add(entry);
     if (_recentEntries.length > maxMemoryEntries) {
-      _recentEntries.removeRange(
-        0,
-        _recentEntries.length - maxMemoryEntries,
-      );
+      _recentEntries.removeRange(0, _recentEntries.length - maxMemoryEntries);
     }
 
     if (!_streamController.isClosed) {
@@ -330,7 +471,9 @@ class LogService {
     final targetName = 'app_$dateStr.log';
 
     if (_currentFile == null || !_currentFile!.path.endsWith(targetName)) {
-      _currentFile = File('${_logDir!.path}${Platform.pathSeparator}$targetName');
+      _currentFile = File(
+        '${_logDir!.path}${Platform.pathSeparator}$targetName',
+      );
       if (!await _currentFile!.exists()) {
         await _currentFile!.create(recursive: true);
         final headerBytes = utf8.encode('${_buildSystemInfoHeader()}\n');
@@ -381,11 +524,14 @@ class LogService {
     buffer.writeln('==================================================');
     buffer.writeln('KA Music Diagnostics Log${isFull ? ' (Full Logs)' : ''}');
     buffer.writeln('App Version : ${AppConfig.appVersion}');
-    buffer.writeln('Base URL    : ${AppConfig.effectiveBaseUrl}');
-    buffer.writeln('OS Platform : ${Platform.operatingSystem} ${Platform.operatingSystemVersion}');
+    buffer.writeln('Base URL    : ${redact(AppConfig.effectiveBaseUrl)}');
+    buffer.writeln(
+      'OS Platform : ${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
+    );
+    buffer.writeln('Redacted: true');
     buffer.writeln('Created At  : ${DateTime.now().toIso8601String()}');
     buffer.writeln('==================================================');
-    return buffer.toString();
+    return redact(buffer.toString());
   }
 
   /// 获取本地日志统计信息（文件数量、总占用大小等）。
@@ -438,12 +584,13 @@ class LogService {
 
     if (_logDir != null && _logDir!.existsSync()) {
       try {
-        final files = _logDir!
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.log'))
-            .toList()
-          ..sort((a, b) => compareLogFileNames(a.path, b.path));
+        final files =
+            _logDir!
+                .listSync()
+                .whereType<File>()
+                .where((f) => f.path.endsWith('.log'))
+                .toList()
+              ..sort((a, b) => compareLogFileNames(a.path, b.path));
 
         if (maxLines != null) {
           // 仅需末尾 maxLines 行时从最新文件倒序读取，凑满即停，避免载入全部历史日志。
@@ -486,7 +633,7 @@ class LogService {
             for (final line in collectedLines.sublist(
               collectedLines.length - maxLines,
             )) {
-              buffer.writeln(line);
+              buffer.writeln(redact(line));
             }
           } else {
             if (truncated) {
@@ -495,7 +642,7 @@ class LogService {
               );
             }
             for (final line in collectedLines) {
-              buffer.writeln(line);
+              buffer.writeln(redact(line));
             }
           }
           return buffer.toString();
@@ -510,7 +657,7 @@ class LogService {
         }
 
         for (final line in collectedLines) {
-          buffer.writeln(line);
+          buffer.writeln(redact(line));
         }
         return buffer.toString();
       } catch (_) {}
@@ -518,7 +665,7 @@ class LogService {
 
     // 若本地文件读取失败，回退到内存缓存
     for (final entry in _recentEntries) {
-      buffer.writeln(entry.format());
+      buffer.writeln(redact(entry.format()));
     }
     return buffer.toString();
   }
@@ -556,14 +703,17 @@ class LogService {
     bool fullLogs = true,
     String? customContent,
   }) async {
-    final text = customContent ?? await exportLogsText(maxLines: fullLogs ? null : 2000);
+    final text = customContent != null
+        ? redact(customContent)
+        : await exportLogsText(maxLines: fullLogs ? null : 2000);
     final fileName = buildExportFileName(
       fullLogs: fullLogs,
       isFiltered: customContent != null,
     );
 
     Directory targetDir;
-    if (customDestinationDir != null && customDestinationDir.trim().isNotEmpty) {
+    if (customDestinationDir != null &&
+        customDestinationDir.trim().isNotEmpty) {
       targetDir = Directory(customDestinationDir.trim());
     } else {
       targetDir = await _resolvePublicExportDirectory();
@@ -573,7 +723,9 @@ class LogService {
       await targetDir.create(recursive: true);
     }
 
-    final exportFile = File('${targetDir.path}${Platform.pathSeparator}$fileName');
+    final exportFile = File(
+      '${targetDir.path}${Platform.pathSeparator}$fileName',
+    );
     await exportFile.writeAsString(text, flush: true);
     return exportFile.path;
   }
@@ -581,7 +733,9 @@ class LogService {
   Future<Directory> _resolvePublicExportDirectory() async {
     if (Platform.isAndroid) {
       try {
-        final publicDownload = Directory('/storage/emulated/0/Download/KA Music/logs');
+        final publicDownload = Directory(
+          '/storage/emulated/0/Download/KA Music/logs',
+        );
         if (!publicDownload.existsSync()) {
           await publicDownload.create(recursive: true);
         }
@@ -598,7 +752,9 @@ class LogService {
     try {
       final downloadsDir = await getDownloadsDirectory();
       if (downloadsDir != null && downloadsDir.existsSync()) {
-        final subDir = Directory('${downloadsDir.path}${Platform.pathSeparator}KA Music Logs');
+        final subDir = Directory(
+          '${downloadsDir.path}${Platform.pathSeparator}KA Music Logs',
+        );
         if (!subDir.existsSync()) {
           await subDir.create(recursive: true);
         }
@@ -608,7 +764,9 @@ class LogService {
 
     try {
       final docsDir = await getApplicationDocumentsDirectory();
-      final subDir = Directory('${docsDir.path}${Platform.pathSeparator}KA Music Logs');
+      final subDir = Directory(
+        '${docsDir.path}${Platform.pathSeparator}KA Music Logs',
+      );
       if (!subDir.existsSync()) {
         await subDir.create(recursive: true);
       }

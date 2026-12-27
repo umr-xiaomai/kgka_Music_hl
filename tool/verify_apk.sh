@@ -18,7 +18,31 @@ if [[ -n "$sdk" && -d "$sdk/build-tools" ]]; then
       PATH="$dir:$PATH"
       break
     fi
-  done < <(ls -1 "$sdk/build-tools" 2>/dev/null | sort -Vr)
+  done < <(python3 - "$sdk/build-tools" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+
+def version_key(path: Path) -> tuple[int, int, int, int]:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(.*)", path.name)
+    if match is None:
+        return (0, 0, 0, 0)
+    major, minor, patch = (int(match.group(index)) for index in range(1, 4))
+    suffix = match.group(4)
+    stable = 1 if not suffix else 0
+    return (major, minor, patch, stable)
+
+for directory in sorted(
+    (item for item in root.iterdir() if item.is_dir()),
+    key=version_key,
+    reverse=True,
+):
+    print(directory.name)
+PY
+)
 fi
 for tool in apksigner aapt; do
   command -v "$tool" >/dev/null || {

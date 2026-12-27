@@ -61,7 +61,7 @@ jobs:
             pods-${{ runner.os }}-
 
       # 重建 iOS 工程（保证 Xcode 工程与当前 Flutter 版本匹配），
-      # 并补上“后台音频播放”权限（音乐类 App 必需）
+      # 并恢复后台音频播放和听歌识曲的麦克风权限说明
       - name: Recreate iOS project
         run: |
           # 在临时目录生成，防止示例测试和模板锁文件覆盖被验证的源码。
@@ -81,6 +81,8 @@ jobs:
           grep -c "DEVELOPMENT_TEAM = 0000000000" ios/Runner.xcodeproj/project.pbxproj
           /usr/libexec/PlistBuddy -c "Add UIBackgroundModes array" ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Add UIBackgroundModes:0 string audio" ios/Runner/Info.plist
+          mic_description=$(plutil -extract NSMicrophoneUsageDescription raw -expect string "$scaffold/ios-original/Runner/Info.plist")
+          plutil -replace NSMicrophoneUsageDescription -string "$mic_description" ios/Runner/Info.plist
           # 应用显示名称改为「KA Music」（iOS 工程每次都会重建，故在此设置）
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName KA Music" ios/Runner/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string KA Music" ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName KA Music" ios/Runner/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleName string KA Music" ios/Runner/Info.plist

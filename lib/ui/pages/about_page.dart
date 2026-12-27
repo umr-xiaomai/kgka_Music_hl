@@ -170,7 +170,9 @@ class _AboutPageState extends State<AboutPage> {
                           if (AppUpdateService.isSupportedPlatform)
                             _InfoLinkRow(
                               label: '检查更新',
-                              value: '检查新版本',
+                              value: AdaptiveLayout.isDesktop
+                                  ? '通过 GitHub 检查'
+                                  : '检查新版本',
                               icon: Icons.system_update_alt_rounded,
                               onTap: () => checkAppUpdateManually(
                                 context: context,

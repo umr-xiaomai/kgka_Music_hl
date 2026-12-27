@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../adaptive_layout.dart';
 import '../design_tokens.dart';
 
 import '../../models/app_version.dart';
@@ -82,7 +83,7 @@ Future<void> checkAppUpdateManually({
 
   try {
     final service = AppUpdateService(api);
-    final version = await service.checkForUpdate();
+    final version = await service.checkForUpdate(manual: true);
     if (!context.mounted) {
       return;
     }
@@ -102,7 +103,9 @@ Future<void> checkAppUpdateManually({
     if (!context.mounted) {
       return;
     }
-    Toast.error('检测更新失败：$error');
+    Toast.error(
+      AdaptiveLayout.isDesktop ? '暂时无法检查 GitHub 更新，请稍后重试' : '检测更新失败：$error',
+    );
   }
 }
 
@@ -122,7 +125,9 @@ Future<void> showAppUpdateDialog({
           if (!dialogContext.mounted) {
             return;
           }
-          Toast.info('正在跳转至浏览器下载更新包');
+          Toast.info(
+            AdaptiveLayout.isDesktop ? '正在浏览器中打开更新链接' : '正在跳转至浏览器下载更新包',
+          );
           if (!force) {
             Navigator.of(dialogContext).pop();
           }

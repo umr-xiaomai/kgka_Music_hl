@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,6 +33,9 @@ jobs:
     name: Build macOS Release DMG
     runs-on: macos-latest
     timeout-minutes: 40
+    outputs:
+      dmg: ${{ steps.pack.outputs.dmg }}
+      sha: ${{ steps.pack.outputs.sha }}
 
     steps:
       - name: Checkout repository
@@ -124,15 +127,26 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Create GitHub Release (on tag push only)
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  release:
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kgka-music-macos-dmg
+
+      - name: Create GitHub Release (on tag push)
         uses: softprops/action-gh-release@v2
         with:
           name: KA Music ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
           files: |
-            ${{ steps.pack.outputs.dmg }}
-            ${{ steps.pack.outputs.sha }}
+            ${{ needs.build-macos.outputs.dmg }}
+            ${{ needs.build-macos.outputs.sha }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

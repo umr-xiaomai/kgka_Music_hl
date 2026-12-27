@@ -1,0 +1,110 @@
+name: Build Linux x64 tar.gz
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux:
+    name: Build Linux x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      archive: ${{ steps.pack.outputs.archive }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.2'
+          cache: true
+
+      - name: Disable Flutter analytics & enable Linux desktop
+        run: |
+          flutter config --no-analytics
+          flutter config --enable-linux-desktop
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build Linux x64 (release)
+        run: flutter build linux --release --no-pub
+
+      - name: Package Linux bundle and SHA-256 checksum
+        id: pack
+        run: |
+          set -euo pipefail
+          test -x build/linux/x64/release/bundle/kgka_music_hl
+          ver=$(awk '/^version:/ {print $2; exit}' pubspec.yaml)
+          test -n "$ver"
+          archive="kgmusic_linux_x64_v${ver}.tar.gz"
+          tar -czf "$archive" -C build/linux/x64/release bundle
+          sha256sum "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux archive and checksum as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kgka-music-linux-x64
+          path: |
+            ${{ steps.pack.outputs.archive }}
+            ${{ steps.pack.outputs.archive }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: build-linux
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kgka-music-linux-x64
+
+      - name: Create GitHub Release (on tag push)
+        uses: softprops/action-gh-release@v2
+        with:
+          name: KA Music ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            ${{ needs.build-linux.outputs.archive }}
+            ${{ needs.build-linux.outputs.archive }}.sha256
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
