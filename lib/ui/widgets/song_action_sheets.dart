@@ -9,6 +9,7 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import 'artwork.dart';
+import 'settings_tiles.dart';
 import 'song_artwork.dart';
 import 'toast.dart';
 
@@ -166,46 +167,61 @@ Future<void> showSongActionSheet({
     selected = await showModalBottomSheet<SongSheetAction>(
       context: context,
       showDragHandle: true,
+      // 矮屏 / 手表或操作项较多时允许弹层长高并滚动，避免底部条目被裁掉。
+      isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) {
         final colorScheme = Theme.of(sheetContext).colorScheme;
+        final textTheme = Theme.of(sheetContext).textTheme;
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * .85,
+            ),
             child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Song info
+                  // 歌曲信息：封面、歌名与歌手、复制分享
                   Row(
                     children: [
-                      SongArtwork(song: song, size: 52, borderRadius: 10),
-                      const SizedBox(width: 12),
+                      SongArtwork(song: song, size: 56, borderRadius: 12),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
                               song.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(sheetContext).textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w800),
+                              style: textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                             const SizedBox(height: 3),
                             Text(
                               song.artist,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(sheetContext).textTheme.bodyMedium
-                                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       IconButton(
                         tooltip: '分享歌曲',
-                        icon: const Icon(Icons.share_outlined),
+                        style: IconButton.styleFrom(
+                          backgroundColor: colorScheme.surfaceContainer,
+                          foregroundColor: colorScheme.onSurfaceVariant,
+                        ),
+                        icon: const Icon(Icons.share_outlined, size: 20),
                         onPressed: () {
                           Navigator.of(sheetContext).pop();
                           final shareText = '🎵 推荐歌曲：《${song.title}》 - ${song.artist}'
@@ -217,57 +233,55 @@ Future<void> showSongActionSheet({
                       ),
                     ],
                   ),
-                  // Actions card (grid + list in one unified card)
-                  if (gridActions.isNotEmpty || listActions.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Material(
-                      color: colorScheme.surfaceContainer,
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                      clipBehavior: Clip.antiAlias,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Grid actions (icon + text, 3-column grid)
-                          if (gridActions.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 10,
-                                horizontal: 12,
+                  // 网格操作：每项一张 neutral 卡片，图标与列表操作共用 SettingsIcon 样式。
+                  if (gridActions.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    for (var row = 0; row * 3 < gridActions.length; row++) ...[
+                      if (row > 0) const SizedBox(height: 10),
+                      IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (var col = 0; col < 3; col++) ...[
+                              if (col > 0) const SizedBox(width: 10),
+                              Expanded(
+                                child: row * 3 + col < gridActions.length
+                                    ? _GridItem(
+                                        action: gridActions[row * 3 + col],
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (var row = 0;
-                                      row * 3 < gridActions.length;
-                                      row++)
-                                    Row(
-                                      children: [
-                                        for (var col = 0; col < 3; col++)
-                                          Expanded(
-                                            child: row * 3 + col < gridActions.length
-                                                ? _GridItem(
-                                                    action: gridActions[row * 3 + col],
-                                                  )
-                                                : const SizedBox.shrink(),
-                                          ),
-                                      ],
-                                    ),
-                                ],
-                              ),
-                            ),
-                          // Divider between grid and list
-                          if (gridActions.isNotEmpty && listActions.isNotEmpty)
-                            const Divider(height: 1, indent: 16, endIndent: 16),
-                          // List actions
-                          for (var index = 0;
-                              index < listActions.length;
-                              index++) ...[
-                            _SongActionTile(action: listActions[index]),
-                            if (index != listActions.length - 1)
-                              const Divider(height: 1, indent: 58),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
+                    ],
+                  ],
+                  // 列表操作：与设置页相同的卡片 + 条目 + 分隔线。
+                  if (listActions.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    SettingsCard(
+                      children: [
+                        for (var index = 0;
+                            index < listActions.length;
+                            index++) ...[
+                          if (index > 0) const SettingsDivider(),
+                          SettingsTile(
+                            icon: listActions[index].icon,
+                            iconColor: listActions[index].danger
+                                ? colorScheme.error
+                                : null,
+                            titleColor: listActions[index].danger
+                                ? colorScheme.error
+                                : null,
+                            title: listActions[index].title,
+                            subtitle: listActions[index].subtitle,
+                            onTap: () => Navigator.of(
+                              sheetContext,
+                            ).pop(listActions[index]),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ],
@@ -292,49 +306,49 @@ class _GridItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final color = action.danger ? colorScheme.error : colorScheme.onSurface;
+    final iconColor = action.danger ? colorScheme.error : colorScheme.primary;
+    final textColor = action.danger ? colorScheme.error : colorScheme.onSurface;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => Navigator.of(context).pop(action),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHighest.withValues(alpha: .6),
-              borderRadius: BorderRadius.circular(AppRadius.md),
-            ),
-            child: Icon(action.icon, color: color, size: 21),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            action.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w600,
-                fontSize: 12,
-              ),
-            ),
-            if (action.subtitle != null)
+    return Material(
+      color: colorScheme.surfaceContainer,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.of(context).pop(action),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SettingsIcon(icon: action.icon, color: iconColor),
+              const SizedBox(height: 8),
               Text(
-                action.subtitle!,
+                action.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                  fontSize: 10,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: textColor,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-          ],
+              if (action.subtitle != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  action.subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
+      ),
     );
   }
 }
@@ -452,24 +466,6 @@ Future<void> addSongToQueueWithFeedback({
     }
   } catch (error) {
     Toast.error('添加失败：$error');
-  }
-}
-
-class _SongActionTile extends StatelessWidget {
-  const _SongActionTile({required this.action});
-
-  final SongSheetAction action;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final color = action.danger ? colorScheme.error : colorScheme.onSurface;
-    return ListTile(
-      leading: Icon(action.icon, color: color),
-      title: Text(action.title, style: TextStyle(color: color)),
-      subtitle: action.subtitle == null ? null : Text(action.subtitle!),
-      onTap: () => Navigator.of(context).pop(action),
-    );
   }
 }
 

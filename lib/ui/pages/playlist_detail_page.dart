@@ -33,6 +33,7 @@ import '../widgets/scroll_to_list_row.dart';
 import '../widgets/scroll_to_top_button.dart';
 import '../widgets/state_selector.dart';
 import 'artist_detail_page.dart';
+import 'comment_page.dart';
 
 /// 缓存中完整歌单歌曲列表的 key 后缀。
 const _fullSongsCacheSuffix = '_full';
@@ -891,6 +892,47 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   PlaylistSummary get _currentPlaylist => _info ?? widget.playlist;
 
+  /// 评论目标 id：歌单用 global collection id，收藏专辑用专辑 id；两者都为空时无入口。
+  String? get _commentTargetId {
+    final raw = _isAlbum
+        ? (widget.playlist.albumId ?? widget.playlist.id)
+        : widget.playlist.sourceGlobalId;
+    final id = raw?.trim();
+    return id == null || id.isEmpty ? null : id;
+  }
+
+  void _openComments() {
+    final info = _currentPlaylist;
+    final subtitle = _commentSubtitle(info);
+    final targetId = _commentTargetId ?? '';
+    if (_isAlbum) {
+      openAlbumComments(
+        context,
+        api: widget.api,
+        albumId: targetId,
+        title: info.title,
+        subtitle: subtitle,
+      );
+      return;
+    }
+    openPlaylistComments(
+      context,
+      api: widget.api,
+      gid: targetId,
+      title: info.title,
+      subtitle: subtitle,
+    );
+  }
+
+  /// 评论页副标题：优先用创建者，缺失时退回专辑标识或歌单自身说明。
+  String? _commentSubtitle(PlaylistSummary info) {
+    final creator = info.creatorName?.trim();
+    if (creator != null && creator.isNotEmpty) return creator;
+    if (_isAlbum) return '专辑';
+    final fallback = info.subtitle?.trim();
+    return fallback == null || fallback.isEmpty ? null : fallback;
+  }
+
   PlaylistSummary get _libraryPlaylist {
     return widget.auth.findUserPlaylist(_currentPlaylist) ?? _currentPlaylist;
   }
@@ -1557,6 +1599,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                   onSelectTap: visibleSongs.isEmpty
                                       ? null
                                       : _enterSelectionMode,
+                                  onCommentTap: _commentTargetId == null
+                                      ? null
+                                      : _openComments,
                                 ),
                               ),
                               if (_isLoadingAllSongs)
@@ -2160,6 +2205,7 @@ class _Actions extends StatelessWidget {
     this.selectionMode = false,
     this.selectedCount = 0,
     this.onSelectTap,
+    this.onCommentTap,
   });
 
   final int count;
@@ -2174,6 +2220,9 @@ class _Actions extends StatelessWidget {
   final bool selectionMode;
   final int selectedCount;
   final VoidCallback? onSelectTap;
+
+  /// 歌单 / 专辑评论入口；为空时不显示。
+  final VoidCallback? onCommentTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2220,6 +2269,13 @@ class _Actions extends StatelessWidget {
                   child: _PlayAllPill(label: playLabel, onTap: onPlay),
                 ),
               ),
+              if (onCommentTap != null)
+                IconButton(
+                  tooltip: '评论',
+                  onPressed: onCommentTap,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.comment_outlined),
+                ),
               IconButton(
                 tooltip: '搜索',
                 onPressed: onSearchTap,

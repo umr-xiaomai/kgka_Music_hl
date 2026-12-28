@@ -35,19 +35,20 @@ for scope in "$@"; do
                test/{playlist_download_lifecycle,toast_lifecycle,android_platform_fixes}_test.dart
                test/flows/downloads_test.dart) ;;
     library)
-      suites+=(test/{account_session,session_cleanup,favorite_feedback,library_batch_delete,playlist_*}_test.dart
+      suites+=(test/{account_session,session_cleanup,comment_page_header,favorite_feedback,library_batch_delete,playlist_*}_test.dart
                test/{user_playlists_paging,browse_refresh,file_cache_store,network_contract,deep_link,widget_sync_service}_test.dart
                test/flows/{import,playback}_test.dart) ;;
     discovery)
       suites+=(test/{artist_*,browse_refresh,rank_page,search_*,song_*,netease_song_url}_test.dart
-               test/{pinyin_sort,release_date,network_contract,scroll_to_top_button}_test.dart) ;;
+               test/{pinyin_sort,release_date,network_contract,scroll_to_top_button}_test.dart
+               test/{discovery_api,home_discovery_entries,playlist_plaza_page,scene_music_page,singer_list_page}_test.dart) ;;
     platform)
       suites+=(test/{android_*,desktop_*,app_events,deep_link,widget_sync_service,bluetooth_lyrics,performance_hotpath}_test.dart
                test/{macos_download_library,local_music_desktop_scan,player_desktop_lyrics}_test.dart
                test/{player_interaction,audio_route_monitor,audio_interruption}_test.dart
                test/flows/{lyrics,playback}_test.dart) ;;
     settings)
-      suites+=(test/{settings_ui,settings_slider_tile,font_theme,theme_mode,log_service,network_contract,search_ui_settings,toast_lifecycle,android_player}_test.dart) ;;
+      suites+=(test/{settings_ui,settings_slider_tile,font_theme,theme_mode,log_service,network_contract,search_ui_settings,toast_lifecycle,android_player,song_action_sheet}_test.dart) ;;
     all)
       if [[ $# != 1 ]]; then usage >&2; exit 2; fi
       if "$list"; then

@@ -30,7 +30,7 @@
 
 ## 2. 酷狗主站已用接口（`MusicApi`）
 
-[MusicApi](../../lib/services/music_api.dart) 实际使用 **53 个**酷狗主站路径（42 GET / 11 POST），全部可与 [api.json](../../api.json) 路径及方法对应。`MusicApi` 本身不直接持有缓存，SWR/TTL 缓存由调用方管理。
+[MusicApi](../../lib/services/music_api.dart) 实际使用 **64 个**酷狗主站路径（53 GET / 11 POST），全部可与 [api.json](../../api.json) 路径及方法对应。`MusicApi` 本身不直接持有缓存，SWR/TTL 缓存由调用方管理。搜索、发现与详情类接口可能以 HTTP 200 返回失败对象，`MusicApi` 统一核对 `status`/`code`/`error_code` 后抛出 `ApiException`，不把失败当成零结果。
 
 ### 2.1 认证、账号与 VIP
 
@@ -77,6 +77,10 @@
 | `albumSongPage` / `albumSongs` | GET | `/album/songs` + `/privilege/lite` | `id`, `page`, `pagesize`（单次上限 50）；补全 `album_audio_id` 每批 50 个 `hash` | 缓存 `cache_album_<id>` / `_full`（TTL 24h）；[PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
 | `songDetail` | GET | `/privilege/lite`（缺字段时补 `/album/detail`） | `hash`, `album_id?` | 跳过非酷狗曲目。歌单缺少高品 Hash 时，下载任务取同曲 `relate_goods` 中 `quality=320` 的 Hash，与标签写入共用本次详情。[SongDetailPage](../../lib/ui/pages/song_detail_page.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（6s 超时） |
 | `songClimax` | GET | `/song/climax` | `hash` | 仅酷狗歌曲高潮预览；[PlayerController](../../lib/controllers/player_controller.dart) |
+| `singerList` | GET (Envelope) | `/singer/list` | `sextype`、`type`、`hotsize` | 返回约 1000 名歌手的「热门 + A–Z + #」分组与 `enu_list` 筛选项；实测「音乐人」（musician 非 0）筛选不生效，客户端忽略。载荷约 500 KB，[SingerListPage](../../lib/ui/pages/singer_list_page.dart) 按 `(sextype, type)` 在内存中缓存 |
+| `songRanking` | GET (Envelope) | `/song/ranking` | `album_audio_id`（数字） | 跨音乐平台成绩单（`info` 列表：平台名/logo/当前排名/上榜次数/最近上榜日期）；无记录返回 null。[SongDetailPage](../../lib/ui/pages/song_detail_page.dart) 静默加载，失败不显示区块 |
+| `favoriteCounts` | GET (Envelope) | `/favorite/count` | `mixsongids`（逗号分隔，支持批量） | `data.list` 返回 `mixsongid` 与收藏数；[SongDetailPage](../../lib/ui/pages/song_detail_page.dart) 用于展示收藏数，失败静默 |
+| `aiRecommend` | GET (Envelope) | `/ai/recommend` | `album_audio_id`（数字） | `data.song_list` 相似歌曲，用 `Song.fromSearch` 解析（读 `mixsongid`/`hash_320`/`hash_flac`/`trans_param.union_cover`/`time_length`）；[SimilarSongsPage](../../lib/ui/pages/similar_songs_page.dart) 用于相似歌曲列表，按普通临时队列点播 |
 
 ### 2.4 歌单读取、导出与写入
 
@@ -87,6 +91,9 @@
 | `playlistSongPage` / `playlistSongs` | GET | `/playlist/track/all` | `id`, `page`, `pagesize`（全量拉取每页 200，最多 100 页，重复页或未完成时抛出异常） | 2 | 缓存 `cache_playlist_<id>` / `_full`（TTL 24h）；歌单页、播放恢复、收藏同步、导入去重（30s 超时） |
 | `playlistSongsForExport` | GET × N | `/playlist/track/all` | 每页 200；多页时末次复查 `page=1, pagesize=1` | 2 | 严格核对 `status`、`error_code`、`count`、`begin_idx` 与 `list_ver`，防止导出中途歌单变更 |
 | `similarPlaylists` | GET | `/playlist/similar` | `ids` | 2 | [PlaylistDetailPage](../../lib/ui/pages/playlist_detail_page.dart) |
+| `playlistTags` | GET (Envelope) | `/playlist/tags` | — | 2 | 返回数组：场景/主题/语种/风格/心情/年代 6 个大类及子标签（`tag_id`/`tag_name`/`son`）；子标签 id 可直接作为 `recommendedPlaylists(categoryId:)` 的 `category_id`。[PlaylistPlazaPage](../../lib/ui/pages/playlist_plaza_page.dart) 使用，无磁盘缓存 |
+| `playlistComments` | GET (Envelope) | `/comment/playlist` | `id`（`global_collection_id`）、`page`、`pagesize` | 2 | 返回结构与歌曲评论 `MusicCommentResponse` 一致，无楼层回复；[BackendCommentService](../../lib/services/backend_comment_service.dart) → [CommentPage](../../lib/ui/pages/comment_page.dart) |
+| `albumComments` | GET (Envelope) | `/comment/album` | `id`（专辑 id）、`page`、`pagesize` | 2 | 同上；[BackendCommentService](../../lib/services/backend_comment_service.dart) → [CommentPage](../../lib/ui/pages/comment_page.dart) |
 | `parseExternalPlaylist`（非 QQ） | POST | `/playlist/external/parse` | body: `sourceText` | 2 | 网易云及其他链接走服务端解析；[ImportPlaylistSheet](../../lib/ui/widgets/import_playlist_sheet.dart)（总超时 2m） |
 | `createPlaylist` | POST (Envelope) | `/playlist/create` | query: `name`, `type`(`1`私密/`0`公开) | **0** | 走 `_writePlaylist` 双层状态核验。若外层或 `data` 含 `listid` / `listId`，由 [AuthController](../../lib/controllers/auth_controller.dart) 返回给导入页。ID 冲突按结果待确认处理 |
 | `collectPlaylist` | POST (Envelope) | `/playlist/add` | query: `name`, `list_create_gid` | **0** | 同上 |
@@ -104,11 +111,21 @@
 | --- | --- | --- | --- | --- |
 | `searchHotKeywords` / `searchSuggest` | GET | `/search/hot`、`/search/suggest` | 无 / `keywords` | 无缓存；[SearchPage](../../lib/ui/pages/search_page.dart) |
 | `searchSongs` / `searchAlbums` | GET | `/search` | `keywords`, `page`, `pagesize`, `type`（`song`/`album`） | 无缓存；搜索页、歌手反查、歌单导入、本地歌词匹配（10s 超时）、深链 |
+| `searchArtists` | GET (Envelope) | `/search/author` | `keywords`, `page` | 返回数组（AuthorId/AuthorName/Avatar/AudioCount/AlbumCount/VideoCount/FansNum）；失败对象由 `_requireList` 抛出，不当作零结果。[SearchPage](../../lib/ui/pages/search_page.dart)「歌手」Tab |
+| `searchPlaylists` | GET (Envelope) | `/search/special` | `keywords`, `page` | 返回数组（`gid`/`specialid`/`specialname`/`nickname`/`song_count`/`total_play_count`/`img`），映射为 `PlaylistSummary.fromSearchSpecial`。[SearchPage](../../lib/ui/pages/search_page.dart)「歌单」Tab |
 | `songUrl` | GET | `/song/url` | `hash`, `quality`(`128`/`320`/`flac`), `free_part: false`；优先使用对应的 SQ/HQ 或分档 Hash，空地址或音质不符时再用原 Hash 请求同档，20028 停止并提示验证；非 `hashOnly` 时附 `album_id` 及纯数字 `album_audio_id` | 无缓存；[PlayerController](../../lib/controllers/player_controller.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart) |
 | `cloudDrive` / `cloudSongUrl` | GET | `/user/cloud`、`/user/cloud/url` | 分页参数 / `hash`, `album_audio_id`, `audio_id`, `name` | 无缓存；[CloudDrivePage](../../lib/ui/pages/cloud_drive_page.dart)、[PlayerController](../../lib/controllers/player_controller.dart) |
 | `lyrics`（酷狗路径） | GET | `/search/lyric` → `/lyric` | 先按 `hash`（失败改按关键词）检索候选，再取 `fmt=krc`（回退 `lrc`）`decode=true` | 播放缓存 `cache_lyric_<hash>`（TTL 30 天）；本地匹配缓存 `cache_local_lyric_v1_<path>`（按文件签名失效）；[PlayerController](../../lib/controllers/player_controller.dart)、[LocalLyricsService](../../lib/services/local_lyrics_service.dart)、[DownloadScheduler](../../lib/services/download_scheduler.dart)（8s 超时） |
 
 > **当前源码中无外部调用的残留方法**：`userPlaylists`、`artistAlbums`、`musicComments`（`/comment/music`）、`playlistDetail`、`neteaseSongUrl` 目前在 `lib/` 中没有页面或控制器调用（评论已改走直连服务）。
+
+### 2.6 发现与场景
+
+| 方法 | 请求 | 路径 | 关键参数 | 缓存与调用方 |
+| --- | --- | --- | --- | --- |
+| `sceneModules` | GET | `/scene/lists` | — | 返回约 11 个场景模块（`label`、`title`、`music_tag.module_id` 与 `module_extra` 子标签）；[HomePage](../../lib/ui/pages/home_page.dart)「场景音乐」海报区与 [SceneMusicPage](../../lib/ui/pages/scene_music_page.dart) 使用，无磁盘缓存 |
+| `sceneSongs` | GET | `/scene/audio/list` | `id`、`module_id`（同模块 id）、`tag`（子标签 `tag_id`）、`page`、`pagesize` | 返回歌曲数组，字段用 `Song.fromSearch` 解析（读 `album_audio_id`/`cover`/`timelength` 毫秒）；接口不返回总页数，调用方以「返回条数少于一页」判断末页。[SceneMusicPage](../../lib/ui/pages/scene_music_page.dart) 使用 |
+| `recommendedPlaylists`（已有，扩展） | GET (Envelope) | `/top/playlist` | `category_id`（子标签 id，默认 0）、`page` | 统一核对失败标志后读取 `special_list`；返回条数少于请求页大小时视为末页。[HomePage](../../lib/ui/pages/home_page.dart)、[PlaylistPlazaPage](../../lib/ui/pages/playlist_plaza_page.dart) |
 
 ---
 

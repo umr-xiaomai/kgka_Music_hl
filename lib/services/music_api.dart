@@ -290,12 +290,12 @@ class MusicApi {
     int categoryId = 0,
     int page = 1,
   }) async {
-    final json = asMap(
-      await _client.get('/top/playlist', {
-        'category_id': categoryId,
-        'page': page,
-      }),
-    );
+    final raw = await _client.getEnvelope('/top/playlist', {
+      'category_id': categoryId,
+      'page': page,
+    });
+    _throwIfFailed(raw, '歌单暂时不可用');
+    final json = asMap(unwrapData(raw));
     return asList(json['special_list'])
         .whereType<Map<String, dynamic>>()
         .map(PlaylistSummary.fromRecommend)
@@ -531,6 +531,46 @@ class MusicApi {
     };
   }
 
+  /// 场景音乐模块列表（`/scene/lists`）。
+  ///
+  /// 每个模块带若干细分标签；点播时用模块 id 与标签 id 取 [sceneSongs]。
+  Future<List<SceneModule>> sceneModules() async {
+    final raw = await _client.get('/scene/lists');
+    _throwIfFailed(raw, '场景音乐暂时不可用');
+    final data = raw is List ? raw : asList(asMap(raw)['list']);
+    return data
+        .whereType<Map>()
+        .map((item) => SceneModule.fromJson(asMap(item)))
+        .where((module) => module.id.isNotEmpty && module.tags.isNotEmpty)
+        .toList();
+  }
+
+  /// 场景音乐歌曲列表（`/scene/audio/list`）。
+  ///
+  /// 该接口不返回总页数或是否有下一页，调用方用「返回条数少于 [pageSize]」
+  /// 判断末页。
+  Future<List<Song>> sceneSongs({
+    required String moduleId,
+    required String tagId,
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.get('/scene/audio/list', {
+      'id': moduleId,
+      'module_id': moduleId,
+      'tag': tagId,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    _throwIfFailed(raw, '场景音乐暂时不可用');
+    final list = raw is List ? raw : asList(asMap(raw)['list']);
+    return list
+        .whereType<Map>()
+        .map((item) => Song.fromSearch(asMap(item)))
+        .where((song) => song.hash.isNotEmpty)
+        .toList();
+  }
+
   /// 获取当前登录用户 VIP 信息。
   Future<UserVipInfo> vipDetail() async {
     final json = asMap(await _client.get('/user/vip/detail'));
@@ -698,6 +738,25 @@ class MusicApi {
   Future<ArtistDetail> artistDetail(String id) async {
     final json = asMap(await _client.get('/artist/detail', {'id': id}));
     return ArtistDetail.fromJson(json, id: id);
+  }
+
+  /// 歌手列表（`/singer/list`）：按性别与地区筛选，返回热门 + A–Z 分组。
+  ///
+  /// [sextype] 取响应 `enu_list.sextypes` 的 key，[type] 取 `types` 的 key；
+  /// 「音乐人」入口（musician 非 0）由该接口忽略，调用方应跳过。
+  /// 单次载荷可达数百 KB，调用方按筛选条件在内存中复用结果。
+  Future<SingerListResult> singerList({
+    int sextype = 0,
+    int type = 0,
+    int hotsize = 10,
+  }) async {
+    final raw = await _client.getEnvelope('/singer/list', {
+      'sextype': sextype,
+      'type': type,
+      'hotsize': hotsize,
+    });
+    _throwIfFailed(raw, '歌手列表暂时不可用');
+    return SingerListResult.fromJson(asMap(unwrapData(raw)));
   }
 
   /// 专辑详情（封面 / 发行日期 / 介绍）。
@@ -997,6 +1056,52 @@ class MusicApi {
     return MusicCommentResponse.fromJson(json);
   }
 
+  /// 歌单评论（`/comment/playlist`，按 `global_collection_id` 查询）。
+  ///
+  /// 走站内后端并附带当前会话；只提供普通评论列表，不提供楼层回复。
+  Future<MusicCommentResponse> playlistComments(
+    String gid, {
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final raw = await _client.getEnvelope('/comment/playlist', {
+      'id': gid,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    _throwIfFailed(raw, '歌单评论暂时不可用');
+    return MusicCommentResponse.fromJson(asMap(unwrapData(raw)));
+  }
+
+  /// 专辑评论（`/comment/album`，按专辑 id 查询）。
+  Future<MusicCommentResponse> albumComments(
+    String albumId, {
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final raw = await _client.getEnvelope('/comment/album', {
+      'id': albumId,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    _throwIfFailed(raw, '专辑评论暂时不可用');
+    return MusicCommentResponse.fromJson(asMap(unwrapData(raw)));
+  }
+
+  /// 歌单标签分类（`/playlist/tags`）。
+  ///
+  /// 返回场景、主题、语种、风格、心情、年代六个大类及子标签；子标签 id
+  /// 可直接作为 [recommendedPlaylists] 的 `categoryId`。
+  Future<List<PlaylistTagCategory>> playlistTags() async {
+    final raw = await _client.getEnvelope('/playlist/tags');
+    final data = _requireList(raw, '歌单分类暂时不可用');
+    return data
+        .whereType<Map>()
+        .map((item) => PlaylistTagCategory.fromJson(asMap(item)))
+        .where((category) => category.id.isNotEmpty && category.name.isNotEmpty)
+        .toList();
+  }
+
   /// 获取相似歌单。
   Future<List<PlaylistSummary>> similarPlaylists(String id) async {
     final raw = await _client.get('/playlist/similar', {'ids': id});
@@ -1184,6 +1289,62 @@ class MusicApi {
     }
     return null;
   }
+
+  /// 歌曲成绩单（`/song/ranking`）：跨音乐平台的上榜记录。
+  ///
+  /// 该曲没有任何上榜记录时返回 null。
+  Future<SongRanking?> songRanking(String albumAudioId) async {
+    if (albumAudioId.isEmpty) return null;
+    final raw = await _client.getEnvelope('/song/ranking', {
+      'album_audio_id': albumAudioId,
+    });
+    _throwIfFailed(raw, '歌曲成绩单暂时不可用');
+    final ranking = SongRanking.fromJson(asMap(unwrapData(raw)));
+    return ranking.isEmpty ? null : ranking;
+  }
+
+  /// 歌曲收藏数（`/favorite/count`），返回 `mixsongid -> 收藏数`。
+  ///
+  /// 支持一次查询多首；空列表不发请求，失败时向上抛出由调用方静默处理。
+  Future<Map<String, int>> favoriteCounts(List<String> mixSongIds) async {
+    final ids = mixSongIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .join(',');
+    if (ids.isEmpty) return const {};
+    final raw = await _client.getEnvelope('/favorite/count', {
+      'mixsongids': ids,
+    });
+    _throwIfFailed(raw, '收藏数暂时不可用');
+    final json = asMap(unwrapData(raw));
+    final counts = <String, int>{};
+    for (final item in asList(json['list']).whereType<Map>()) {
+      final id = asString(item['mixsongid']);
+      final count = asInt(item['count']);
+      if (id != null && count != null) counts[id] = count;
+    }
+    return counts;
+  }
+
+  /// AI 相似歌曲推荐（`/ai/recommend`）。
+  ///
+  /// 需要数字 `album_audio_id`；返回列表里既有高相似度曲目也可能混入随机
+  /// 推荐，按普通歌曲列表展示即可。
+  Future<List<Song>> aiRecommend(String albumAudioId) async {
+    if (albumAudioId.isEmpty) return const [];
+    final raw = await _client.getEnvelope('/ai/recommend', {
+      'album_audio_id': albumAudioId,
+    });
+    _throwIfFailed(raw, '相似歌曲暂时不可用');
+    final json = asMap(unwrapData(raw));
+    return asList(json['song_list'])
+        .whereType<Map>()
+        .map((item) => Song.fromSearch(asMap(item)))
+        .where((song) => song.hash.isNotEmpty)
+        .toList();
+  }
+
   Future<PlayUrl> songUrl(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
@@ -1504,6 +1665,40 @@ class MusicApi {
     return result;
   }
 
+  // 搜索、发现类接口可能用 HTTP 200 返回失败对象。核对响应外层与解包后的
+  // 数据层状态，避免把拒绝或错误页当成正常结果。
+  void _throwIfFailed(Object? response, String message) {
+    final data = unwrapData(response);
+    for (final value in {response, data}) {
+      if (value is! Map) continue;
+      final status = asInt(value['status']);
+      final code = asInt(value['code']);
+      final error = asInt(
+        value['error_code'] ?? value['errorCode'] ?? value['errcode'],
+      );
+      if (status == 0 ||
+          (status ?? 0) >= 400 ||
+          (code ?? 0) >= 300 ||
+          (error ?? 0) != 0 ||
+          value['success'] == false) {
+        throw ApiException(message);
+      }
+    }
+  }
+
+  /// 取出数组响应；失败标志或结构异常都抛出，不能当成零结果。
+  List<dynamic> _requireList(Object? response, String failMessage) {
+    _throwIfFailed(response, failMessage);
+    final data = unwrapData(response);
+    if (data is List) return data;
+    final json = asMap(data);
+    for (final key in const ['list', 'info', 'items']) {
+      final value = json[key];
+      if (value is List) return value;
+    }
+    throw const FormatException('缺少结果列表');
+  }
+
   // 两个音源都可能用 HTTP 200 返回失败。先核对响应状态，再读取列表，
   // 避免将拒绝、错误页或缺失字段当成正常的零命中。
   List<dynamic> _searchItems(Object? response, String type) {
@@ -1569,6 +1764,41 @@ class MusicApi {
         .whereType<Map<String, dynamic>>()
         .map(ArtistAlbum.fromJson)
         .where((album) => album.id.isNotEmpty)
+        .toList();
+  }
+
+  /// 搜索歌手（酷狗 `/search/author`）。
+  ///
+  /// 响应直接是数组；失败对象由 [_requireList] 抛出，避免把服务异常显示成
+  /// 「没有找到相关歌手」。
+  Future<List<SearchArtistItem>> searchArtists(
+    String keywords, {
+    int page = 1,
+  }) async {
+    final raw = await _client.getEnvelope('/search/author', {
+      'keywords': keywords,
+      'page': page,
+    });
+    return _requireList(raw, '搜索服务暂时不可用')
+        .whereType<Map>()
+        .map((item) => SearchArtistItem.fromJson(asMap(item)))
+        .where((artist) => artist.id.isNotEmpty && artist.name.isNotEmpty)
+        .toList();
+  }
+
+  /// 搜索歌单（酷狗 `/search/special`）。
+  Future<List<PlaylistSummary>> searchPlaylists(
+    String keywords, {
+    int page = 1,
+  }) async {
+    final raw = await _client.getEnvelope('/search/special', {
+      'keywords': keywords,
+      'page': page,
+    });
+    return _requireList(raw, '搜索服务暂时不可用')
+        .whereType<Map>()
+        .map((item) => PlaylistSummary.fromSearchSpecial(asMap(item)))
+        .where((playlist) => playlist.id.isNotEmpty)
         .toList();
   }
 

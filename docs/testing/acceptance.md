@@ -37,6 +37,7 @@
 | 歌单与提示 | [歌单下载](../../test/playlist_download_lifecycle_test.dart) · [提示生命周期](../../test/toast_lifecycle_test.dart) | 用测试账号传输，按 DL-01 切后台再返回 |
 | 文件与队列 | [HTTP 传输](../../test/download_transfer_test.dart) · [下载与缓存](../../test/download_controller_test.dart) · [标签与歌词](../../test/download_metadata_test.dart) | 断点续传、临时文件清理和公共目录成品 |
 | 索引与权限 | [目录恢复](../../test/download_recovery_test.dart) · [只读菜单](../../test/download_page_test.dart) | 按 LOCAL-01 分别做同包升级和异包新装，再验证授权、离线与删除边界 |
+| 发现与歌曲详情扩展 | [新接口解析](../../test/discovery_api_test.dart) · [搜索分类](../../test/search_types_test.dart) · [歌单广场](../../test/playlist_plaza_page_test.dart) · [场景音乐](../../test/scene_music_page_test.dart) · [全部歌手](../../test/singer_list_page_test.dart) · [歌单/专辑评论](../../test/playlist_album_comments_test.dart) · [歌曲详情扩展](../../test/song_detail_extra_test.dart) · [首页海报与红心 Radio](../../test/home_discovery_entries_test.dart) | 首页「场景音乐」海报区点击卡片进入对应场景、「查看全部」进场景音乐页；「热门歌手」卡片进歌手详情、「全部歌手」进歌手页；「推荐歌单」标题栏「歌单广场」进歌单广场；红心 Radio 曲终切歌后封面海报自动滚动到下一首且不重新点播；搜索可切歌手/歌单 Tab 并进详情；歌单详情头部可看歌单/专辑评论；歌曲详情显示收藏数与成绩单并能进相似歌曲；真机核对海报排版、新页面滚动、分页与迷你播放器遮挡 |
 
 ### Android、iOS、Windows 与 macOS 共用播放回归
 
