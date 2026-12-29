@@ -324,12 +324,11 @@ class _SimilarSongRow extends StatelessWidget {
         ),
       ),
       if (downloads != null)
-        SongSheetAction(
-          icon: downloads.isDownloaded(song)
-              ? Icons.download_done_rounded
-              : Icons.download_rounded,
-          title: downloads.isDownloaded(song) ? '已下载' : '下载',
-          onTap: () => downloads.download(song, player.downloadQuality),
+        buildSongDownloadAction(
+          context: context,
+          song: song,
+          downloads: downloads,
+          quality: player.downloadQuality,
         ),
     ];
   }

@@ -136,9 +136,9 @@ class DownloadIndex {
         _playCacheByPathKey,
       );
   final _unavailable = <String, DownloadEntry>{};
+  final _redownloadBackups = <String, DownloadEntry>{};
   late final Map<String, DownloadEntry> discovered =
       _PathIndexedMap<DownloadEntry>((key, _) => key, _discoveredByPathKey);
-  final _playbackStamps = <String, String>{};
 
   int _filesRevision = 0;
   int get filesRevision => _filesRevision;
@@ -157,7 +157,22 @@ class DownloadIndex {
     canonicalDirChecks: _debugCanonicalDirChecks,
   );
 
-  static String keyFor(Song song) => song.hash.trim().toLowerCase();
+  static String keyFor(Song song) {
+    final normalizedHash = song.hash.trim().toLowerCase();
+    if (normalizedHash.isNotEmpty) return normalizedHash;
+    final albumAudioId = song.albumAudioId?.trim().toLowerCase() ?? '';
+    if (albumAudioId.isNotEmpty) return '${song.source.name}:aid:$albumAudioId';
+    final id = song.id.trim().toLowerCase();
+    if (id.isNotEmpty) return '${song.source.name}:id:$id';
+    final title = song.title.trim().toLowerCase();
+    final artist = song.artist.trim().toLowerCase();
+    if (title.isNotEmpty || artist.isNotEmpty) {
+      final album = (song.albumName ?? '').trim().toLowerCase();
+      final durationMs = song.duration?.inMilliseconds ?? 0;
+      return '${song.source.name}:meta:$title|$artist|$album|$durationMs';
+    }
+    return '';
+  }
 
   static bool get _caseInsensitivePaths =>
       Platform.isWindows || Platform.isMacOS || Platform.isAndroid;
@@ -201,7 +216,11 @@ class DownloadIndex {
     if (_builtProtectedRevision == _protectedRevision) return _protectedByName;
     _debugIndexBuilds++;
     final byName = <String, List<String>>{};
-    for (final entry in [...downloads.values, ..._unavailable.values]) {
+    for (final entry in [
+      ...downloads.values,
+      ..._unavailable.values,
+      ..._redownloadBackups.values,
+    ]) {
       final path = entry.filePath;
       if (path != null) (byName[_baseName(path)] ??= <String>[]).add(path);
     }
@@ -286,14 +305,26 @@ class DownloadIndex {
     return false;
   }
 
-  bool get hasReplacedDownloads => _unavailable.values.any(
-    (entry) => discovered.containsKey(entry.filePath),
-  );
-
   bool get hasUnavailable => _unavailable.isNotEmpty;
   int get unavailableCount => _unavailable.length;
   Map<String, DownloadEntry> get scanEntries => {...downloads, ..._unavailable};
-  String? stampFor(String key) => _playbackStamps[key];
+
+  void setRedownloadBackup(String key, DownloadEntry entry) {
+    _redownloadBackups[key] = entry;
+    _invalidateProtectedIndex();
+  }
+
+  DownloadEntry? takeRedownloadBackup(String key) {
+    final removed = _redownloadBackups.remove(key);
+    if (removed != null) _invalidateProtectedIndex();
+    return removed;
+  }
+
+  void clearRedownloadBackup(String key) {
+    if (_redownloadBackups.remove(key) != null) {
+      _invalidateProtectedIndex();
+    }
+  }
 
   FutureOr<bool> isProtectedDownloadPath(
     String path,
@@ -358,6 +389,9 @@ class DownloadIndex {
     ...activePaths,
     ...playCache.values.map((entry) => entry.filePath),
     ...downloads.values.map((entry) => entry.filePath).whereType<String>(),
+    ..._redownloadBackups.values
+        .map((entry) => entry.filePath)
+        .whereType<String>(),
   };
 
   void replaceDiscovered(List<Song> songs, Set<String> activePaths) {
@@ -394,18 +428,19 @@ class DownloadIndex {
     return true;
   }
 
-  bool recordStamp(String key, DownloadEntry entry, String stamp) {
-    if (!identical(downloads[key], entry) || _playbackStamps[key] == stamp) {
-      return false;
-    }
-    _playbackStamps[key] = stamp;
+  bool removeDiscovered(String key, DownloadEntry entry) {
+    if (!identical(discovered[key], entry)) return false;
+    discovered.remove(key);
+    _filesRevision++;
     return true;
   }
 
-  void complete(String key, String stamp, DownloadEntry entry) {
+  void complete(String key, DownloadEntry entry) {
     final removedUnavailable = _unavailable.remove(key);
-    if (removedUnavailable != null) _invalidateProtectedIndex();
-    _playbackStamps[key] = stamp;
+    final removedBackup = _redownloadBackups.remove(key);
+    if (removedUnavailable != null || removedBackup != null) {
+      _invalidateProtectedIndex();
+    }
     final path = entry.filePath;
     final targetKey = path == null ? null : pathKey(path);
     if (targetKey != null && discovered.isNotEmpty) {
@@ -430,12 +465,15 @@ class DownloadIndex {
   void removeCompleted(String key, DownloadEntry entry) {
     if (identical(downloads[key], entry)) {
       downloads.remove(key);
-      _playbackStamps.remove(key);
     }
     if (identical(_unavailable[key], entry)) {
       _unavailable.remove(key);
       _invalidateProtectedIndex();
       _filesRevision++;
+    }
+    if (identical(_redownloadBackups[key], entry)) {
+      _redownloadBackups.remove(key);
+      _invalidateProtectedIndex();
     }
   }
 
@@ -443,11 +481,6 @@ class DownloadIndex {
   int clearUnavailable() {
     if (_unavailable.isEmpty) return 0;
     final count = _unavailable.length;
-    for (final key in _unavailable.keys) {
-      if (!downloads.containsKey(key)) {
-        _playbackStamps.remove(key);
-      }
-    }
     _unavailable.clear();
     _invalidateProtectedIndex();
     _filesRevision++;
@@ -462,15 +495,14 @@ class DownloadIndex {
         );
         final quality = AudioQuality.fromApiValue(item['quality'] as String?);
         final filePath = item['filePath'] as String?;
+        final key = keyFor(song);
         if (song.source == SongSource.local ||
             filePath == null ||
             filePath.isEmpty ||
-            song.hash.trim().isEmpty) {
+            key.isEmpty) {
           continue;
         }
-        final key = keyFor(song);
-        final stamp = item['playbackStamp'];
-        if (stamp is String && stamp.isNotEmpty) _playbackStamps[key] = stamp;
+        // 兼容旧版索引中的 playbackStamp 字段：读取时静默忽略，不强制迁移或降级。
         final downloadedAt = item['downloadedAt'] as String?;
         downloads[key] = DownloadEntry(
           song: song,
@@ -598,15 +630,22 @@ class DownloadIndex {
 
   Future<void> _persistDownloadsNow() async {
     final prefs = await SharedPreferences.getInstance();
-    final list = [..._unavailable.values, ...downloads.values]
-        .where((entry) => entry.status == DownloadStatus.downloaded)
+    final persisted = <String, DownloadEntry>{
+      ..._unavailable,
+      for (final item in _redownloadBackups.entries)
+        if (item.value.status == DownloadStatus.downloaded)
+          item.key: item.value,
+      for (final item in downloads.entries)
+        if (item.value.status == DownloadStatus.downloaded)
+          item.key: item.value,
+    };
+    final list = persisted.values
         .map(
           (entry) => {
             'song': entry.song.toCache(),
             'quality': entry.quality.apiValue,
             'filePath': entry.filePath,
             'downloadedAt': entry.downloadedAt?.toIso8601String(),
-            'playbackStamp': ?_playbackStamps[keyFor(entry.song)],
           },
         )
         .toList();

@@ -809,7 +809,7 @@ void main() {
     expect(prefs.getInt('playback.current_position'), 45000);
   });
 
-  test('原音频被同路径文件替换后，点歌交给音频引擎的是线上地址', () async {
+  test('原音频损坏或非音频后，点歌交给音频引擎的是线上地址且保留元数据', () async {
     await isolatedPlaybackFiles();
     final dir = await Directory.systemTemp.createTemp('ka_source_');
     addTearDown(() => dir.delete(recursive: true));
@@ -837,10 +837,11 @@ void main() {
     await player.playSong(song);
     expect(handler.loadedUrl, audio.path);
     await player.playSong(_song('b'));
-    await File('test/fixtures/lyrics.flac').copy(audio.path);
+    await audio.writeAsString('not-an-audio-file');
     await player.playSong(song);
     expect(handler.loadedUrl, 'https://example.test/a.mp3');
-    expect(downloads.isDownloaded(song), isFalse);
+    // 播放路径不做破坏性降级：侧车元数据仍保留，重扫或恢复有效音频后可重新命中。
+    expect(downloads.isDownloaded(song), isTrue);
   });
 
   test('一次音源切换卡死后，后续切歌不会被永久挡住', () async {

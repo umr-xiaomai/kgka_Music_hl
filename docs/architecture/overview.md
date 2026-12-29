@@ -20,7 +20,7 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 | 发现、搜索与云盘 | [首页](../../lib/ui/pages/home_page.dart)、[搜索页](../../lib/ui/pages/search_page.dart)与云盘页分别持有页面结果 | 页面直接请求 [MusicApi](../../lib/services/music_api.dart)。[首页分栏显示和缓存](#首页分栏显示和缓存)，搜索用请求序号、关键词、类型与音源筛选返回结果。评论页另接两个音源的评论服务 |
 | 歌单详情与导入 | [歌单页](../../lib/ui/pages/playlist_detail_page.dart)管理曲目、选择和分页，`AuthController` 刷新用户歌单 | [导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)调用 [PlaylistImportService](../../lib/services/playlist_import_service.dart) 匹配和写入。分别核对匹配结果、远端写入和刷新后的列表 |
 | 播放、队列与歌词 | [PlayerController](../../lib/controllers/player_controller.dart) 管理当前歌曲、队列、播放意图与歌词。歌词组件保留浏览选句 | [MusicAudioHandler](../../lib/services/music_audio_handler.dart) 连接 `audio_service` 和 `just_audio`。页面和系统控制都能触发播放，焦点、耳机状态和主动暂停共同决定能否恢复出声 |
-| 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、只读发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
+| 下载与本地音乐 | [DownloadController](../../lib/controllers/download_controller.dart) 管理手动下载、目录发现和播放缓存。[LocalMusicController](../../lib/controllers/local_music_controller.dart) 管理 Android 媒体库和排除目录 | [DownloadService](../../lib/services/download_service.dart) 调度传输与文件读写。下载目录扫描独立于媒体库查询，见[离线文件归属决策](decisions/0001-download-ownership.md) |
 | 偏好、历史与统计 | [ThemeController](../../lib/controllers/theme_controller.dart) 管理主题和方向，搜索偏好由 `SearchUiSettings` 管理 | 播放器分别调用 `PlaybackHistoryService`、`PlaybackStatsService` 保存历史与统计。清理数据缓存时需单独核对这些记录 |
 
 ## 首页分栏显示和缓存
@@ -35,11 +35,11 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 
 页面继续使用两个控制器。原导入路径仍导出[下载条目与批次结果](../../lib/models/download_models.dart)和[播放模式、队列来源及进度规则](../../lib/models/playback_state.dart)。
 
-- [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引。
+- [DownloadIndex](../../lib/services/download_index.dart) 维护下载 sidecar 元数据（静默忽略旧版 `playbackStamp`，空 hash 使用复合回退键）、暂不可用记录、目录发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引（显式重下期间保留先前已完成备份以防并发持久化丢失）。
 - [DownloadService](../../lib/services/download_service.dart) 处理后台传输和 [PlaybackCapture](../../lib/services/playback_capture.dart) 收齐的顺播副本。确认音频格式并独占命名后，控制器再核对文件大小、任务序号和下载占用，发布缓存索引。旧缓存[启动时合并](decisions/0001-download-ownership.md#索引与目录恢复)，与新缓存共用点播、单删和清空入口。有损、无损按各自上限和缓存时间淘汰。
-- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 检查非空音频与文件头。手动下载的扫描、点播和重复下载检查共用文件大小和修改时间（兼容旧版含状态变更时间的三段记录，批量重扫使用独立长超时）。播放缓存还须位于缓存根目录、是直属普通文件且长度与记录一致。检查超时保留记录，异步返回后复核扫描顺序和条目身份。
-- [DownloadController](../../lib/controllers/download_controller.dart) 按索引清理托管根目录的直属普通文件。删除受管下载后，按[同目录同名规则](decisions/0001-download-ownership.md#清理与冲突)清理未共用的普通 `.lrc`，包含用户放入的同名歌词。音频已缺失时只移除记录。不同名文件、符号链接及其目标保留。清播放缓存不联删歌词。
-- [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
+- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 仅检查非空音频与文件头（不再使用 `playbackStamp` 降级）。播放缓存还须位于缓存根目录、是直属普通文件且长度与记录一致。检查超时或瞬态错误保留记录，不改写元数据。
+- [DownloadController](../../lib/controllers/download_controller.dart) 按托管下载根目录边界清理直属普通文件。删除受管下载后，按[同目录同名规则](decisions/0001-download-ownership.md#清理与冲突)清理未共用的普通 `.lrc`，包含用户放入的同名歌词。托管根目录内的未关联音频支持显式单删（不删 `.lrc`）与勾选清空（`includeDiscovered: true`），默认清空保留。音频已缺失时只移除记录。不同名文件、符号链接及其目标保留。清播放缓存不联删歌词。
+- [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、显式重下（`force: true` 暂存并原子替换旧托管文件，失败或取消恢复原已完成记录）、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。
 
 Android 命中下一首预缓冲时，[回环代理](../../lib/services/next_track_prebuffer_io.dart)只为从头到尾的单次播放请求建立[临时副本](../../lib/services/playback_capture.dart)。首段已覆盖整首时无需续传。分段续传须核对强 ETag、区间和总长。首段带有强 ETag 而后段返回不同 ETag 时，中止本次代理响应，避免播放器读到混合版本。传输中写盘积压达到 1 MiB 时最多等待 50 ms，超时就丢弃副本。收齐后由写入任务异步完成末块，播放器无需等待。下载控制器在稳定播放 15 秒且收齐全部字节后，沿用手动下载优先的调度、音频格式校验、独占命名和索引保护。跳播、断流或撤销不会发布残片。直连和不具备复用条件的音源仍沿用原后台下载。

@@ -81,27 +81,11 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
         Toast.info('未授予音频权限，部分旧歌可能不可见');
       } else if (downloads.partialScan) {
         Toast.info('部分文件无法读取，请检查目录和权限');
-      } else if (downloads.hasMissingDownloads) {
-        Toast.info(
-          '扫描完成，共 ${downloads.downloadedSongs.length} 首，另有 ${downloads.missingDownloadCount} 首文件已缺失',
-        );
       } else {
         Toast.success('扫描完成，共 ${downloads.downloadedSongs.length} 首');
       }
     } finally {
       if (mounted) setState(() => _requesting = false);
-    }
-  }
-
-  Future<void> _pruneMissingDownloads() async {
-    try {
-      final removed = await widget.downloads.pruneUnavailableDownloads();
-      if (!mounted) return;
-      if (removed > 0) {
-        Toast.success('已清理 $removed 条失效记录');
-      }
-    } catch (_) {
-      if (mounted) Toast.error('清理失效记录失败，请稍后重试');
     }
   }
 
@@ -166,7 +150,6 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
               children: [
                 _DownloadedList(
                   onRescan: _requesting ? null : _rescan,
-                  onPruneMissing: _requesting ? null : _pruneMissingDownloads,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -192,11 +175,9 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
 /// 已下载列表。
 class _DownloadedList extends StatefulWidget {
   final VoidCallback? onRescan;
-  final VoidCallback? onPruneMissing;
 
   const _DownloadedList({
     required this.onRescan,
-    required this.onPruneMissing,
     required this.api,
     required this.auth,
     required this.player,
@@ -214,50 +195,11 @@ class _DownloadedList extends StatefulWidget {
 
 class _DownloadedListState extends State<_DownloadedList> {
   final ScrollController _scrollController = ScrollController();
-  final GlobalKey _foundSectionKey = GlobalKey();
 
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
-  }
-
-  Future<void> _scrollToFoundSection() async {
-    final ctx = _foundSectionKey.currentContext;
-    if (ctx != null) {
-      await Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-        alignment: 0.0,
-      );
-      return;
-    }
-    if (!_scrollController.hasClients) return;
-    _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-    await WidgetsBinding.instance.endOfFrame;
-    final afterCtx = _foundSectionKey.currentContext;
-    if (afterCtx != null && afterCtx.mounted) {
-      await Scrollable.ensureVisible(
-        afterCtx,
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        alignment: 0.0,
-      );
-    }
-  }
-
-  Widget _buildMissingBanner() {
-    final count = widget.downloads.missingDownloadCount;
-    return ListTile(
-      leading: const Icon(Icons.warning_amber_rounded),
-      title: Text('有 $count 首下载文件已缺失'),
-      subtitle: const Text('文件可能已被移动或删除，可清理失效记录'),
-      trailing: TextButton(
-        onPressed: widget.downloads.scanning ? null : widget.onPruneMissing,
-        child: const Text('清理失效记录'),
-      ),
-    );
   }
 
   Widget _buildPartialScanBanner() {
@@ -272,73 +214,15 @@ class _DownloadedListState extends State<_DownloadedList> {
     );
   }
 
-  Widget _buildDiscoveredJumpBanner(BuildContext context, int foundCount) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
-      child: Material(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: _scrollToFoundSection,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.folder_outlined,
-                  size: 18,
-                  color: colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '另有 $foundCount 首目录中的音乐',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
-                ),
-                Text(
-                  '查看',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: colorScheme.primary,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final downloads = widget.downloads;
-    return ListenableSelector<
-      ({
-        int revision,
-        bool scanning,
-        bool partial,
-        bool hasMissing,
-        int missingCount,
-      })
-    >(
+    return ListenableSelector<({int revision, bool scanning, bool partial})>(
       listenable: downloads.downloadsRevisionNotifier,
       selector: () => (
         revision: downloads.downloadsRevisionNotifier.value,
         scanning: downloads.scanning,
         partial: downloads.partialScan,
-        hasMissing: downloads.hasMissingDownloads,
-        missingCount: downloads.missingDownloadCount,
       ),
       builder: (context, state, _) {
         final entries = downloads.downloadEntries;
@@ -356,15 +240,12 @@ class _DownloadedListState extends State<_DownloadedList> {
                 ? '部分文件无法读取，请检查目录和权限后重新扫描'
                 : '已有旧歌曲？点右上角重新扫描下载目录',
           );
-          if (!state.hasMissing && !state.partial) {
+          if (!state.partial) {
             return empty;
           }
           return Column(
             children: [
-              if (state.partial)
-                _buildPartialScanBanner()
-              else if (state.hasMissing)
-                _buildMissingBanner(),
+              _buildPartialScanBanner(),
               Expanded(child: empty),
             ],
           );
@@ -387,30 +268,26 @@ class _DownloadedListState extends State<_DownloadedList> {
           }
         }
 
-        final completedSubtitle = found.isNotEmpty
-            ? '共 ${completed.length + found.length} 首（已下载 ${completed.length} 首 · 目录中 ${found.length} 首）'
-            : '${completed.length} 首';
+        final unified = <DownloadEntry>[...completed, ...found];
 
         return CustomScrollView(
           controller: _scrollController,
           slivers: [
             if (state.partial)
-              SliverToBoxAdapter(child: _buildPartialScanBanner())
-            else if (state.hasMissing)
-              SliverToBoxAdapter(child: _buildMissingBanner()),
-            if (completed.isNotEmpty && found.isNotEmpty)
-              SliverToBoxAdapter(
-                child: _buildDiscoveredJumpBanner(context, found.length),
-              ),
-            if (completed.isNotEmpty) ...[
+              SliverToBoxAdapter(child: _buildPartialScanBanner()),
+            if (unified.isNotEmpty) ...[
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(18, 8, 18, 1),
                   child: AppSectionHeader(
                     title: '已下载',
-                    subtitle: completedSubtitle,
+                    subtitle: '${unified.length} 首',
                     action: TextButton(
-                      onPressed: () => _confirmClearAll(context),
+                      onPressed: () => _confirmClearAll(
+                        context,
+                        hasIndexed: completed.isNotEmpty,
+                        discoveredCount: found.length,
+                      ),
                       child: const Text('清空下载'),
                     ),
                   ),
@@ -418,10 +295,10 @@ class _DownloadedListState extends State<_DownloadedList> {
               ),
               _songList(
                 context,
-                itemCount: completed.length,
+                itemCount: unified.length,
                 itemBuilder: (context, index) => _DownloadedSongRow(
-                  entry: completed[index],
-                  group: completed,
+                  entry: unified[index],
+                  group: unified,
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
@@ -466,31 +343,6 @@ class _DownloadedListState extends State<_DownloadedList> {
                     _FailedRow(entry: failed[index], downloads: downloads),
               ),
             ],
-            if (found.isNotEmpty) ...[
-              SliverToBoxAdapter(
-                child: Padding(
-                  key: _foundSectionKey,
-                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 2),
-                  child: AppSectionHeader(
-                    title: '目录中的音乐',
-                    subtitle: '${found.length} 首 · 只读，清空下载时保留',
-                  ),
-                ),
-              ),
-              _songList(
-                context,
-                itemCount: found.length,
-                separated: false,
-                itemBuilder: (context, index) => _DownloadedSongRow(
-                  entry: found[index],
-                  group: found,
-                  api: widget.api,
-                  auth: widget.auth,
-                  player: widget.player,
-                  downloads: downloads,
-                ),
-              ),
-            ],
             SliverToBoxAdapter(
               child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
             ),
@@ -500,33 +352,77 @@ class _DownloadedListState extends State<_DownloadedList> {
     );
   }
 
-  void _confirmClearAll(BuildContext context) {
+  void _confirmClearAll(
+    BuildContext context, {
+    required bool hasIndexed,
+    required int discoveredCount,
+  }) {
+    var includeDiscovered = false;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清空下载'),
-        content: const Text(
-          '将清空全部已下载记录，并删除应用托管下载目录中对应的已下载音频文件。目录内其他个人文件不会删除，删除后无法撤销。只读音乐和进行中的任务不受影响。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                final retained = await widget.downloads.clearAllDownloads();
-                if (retained > 0) Toast.info('已清空下载记录，保留 $retained 首本地音乐');
-              } catch (_) {
-                Toast.error('未能清空所有下载，请检查文件权限后重试');
-              }
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('清空'),
-          ),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final canConfirm = hasIndexed || includeDiscovered;
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('清空下载'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '将清空全部已下载记录，并删除应用托管下载目录中对应的已下载音频文件。未关联下载记录的本地文件和进行中的任务不会受影响，删除后无法撤销。',
+                ),
+                if (discoveredCount > 0) ...[
+                  const SizedBox(height: 12),
+                  CheckboxListTile(
+                    value: includeDiscovered,
+                    onChanged: (value) =>
+                        setDialogState(() => includeDiscovered = value == true),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('同时清空目录中其他音频文件'),
+                    subtitle: Text(
+                      '额外删除 $discoveredCount 首未关联下载记录的本地音频（不删歌词、符号链接与目录外文件）',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: !canConfirm
+                    ? null
+                    : () async {
+                        final shouldIncludeDiscovered = includeDiscovered;
+                        Navigator.pop(ctx);
+                        try {
+                          final retained = await widget.downloads
+                              .clearAllDownloads(
+                                includeDiscovered: shouldIncludeDiscovered,
+                              );
+                          if (retained > 0) {
+                            Toast.info(
+                              shouldIncludeDiscovered
+                                  ? '已清空下载，保留 $retained 首受保护或无法删除的文件'
+                                  : '已清空下载记录，保留 $retained 首本地文件',
+                            );
+                          }
+                        } catch (_) {
+                          Toast.error('未能清空所有下载，请检查文件权限后重试');
+                        }
+                      },
+                style: TextButton.styleFrom(foregroundColor: Colors.red),
+                child: const Text('清空'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -659,12 +555,46 @@ class _DownloadedSongRow extends StatelessWidget {
                     )
                   : null,
             ),
-            subtitle: Text(
-              song.artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            subtitle: entry.discovered
+                ? Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          song.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 0.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '本地文件',
+                          maxLines: 1,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                fontSize: 10,
+                                height: 1.2,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
+                    song.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -718,11 +648,11 @@ class _DownloadedSongRow extends StatelessWidget {
   }
 
   List<SongSheetAction> _removalActions(BuildContext context) {
-    if (entry.discovered || entry.filePath?.isNotEmpty != true) return const [];
+    if (entry.filePath?.isNotEmpty != true) return const [];
     return [
       SongSheetAction(
         icon: Icons.delete_outline_rounded,
-        title: '删除已下载文件',
+        title: entry.discovered ? '删除本地文件' : '删除已下载文件',
         danger: true,
         onTap: () => _confirmDeleteFile(context),
       ),
@@ -732,13 +662,16 @@ class _DownloadedSongRow extends StatelessWidget {
   Future<void> _confirmDeleteFile(BuildContext context) async {
     final path = entry.filePath;
     if (path == null || path.isEmpty) return;
+    final isDiscovered = entry.discovered;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text('删除已下载文件？'),
+        title: Text(isDiscovered ? '删除本地文件？' : '删除已下载文件？'),
         content: Text(
-          '将删除《${entry.song.title}》的音频、同名歌词及下载记录。删除后无法撤销。\\n\\n$path',
+          isDiscovered
+              ? '《${entry.song.title}》未关联应用下载记录，将直接从磁盘删除该音频文件（不会删除同名歌词）。删除后无法撤销。\n\n$path'
+              : '将删除《${entry.song.title}》的音频、同名歌词及下载记录。删除后无法撤销。\n\n$path',
         ),
         actions: [
           TextButton(
@@ -762,7 +695,7 @@ class _DownloadedSongRow extends StatelessWidget {
         expected: entry,
       );
       if (deleted) {
-        Toast.success('已删除已下载文件');
+        Toast.success(isDiscovered ? '已删除本地文件' : '已删除已下载文件');
       } else {
         Toast.error('文件受保护或已变化，请重新扫描后再试');
       }

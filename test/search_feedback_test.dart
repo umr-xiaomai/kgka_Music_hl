@@ -34,7 +34,11 @@ class _Downloads extends Fake implements DownloadController {
   @override
   bool isDownloaded(Song song) => false;
   @override
-  Future<void> download(Song song, AudioQuality quality) async {
+  Future<void> download(
+    Song song,
+    AudioQuality quality, {
+    bool force = false,
+  }) async {
     qualities.add(quality);
   }
 }

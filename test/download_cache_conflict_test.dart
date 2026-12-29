@@ -281,7 +281,6 @@ void main() {
 
     index.complete(
       DownloadIndex.keyFor(_song),
-      'stamp-1',
       DownloadEntry(
         song: _song,
         quality: _quality,

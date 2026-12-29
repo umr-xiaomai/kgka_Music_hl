@@ -27,7 +27,7 @@ class DownloadController extends ChangeNotifier {
   final DownloadService _service;
   final MusicApi _api;
   final _index = DownloadIndex();
-  late final _files = DownloadFileVerifier(_service, _index);
+  late final _files = DownloadFileVerifier(_service);
 
   late final _scheduler = DownloadScheduler(
     _service,
@@ -137,7 +137,6 @@ class DownloadController extends ChangeNotifier {
   bool get partialScan => _partialScan;
   int get missingDownloadCount => _index.unavailableCount;
   bool get hasMissingDownloads => _index.hasUnavailable;
-  bool get hasReplacedDownloads => _index.hasReplacedDownloads;
 
   int get scanRevision => _scanRevision;
   int get filesRevision => _index.filesRevision;
@@ -265,7 +264,6 @@ class DownloadController extends ChangeNotifier {
     _scanning = true;
     _notifyDownloadsChanged();
     try {
-      var stampsChanged = false;
       var checkFailed = false;
       final toCheck = _index.scanEntries.entries
           .where(
@@ -276,29 +274,25 @@ class DownloadController extends ChangeNotifier {
           .toList();
       await _forEachCacheIo(toCheck, (item) async {
         if (revision != _scanRevision) return;
-        final check = await _files.check(
+        final valid = await _files.check(
           item.value,
           checkTimeout: DownloadFileVerifier.rescanTimeout,
         );
         if (revision != _scanRevision) return;
-        if (check == null) {
+        if (valid == null) {
           checkFailed = true;
           return;
         }
-        if (!check.matches) {
+        if (!valid) {
+          // 仅从可见列表隐藏，绝不自动删除 sidecar 元数据，以便权限/目录恢复后自动还原。
           _index.markUnavailable(item.key, item.value);
           return;
         }
         if (_index.restoreAvailable(item.key, item.value)) {
           _scheduler.forgetAttempt(item.key);
         }
-        if (check.stamp != null &&
-            _index.recordStamp(item.key, item.value, check.stamp!)) {
-          stampsChanged = true;
-        }
       });
       if (revision != _scanRevision) return;
-      if (stampsChanged) await _index.persistDownloads();
       final active = _scheduler.pendingFiles;
       final found = await _service.discover(_index.occupiedPaths(active));
       if (revision != _scanRevision) return;
@@ -362,20 +356,14 @@ class DownloadController extends ChangeNotifier {
     }
     final key = _service.cacheKeyFor(song, quality);
     // 手动下载优先：即使当前切换了音质，也直接播放已有的完整本地文件。
+    // 点播仅做轻量存在与音频头检查，不因瞬时错误或时间戳变化降级 sidecar 记录。
     final downloadKey = DownloadIndex.keyFor(song);
     final download = _index.downloads[downloadKey];
     if (download?.status == DownloadStatus.downloaded &&
         download?.filePath != null) {
-      final check = await _files.check(download!);
-      if (identical(_index.downloads[downloadKey], download)) {
-        if (check != null && check.matches) {
-          _index.recordStamp(downloadKey, download, check.stamp!);
-          return download.filePath;
-        }
-        if (check != null) {
-          _index.markUnavailable(downloadKey, download);
-          _notifyDownloadsChanged();
-        }
+      final valid = await _files.check(download!);
+      if (identical(_index.downloads[downloadKey], download) && valid == true) {
+        return download.filePath;
       }
     }
     final cache = _index.playCache[key];
@@ -405,6 +393,9 @@ class DownloadController extends ChangeNotifier {
       .where((e) => e.status == DownloadStatus.downloaded)
       .map((e) => e.song)
       .toList();
+
+  List<Song> get discoveredSongs =>
+      _index.discovered.values.map((e) => e.song).toList();
 
   List<DownloadEntry> get downloadEntries =>
       _cachedDownloadEntries ??= List<DownloadEntry>.unmodifiable([
@@ -454,13 +445,18 @@ class DownloadController extends ChangeNotifier {
   // ===== 下载操作 =====
 
   /// 单曲等待传输与标签完成，批量只等待地址解析和入队。
-  Future<void> download(Song song, AudioQuality quality) async {
+  /// [force] 为 true 时强制重新下载并原子替换已有受管文件。
+  Future<void> download(
+    Song song,
+    AudioQuality quality, {
+    bool force = false,
+  }) async {
     if (song.source == SongSource.local) return;
     if (!_downloadIndexReady.isCompleted) {
       unawaited(initialize());
       await _downloadIndexReady.future;
     }
-    await _scheduler.download(song, quality);
+    await _scheduler.download(song, quality, force: force);
   }
 
   Future<BatchDownloadResult> enqueueBatch(
@@ -479,9 +475,12 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> cancelDownload(Song song) => _scheduler.cancelDownload(song);
 
-  /// 删除一首已下载歌曲及其索引记录。
+  /// 删除一首已下载歌曲（支持受管索引下载与托管根目录中的未关联音频文件）。
+  /// 未关联的目录音频仅删除音频本身，不自动删除同名 `.lrc`。
   Future<bool> deleteDownload(Song song, {DownloadEntry? expected}) async {
-    if (song.source == SongSource.local) return false;
+    if (song.source == SongSource.local || expected?.discovered == true) {
+      return _deleteDiscoveredFile(song.id, expected: expected);
+    }
     final key = DownloadIndex.keyFor(song);
     final entry = _index.downloads[key];
     if (entry == null ||
@@ -491,6 +490,28 @@ class DownloadController extends ChangeNotifier {
     }
     final retained = await _removeDownloads({key: entry});
     return retained == 0;
+  }
+
+  Future<bool> _deleteDiscoveredFile(
+    String id, {
+    DownloadEntry? expected,
+  }) async {
+    final entry = _index.discovered[id];
+    if (entry == null || (expected != null && !identical(entry, expected))) {
+      return false;
+    }
+    final path = entry.filePath;
+    if (path == null || path.isEmpty) return false;
+    final dirCache = <String, String>{};
+    final deleted = await _service.deleteManagedDownloadFile(
+      path,
+      isProtected: (candidate) =>
+          _isProtectedDownloadPath(candidate, dirCache: dirCache),
+    );
+    if (!deleted) return false;
+    _index.removeDiscovered(id, entry);
+    _notifyDownloadsChanged();
+    return true;
   }
 
   /// 清理已缺失或失效的下载索引记录，不删除磁盘上的任何文件。
@@ -504,16 +525,53 @@ class DownloadController extends ChangeNotifier {
   }
 
   /// 清空当前已完成的下载，返回保留音频的记录数。
-  Future<int> clearAllDownloads() async {
+  /// 默认仅清理已索引的受管下载；[includeDiscovered] 为 true 时一并清理托管根目录中的其他普通音频文件（不删 `.lrc`）。
+  Future<int> clearAllDownloads({bool includeDiscovered = false}) async {
     if (!_downloadIndexReady.isCompleted) await initialize();
-    return _removeDownloads({
+    var retained = await _removeDownloads({
       for (final item in _index.downloads.entries)
         if (item.value.status == DownloadStatus.downloaded)
           item.key: item.value,
-    });
+    }, rescanIfRetained: !includeDiscovered);
+    if (!includeDiscovered) return retained;
+
+    Object? firstError;
+    final dirCache = <String, String>{};
+    try {
+      for (final item in _index.discovered.entries.toList()) {
+        final entry = item.value;
+        if (!identical(_index.discovered[item.key], entry)) continue;
+        final path = entry.filePath;
+        if (path == null || path.isEmpty) continue;
+        try {
+          final deleted = await _service.deleteManagedDownloadFile(
+            path,
+            isProtected: (candidate) =>
+                _isProtectedDownloadPath(candidate, dirCache: dirCache),
+          );
+          if (!deleted) {
+            retained++;
+            continue;
+          }
+          _index.removeDiscovered(item.key, entry);
+        } catch (error) {
+          firstError ??= error;
+          if (identical(_index.discovered[item.key], entry)) retained++;
+          debugPrint('[Download] 删除目录音频失败 ($path): $error');
+        }
+      }
+    } finally {
+      _notifyDownloadsChanged();
+      if (retained > 0) await rescanDownloads();
+    }
+    if (firstError != null) throw firstError;
+    return retained;
   }
 
-  Future<int> _removeDownloads(Map<String, DownloadEntry> entries) async {
+  Future<int> _removeDownloads(
+    Map<String, DownloadEntry> entries, {
+    bool rescanIfRetained = true,
+  }) async {
     var retained = 0;
     Object? firstError;
     final dirCache = <String, String>{};
@@ -713,7 +771,7 @@ class DownloadController extends ChangeNotifier {
     } finally {
       _notifyDownloadsChanged();
       await _index.persistDownloads();
-      if (retained > 0) await rescanDownloads();
+      if (rescanIfRetained && retained > 0) await rescanDownloads();
     }
     if (firstError != null) throw firstError;
     return retained;

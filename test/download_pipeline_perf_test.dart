@@ -162,7 +162,7 @@ void main() {
           onDownload: () => transferGate.future,
         );
         final index = DownloadIndex();
-        final files = DownloadFileVerifier(service, index);
+        final files = DownloadFileVerifier(service);
         final scheduler = DownloadScheduler(
           service,
           api,
@@ -225,7 +225,7 @@ void main() {
         );
         final service = _CapturingDownloadService(tempDir);
         final index = DownloadIndex();
-        final files = DownloadFileVerifier(service, index);
+        final files = DownloadFileVerifier(service);
         final scheduler = DownloadScheduler(
           service,
           api,
