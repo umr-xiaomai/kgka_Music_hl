@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -53,6 +53,7 @@ class DesktopPlayerBar extends StatefulWidget {
     required this.onOpenPlayer,
     required this.onToggleQueue,
     this.queueOpen = false,
+    this.effectsFrozen,
   });
 
   final PlayerController player;
@@ -60,6 +61,7 @@ class DesktopPlayerBar extends StatefulWidget {
   final VoidCallback onOpenPlayer;
   final VoidCallback onToggleQueue;
   final bool queueOpen;
+  final ValueListenable<bool>? effectsFrozen;
 
   @override
   State<DesktopPlayerBar> createState() => _DesktopPlayerBarState();
@@ -73,8 +75,9 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
     final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
     final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
     final isLiquid = ThemeController.instance.liquidGlassEnabled;
+    final useBlur = isLiquid && ThemeController.instance.backgroundEnabled;
 
-    final content = RepaintBoundary(
+    final innerContent = RepaintBoundary(
       child: TickerAwareListenableBuilder(
         listenable: widget.player,
         builder: (context, _) {
@@ -82,16 +85,7 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
           return LayoutBuilder(
             builder: (context, constraints) {
               final compactWidth = constraints.maxWidth < 960;
-              return Container(
-                height: 84,
-                decoration: BoxDecoration(
-                  color: colorScheme.surface.withValues(
-                    alpha: isLiquid ? .82 : .98,
-                  ),
-                  border: Border(
-                    top: BorderSide(color: colorScheme.outlineVariant),
-                  ),
-                ),
+              return Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: compactWidth ? 12 : 18,
                 ),
@@ -133,24 +127,46 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
       ),
     );
 
-    if (isLiquid) {
-      return ClipRect(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                  child: const SizedBox.expand(),
+    Widget buildSurface({required bool freezeEffects, required Widget child}) {
+      final activeBlur = useBlur && !freezeEffects;
+      final surfaceAlpha = activeBlur ? .82 : (isLiquid ? .94 : .98);
+      final surface = Container(
+        height: 84,
+        decoration: BoxDecoration(
+          color: colorScheme.surface.withValues(alpha: surfaceAlpha),
+          border: Border(top: BorderSide(color: colorScheme.outlineVariant)),
+        ),
+        child: child,
+      );
+      if (activeBlur) {
+        return ClipRect(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                    child: const SizedBox.expand(),
+                  ),
                 ),
               ),
-            ),
-            content,
-          ],
-        ),
+              surface,
+            ],
+          ),
+        );
+      }
+      return surface;
+    }
+
+    if (useBlur && widget.effectsFrozen != null) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: widget.effectsFrozen!,
+        child: innerContent,
+        builder: (context, freezeEffects, child) =>
+            buildSurface(freezeEffects: freezeEffects, child: child!),
       );
     }
-    return content;
+    return buildSurface(freezeEffects: false, child: innerContent);
   }
 
   Widget _buildTrackInfo(
