@@ -34,13 +34,33 @@ class DownloadController extends ChangeNotifier {
     _api,
     _index,
     _files,
-    onChanged: notifyListeners,
+    onChanged: _notifyDownloadsChanged,
     onProgress: _onDownloadProgress,
     onPathClaimed: _onDownloadPathClaimed,
   );
 
   final Map<String, _ManagedProgressNotifier> _progressNotifiers = {};
+  final ValueNotifier<int> downloadsRevisionNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> playCacheRevisionNotifier = ValueNotifier<int>(0);
+  List<DownloadEntry>? _cachedDownloadEntries;
+  List<PlayCacheEntry>? _cachedPlayCacheEntries;
   bool _disposed = false;
+
+  void _notifyDownloadsChanged() {
+    _cachedDownloadEntries = null;
+    if (!_disposed) {
+      downloadsRevisionNotifier.value++;
+      notifyListeners();
+    }
+  }
+
+  void _notifyPlayCacheChanged() {
+    _cachedPlayCacheEntries = null;
+    if (!_disposed) {
+      playCacheRevisionNotifier.value++;
+      notifyListeners();
+    }
+  }
 
   /// 按单曲订阅节流后的下载进度，避免逐 chunk 进度变化触发全局列表重建。
   /// 只读查询，不在 build() 期间同步改写已有 notifier.value；无监听且非下载中时自动回收。
@@ -177,6 +197,12 @@ class DownloadController extends ChangeNotifier {
       _downloadTitleFirst = prefs.getBool(_downloadTitleFirstKey) ?? false;
       _service.titleFirst = _downloadTitleFirst;
       await _index.restore(prefs);
+      _cachedDownloadEntries = null;
+      _cachedPlayCacheEntries = null;
+      if (!_disposed) {
+        downloadsRevisionNotifier.value++;
+        playCacheRevisionNotifier.value++;
+      }
     } catch (error) {
       debugPrint('[KA Music] Failed to restore download index: $error');
     } finally {
@@ -213,7 +239,7 @@ class DownloadController extends ChangeNotifier {
     final revision = ++_scanRevision;
     _discoveryDone ??= Completer<void>();
     _scanning = true;
-    notifyListeners();
+    _notifyDownloadsChanged();
     try {
       var stampsChanged = false;
       var checkFailed = false;
@@ -259,7 +285,7 @@ class DownloadController extends ChangeNotifier {
         _scanning = false;
         _discoveryDone?.complete();
         _discoveryDone = null;
-        notifyListeners();
+        _notifyDownloadsChanged();
       }
     }
   }
@@ -277,6 +303,8 @@ class DownloadController extends ChangeNotifier {
     for (final notifier in notifiers) {
       notifier.dispose();
     }
+    downloadsRevisionNotifier.dispose();
+    playCacheRevisionNotifier.dispose();
     super.dispose();
   }
 
@@ -319,7 +347,7 @@ class DownloadController extends ChangeNotifier {
         }
         if (check != null) {
           _index.markUnavailable(downloadKey, download);
-          notifyListeners();
+          _notifyDownloadsChanged();
         }
       }
     }
@@ -330,7 +358,7 @@ class DownloadController extends ChangeNotifier {
     if (check != null && check.matches) return cache.filePath;
     if (check != null) {
       _index.playCache.remove(cache.cacheKey);
-      notifyListeners();
+      _notifyPlayCacheChanged();
       await _persistPlayCache();
     }
     return null;
@@ -351,12 +379,14 @@ class DownloadController extends ChangeNotifier {
       .map((e) => e.song)
       .toList();
 
-  List<DownloadEntry> get downloadEntries => [
-    ..._index.downloads.values,
-    ..._index.discovered.values,
-  ];
+  List<DownloadEntry> get downloadEntries =>
+      _cachedDownloadEntries ??= List<DownloadEntry>.unmodifiable([
+        ..._index.downloads.values,
+        ..._index.discovered.values,
+      ]);
 
-  List<PlayCacheEntry> get playCacheEntries => _index.playCache.values.toList();
+  List<PlayCacheEntry> get playCacheEntries => _cachedPlayCacheEntries ??=
+      List<PlayCacheEntry>.unmodifiable(_index.playCache.values);
 
   /// 按列表中的音频文件统计，包含原下载目录中仍可播放的记录。
   Future<int> getDownloadDirSize() async {
@@ -644,7 +674,7 @@ class DownloadController extends ChangeNotifier {
         }
       }
     } finally {
-      notifyListeners();
+      _notifyDownloadsChanged();
       await _index.persistDownloads();
       if (retained > 0) await rescanDownloads();
     }
@@ -664,7 +694,7 @@ class DownloadController extends ChangeNotifier {
 
   Future<void> _onDownloadPathClaimed(String path) async {
     if (!await _index.evictPlayCacheForPath(path)) return;
-    notifyListeners();
+    _notifyPlayCacheChanged();
     await _persistPlayCache();
   }
 
@@ -889,7 +919,7 @@ class DownloadController extends ChangeNotifier {
         size: size,
         cachedAt: DateTime.now(),
       );
-      notifyListeners();
+      _notifyPlayCacheChanged();
       await _persistPlayCache();
       // LRU 清理
       await _prunePlayCache(excludePaths: {path});
@@ -928,7 +958,7 @@ class DownloadController extends ChangeNotifier {
         }
       });
     } finally {
-      notifyListeners();
+      _notifyPlayCacheChanged();
       await _persistPlayCache();
     }
     final error = firstError;
@@ -966,7 +996,7 @@ class DownloadController extends ChangeNotifier {
     final entry = _index.playCache[key];
     if (entry != null) {
       await _removeCachedFile(entry);
-      notifyListeners();
+      _notifyPlayCacheChanged();
       await _persistPlayCache();
     }
   }
@@ -1054,7 +1084,7 @@ class DownloadController extends ChangeNotifier {
       }
     });
     if (changed) {
-      notifyListeners();
+      _notifyPlayCacheChanged();
       await _persistPlayCache();
     }
   }

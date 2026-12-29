@@ -1176,10 +1176,11 @@ class _RecommendHeader extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (!isCarMode)
-              AnimatedBuilder(
-                animation: auth,
-                builder: (context, _) {
-                  final nickname = auth.profile?.nickname.trim();
+              ListenableSelector<String?>(
+                listenable: auth,
+                selector: () => auth.profile?.nickname.trim(),
+                child: headerActions,
+                builder: (context, nickname, trailing) {
                   final greeting = _homeGreeting(DateTime.now().hour);
                   final subtitle = nickname == null || nickname.isEmpty
                       ? '$greeting，今天想听点什么？'
@@ -1187,7 +1188,7 @@ class _RecommendHeader extends StatelessWidget {
                   return AppPageTitle(
                     title: '发现',
                     subtitle: subtitle,
-                    trailing: headerActions,
+                    trailing: trailing,
                   );
                 },
               ),
@@ -2368,81 +2369,77 @@ class _DiscoverySongSection extends StatelessWidget {
     if (songs.isEmpty) return const SizedBox.shrink();
     final colorScheme = Theme.of(context).colorScheme;
     final preview = songs.take(3).toList();
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 2),
-              child: Text(
-                '宝藏音乐故事 · 为你推荐',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 2),
+          child: Text(
+            '宝藏音乐故事 · 为你推荐',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 2, top: 4, bottom: 6),
+          child: Row(
+            children: [
+              Text(
+                '潮流尝鲜',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -.3,
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 2, top: 4, bottom: 6),
-              child: Row(
-                children: [
-                  Text(
-                    '潮流尝鲜',
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -.3,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Tooltip(
-                    message: '播放全部',
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () => onPlay(songs.first, songs),
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: colorScheme.surfaceContainerHighest
-                                .withValues(alpha: .8),
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            Icons.play_arrow_rounded,
-                            size: 22,
-                            color: colorScheme.onSurface,
-                          ),
+              const SizedBox(width: 10),
+              Tooltip(
+                message: '播放全部',
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => onPlay(songs.first, songs),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerHighest.withValues(
+                          alpha: .8,
                         ),
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.play_arrow_rounded,
+                        size: 22,
+                        color: colorScheme.onSurface,
                       ),
                     ),
                   ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: '查看全部',
-                    onPressed: onOpenAll,
-                    icon: const Icon(Icons.chevron_right_rounded),
-                  ),
-                ],
+                ),
               ),
-            ),
-            for (final song in preview)
-              _DiscoverySongRow(
-                song: song,
-                queue: songs,
-                onPlay: onPlay,
-                isLiked: auth.isLiked(song),
-                onLikeTap: () => onLikeTap(song),
-                player: player,
-                onViewArtist: () => onViewArtist(song),
+              const Spacer(),
+              IconButton(
+                tooltip: '查看全部',
+                onPressed: onOpenAll,
+                icon: const Icon(Icons.chevron_right_rounded),
               ),
-          ],
-        );
-      },
+            ],
+          ),
+        ),
+        for (final song in preview)
+          _DiscoverySongRow(
+            song: song,
+            queue: songs,
+            onPlay: onPlay,
+            auth: auth,
+            onLikeTap: () => onLikeTap(song),
+            player: player,
+            onViewArtist: () => onViewArtist(song),
+          ),
+      ],
     );
   }
 }
@@ -2452,7 +2449,7 @@ class _DiscoverySongRow extends StatelessWidget {
     required this.song,
     required this.queue,
     required this.onPlay,
-    required this.isLiked,
+    required this.auth,
     required this.onLikeTap,
     required this.player,
     required this.onViewArtist,
@@ -2461,7 +2458,7 @@ class _DiscoverySongRow extends StatelessWidget {
   final Song song;
   final List<Song> queue;
   final void Function(Song song, List<Song> queue) onPlay;
-  final bool isLiked;
+  final AuthController auth;
   final VoidCallback onLikeTap;
   final PlayerController player;
   final VoidCallback onViewArtist;
@@ -2585,23 +2582,29 @@ class _DiscoverySongRow extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     if (song.source == SongSource.kugou)
-                      IconButton(
-                        tooltip: isLiked ? '取消收藏' : '收藏',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 38,
-                          height: 38,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onPressed: onLikeTap,
-                        icon: Icon(
-                          isLiked
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          color: isLiked
-                              ? colorScheme.error
-                              : colorScheme.onSurfaceVariant,
-                          size: 22,
-                        ),
+                      ListenableSelector<bool>(
+                        listenable: auth,
+                        selector: () => auth.isLiked(song),
+                        builder: (context, isLiked, _) {
+                          return IconButton(
+                            tooltip: isLiked ? '取消收藏' : '收藏',
+                            constraints: const BoxConstraints.tightFor(
+                              width: 38,
+                              height: 38,
+                            ),
+                            padding: EdgeInsets.zero,
+                            onPressed: onLikeTap,
+                            icon: Icon(
+                              isLiked
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              color: isLiked
+                                  ? colorScheme.error
+                                  : colorScheme.onSurfaceVariant,
+                              size: 22,
+                            ),
+                          );
+                        },
                       ),
                   ],
                 ),

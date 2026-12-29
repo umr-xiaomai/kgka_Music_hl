@@ -1030,12 +1030,14 @@ class DownloadService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) => DownloadMetadataWriter.write(
     filePath: filePath,
     sourcePath: sourcePath,
     song: song,
     lyricsText: lyricsText,
     saveLyricsFile: saveLyricsFile,
+    coverBytes: coverBytes,
   );
 
   Future<void> cancel(String cacheKey) async =>

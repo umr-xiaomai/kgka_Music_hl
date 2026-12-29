@@ -1894,10 +1894,10 @@ class _SearchResults extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     if (!isExternal)
-                      AnimatedBuilder(
-                        animation: auth,
-                        builder: (context, _) {
-                          final liked = isLiked(song);
+                      ListenableSelector<bool>(
+                        listenable: auth,
+                        selector: () => isLiked(song),
+                        builder: (context, liked, _) {
                           return IconButton(
                             onPressed: () => onLikeTap(song),
                             icon: Icon(

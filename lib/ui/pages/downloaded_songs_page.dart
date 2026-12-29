@@ -94,11 +94,18 @@ class _DownloadedSongsPageState extends State<DownloadedSongsPage>
             surfaceTintColor: Colors.transparent,
             title: const Text('已下载'),
             actions: [
-              AnimatedBuilder(
-                animation: Listenable.merge([_tabController, widget.downloads]),
-                builder: (context, _) {
-                  if (_tabController.index != 0) return const SizedBox.shrink();
-                  final busy = _requesting || widget.downloads.scanning;
+              ListenableSelector<({int tabIndex, bool scanning})>(
+                listenable: Listenable.merge([
+                  _tabController,
+                  widget.downloads.downloadsRevisionNotifier,
+                ]),
+                selector: () => (
+                  tabIndex: _tabController.index,
+                  scanning: widget.downloads.scanning,
+                ),
+                builder: (context, state, _) {
+                  if (state.tabIndex != 0) return const SizedBox.shrink();
+                  final busy = _requesting || state.scanning;
                   return IconButton(
                     tooltip: '重新扫描下载目录',
                     onPressed: busy ? null : _rescan,
@@ -177,12 +184,17 @@ class _DownloadedList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: downloads,
-      builder: (context, _) {
+    return ListenableSelector<({int revision, bool scanning, bool partial})>(
+      listenable: downloads.downloadsRevisionNotifier,
+      selector: () => (
+        revision: downloads.downloadsRevisionNotifier.value,
+        scanning: downloads.scanning,
+        partial: downloads.partialScan,
+      ),
+      builder: (context, state, _) {
         final entries = downloads.downloadEntries;
         if (entries.isEmpty) {
-          if (downloads.scanning) {
+          if (state.scanning) {
             return const Center(child: CircularProgressIndicator());
           }
           return _emptyState(
@@ -190,7 +202,7 @@ class _DownloadedList extends StatelessWidget {
             '还没有已下载歌曲',
             Platform.isAndroid && player.localMusic?.hasPermission == false
                 ? '点右上角授权访问音乐，找回旧下载'
-                : downloads.partialScan
+                : state.partial
                 ? '部分文件无法读取，请检查目录和权限后重新扫描'
                 : '已有旧歌曲？点右上角重新扫描下载目录',
           );
@@ -791,9 +803,10 @@ class _PlayCacheList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: downloads,
-      builder: (context, _) {
+    return ListenableSelector<int>(
+      listenable: downloads.playCacheRevisionNotifier,
+      selector: () => downloads.playCacheRevisionNotifier.value,
+      builder: (context, _, _) {
         final entries = downloads.playCacheEntries;
         if (entries.isEmpty) {
           return _emptyState(context, '还没有播放缓存', '播放歌曲后会自动缓存');

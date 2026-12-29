@@ -249,6 +249,7 @@ class _ChunkedProgressDownloadService extends DownloadService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) async {
     final source = sourcePath ?? filePath;
     if (source != filePath) {

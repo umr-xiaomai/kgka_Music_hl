@@ -780,9 +780,10 @@ class _AppShellState extends State<AppShell>
         child: Scaffold(
           extendBody: true,
           backgroundColor: Colors.transparent,
-          body: ListenableBuilder(
+          body: ListenableSelector<bool>(
             listenable: widget.theme,
-            builder: (context, _) {
+            selector: () => widget.theme.liquidGlassEnabled,
+            builder: (context, isLiquid, _) {
               if (!useNavRail) {
                 return LiquidGlassBackground(
                   child: AdaptiveContentPadding(child: pageArea),
@@ -806,7 +807,6 @@ class _AppShellState extends State<AppShell>
                         0.0,
                         double.infinity,
                       );
-                  final isLiquid = widget.theme.liquidGlassEnabled;
 
                   final railAndContent = Stack(
                     children: [
