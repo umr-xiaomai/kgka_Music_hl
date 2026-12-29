@@ -2884,7 +2884,10 @@ class PlayerController extends ChangeNotifier
   }
 
   /// 读取本地播放统计。
-  Future<PlaybackStats> getPlaybackStats() => _statsService.getStats();
+  Future<PlaybackStats> getPlaybackStats() async {
+    await _flushListenStats(immediate: true);
+    return _statsService.getStats();
+  }
 
   /// 清空成功时切分当前播放时段，保留待上报时长，丢弃此前的本地重试量。
   Future<void> clearPlaybackStats() => _clearingPlaybackStats ??= _statsService
@@ -4572,7 +4575,7 @@ class PlayerController extends ChangeNotifier
       if (!isPlaying) {
         _cancelNextPrebuffer();
       }
-      // 退到后台时立刻落盘一次完整队列（仅在状态由前转后时执行一次，
+      // 退到后台时立刻落盘一次完整队列与未结算听歌统计（仅在状态由前转后时执行一次，
       // 避免 inactive -> hidden -> paused 连续触发三次全量序列化）。
       _queueSaveTimer?.cancel();
       if (_queueDirty) {
@@ -4580,6 +4583,12 @@ class PlayerController extends ChangeNotifier
       } else {
         _saveCurrentPosition();
       }
+      if (_listenTimeStartedAt != null) {
+        _collectListeningTime(paused: false);
+        final account = _listeningAccount;
+        if (account != null) unawaited(_persistPendingListenTime(account));
+      }
+      unawaited(_flushListenStats(immediate: true));
     }
     if (isForeground) {
       _superLyric.resetRetryBackoff();
@@ -5006,10 +5015,10 @@ class PlayerController extends ChangeNotifier
     _pauseListeningTimeTracker();
   }
 
-  /// 每 15 秒一次：独立累计本地统计，并按 5 分钟周期向服务端上报。
+  /// 每 15 秒一次：内存合并累计本地统计（按 60 秒窗口批量落盘），并按 5 分钟周期向服务端上报。
   Future<void> _onListenTimeTick() async {
     _collectListeningTime(paused: false);
-    await _flushListenStats();
+    await _flushListenStats(immediate: false);
     await _maybeReportListeningTime();
   }
 
@@ -5032,7 +5041,9 @@ class PlayerController extends ChangeNotifier
       if (account != null) unawaited(_persistPendingListenTime(account));
       // 暂停/切歌时立刻把已听时长结进本地统计，避免只听了十几秒就退出
       // 导致这段时间完全没有被记录。
-      unawaited(_flushListenStats());
+      unawaited(_flushListenStats(immediate: true));
+    } else if (_statsService.pendingListenTime > Duration.zero) {
+      unawaited(_flushListenStats(immediate: true));
     }
     _listenTimeTimer?.cancel();
     _listenTimeTimer = null;
@@ -5041,17 +5052,25 @@ class PlayerController extends ChangeNotifier
   /// 把尚未计入本地统计的听歌时长增量写入统计。
   ///
   /// 与服务端上报完全解耦：接口失败、未登录、离线播放都不影响本地统计。
-  Future<void> _flushListenStats() async {
+  /// 周期性 15s tick 以 `immediate: false` 合并缓冲，暂停/切歌/退后台/销毁时立刻落盘。
+  Future<void> _flushListenStats({bool immediate = false}) async {
     // 清空期间先累计，避免把清空前的重试量排到删除操作之后写回。
     if (_clearingPlaybackStats != null) return;
     final delta = _pendingLocalListenTime;
-    if (delta < const Duration(seconds: 1)) return;
-    _pendingLocalListenTime = Duration.zero;
-    try {
-      await _statsService.addListenTime(delta);
-    } catch (_) {
-      // 等待写盘时可能已经暂停或再次结算，合并重试，不能覆盖新时段。
-      _pendingLocalListenTime += delta;
+    if (delta >= const Duration(seconds: 1)) {
+      _pendingLocalListenTime = Duration.zero;
+      try {
+        await _statsService.addListenTime(delta, immediate: immediate);
+      } catch (_) {
+        // 等待写盘时可能已经暂停或再次结算，合并重试，不能覆盖新时段。
+        _pendingLocalListenTime += delta;
+      }
+      return;
+    }
+    if (immediate) {
+      try {
+        await _statsService.flush();
+      } catch (_) {}
     }
   }
 
@@ -5252,6 +5271,7 @@ class PlayerController extends ChangeNotifier
     unawaited(_prebuffer.dispose());
     _cancelAutomaticResume();
     _pauseListeningTimeTracker();
+    unawaited(_statsService.dispose());
     _stopPositionSaving();
     _queueSaveTimer?.cancel();
     _playCacheTimer?.cancel();

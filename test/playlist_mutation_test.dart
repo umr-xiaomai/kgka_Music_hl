@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -228,5 +229,70 @@ void main() {
     addTearDown(client.close);
     expect(await MusicApi(client).userPlaylists(), isEmpty);
     expect(count, 2);
+  });
+
+  test('非幂等歌单写接口默认硬超时在 60-90 秒区间内', () {
+    expect(
+      ApiClient.defaultNonIdempotentWriteTimeout,
+      greaterThanOrEqualTo(const Duration(seconds: 60)),
+    );
+    expect(
+      ApiClient.defaultNonIdempotentWriteTimeout,
+      lessThanOrEqualTo(const Duration(seconds: 90)),
+    );
+  });
+
+  for (final entry in mutations.entries) {
+    test('${entry.key} 超时后抛出 PlaylistWriteUnconfirmed 且不重试', () async {
+      var calls = 0;
+      final client = ApiClient(
+        nonIdempotentWriteTimeout: const Duration(milliseconds: 25),
+        client: MockClient((_) {
+          calls++;
+          return Completer<http.Response>().future;
+        }),
+      );
+      addTearDown(client.close);
+
+      await expectLater(
+        entry.value(MusicApi(client)),
+        throwsA(isA<PlaylistWriteUnconfirmed>()),
+      );
+      expect(calls, 1);
+    });
+  }
+
+  test('歌单写接口半开连接超时后中止底层连接、不重试并抛出 PlaylistWriteUnconfirmed', () async {
+    final prior = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prior);
+    SharedPreferences.setMockInitialValues({});
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final previous = AppConfig.customBaseUrl;
+    addTearDown(() => AppConfig.saveCustomBaseUrl(previous));
+    await AppConfig.saveCustomBaseUrl('http://127.0.0.1:${server.port}');
+
+    var attempts = 0;
+    final closed = Completer<void>();
+    server.listen((req) async {
+      attempts++;
+      final socket = await req.response.detachSocket(writeHeaders: false);
+      await socket.drain<void>();
+      await socket.close();
+      if (!closed.isCompleted) closed.complete();
+    });
+
+    final client = ApiClient(
+      nonIdempotentWriteTimeout: const Duration(milliseconds: 120),
+    );
+    addTearDown(client.close);
+
+    await expectLater(
+      MusicApi(client).createPlaylist('半开连接测试'),
+      throwsA(isA<PlaylistWriteUnconfirmed>()),
+    );
+    await closed.future.timeout(const Duration(seconds: 3));
+    expect(attempts, 1);
   });
 }

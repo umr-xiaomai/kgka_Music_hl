@@ -1838,7 +1838,12 @@ class MusicApi {
       );
     } on http.ClientException {
       throw PlaylistWriteUnconfirmed();
+    } on TimeoutException {
+      throw PlaylistWriteUnconfirmed();
     } on ApiException catch (error) {
+      if (error.isTimeout) {
+        throw PlaylistWriteUnconfirmed(statusCode: error.statusCode);
+      }
       if ((error.statusCode ?? 0) < 500) rethrow;
       throw PlaylistWriteUnconfirmed(statusCode: error.statusCode);
     }

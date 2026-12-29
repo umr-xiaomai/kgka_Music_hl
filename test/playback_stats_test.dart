@@ -543,4 +543,175 @@ void main() {
       }
     });
   });
+
+  group('PlaybackStats 合并落盘与写入放大消除', () {
+    test('兼容旧版 totalListenSeconds JSON 迁移加载', () async {
+      SharedPreferences.setMockInitialValues({
+        'playback_stats':
+            '{"totalPlays":4,"totalListenSeconds":125,"artistPlayCount":{"旧歌手":4},"songPlayCount":{"旧歌":4}}',
+      });
+      final service = PlaybackStatsService();
+      final stats = await service.getStats();
+      expect(stats.totalPlays, 4);
+      expect(stats.totalListenTime, const Duration(seconds: 125));
+      expect(stats.artistLabelFor('旧歌手'), '旧歌手');
+      expect(stats.songLabelFor('旧歌'), '旧歌');
+    });
+
+    test('延迟模式合并多次 15s 增量，不逐次写入 SharedPreferences，到期或 flush 一次落盘', () async {
+      var statsWriteCount = 0;
+      final store = _StatsStore()
+        ..onStatsWrite = () async {
+          statsWriteCount++;
+          return true;
+        };
+      SharedPreferencesStorePlatform.instance = store;
+
+      final service = PlaybackStatsService(
+        listenFlushDelay: const Duration(milliseconds: 50),
+      );
+      await service.addListenTime(
+        const Duration(seconds: 15),
+        immediate: false,
+      );
+      await service.addListenTime(
+        const Duration(seconds: 15),
+        immediate: false,
+      );
+      await service.addListenTime(
+        const Duration(seconds: 15),
+        immediate: false,
+      );
+
+      expect(statsWriteCount, 0);
+      expect(service.pendingListenTime, const Duration(seconds: 45));
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(statsWriteCount, 1);
+      expect(service.pendingListenTime, Duration.zero);
+
+      final restored = await PlaybackStatsService().getStats();
+      expect(restored.totalListenTime, const Duration(seconds: 45));
+    });
+
+    test('recordPlay 切歌吸收缓冲听歌时长，仅触发一次写入', () async {
+      var statsWriteCount = 0;
+      final store = _StatsStore()
+        ..onStatsWrite = () async {
+          statsWriteCount++;
+          return true;
+        };
+      SharedPreferencesStorePlatform.instance = store;
+
+      final service = PlaybackStatsService(
+        listenFlushDelay: const Duration(seconds: 60),
+      );
+      await service.addListenTime(
+        const Duration(seconds: 30),
+        immediate: false,
+      );
+      expect(statsWriteCount, 0);
+
+      await service.recordPlay(
+        const Song(id: '2', hash: 'H2', title: '新歌', artist: '歌手'),
+      );
+      expect(statsWriteCount, 1);
+      expect(service.pendingListenTime, Duration.zero);
+
+      final stats = await PlaybackStatsService().getStats();
+      expect(stats.totalPlays, 1);
+      expect(stats.totalListenTime, const Duration(seconds: 30));
+    });
+
+    test('dispose 取消定时器并落盘剩余缓冲时长', () async {
+      var statsWriteCount = 0;
+      final store = _StatsStore()
+        ..onStatsWrite = () async {
+          statsWriteCount++;
+          return true;
+        };
+      SharedPreferencesStorePlatform.instance = store;
+
+      final service = PlaybackStatsService(
+        listenFlushDelay: const Duration(seconds: 60),
+      );
+      await service.addListenTime(
+        const Duration(seconds: 22),
+        immediate: false,
+      );
+      expect(statsWriteCount, 0);
+
+      await service.dispose();
+      expect(statsWriteCount, 1);
+      expect(service.pendingListenTime, Duration.zero);
+
+      final restored = await PlaybackStatsService().getStats();
+      expect(restored.totalListenTime, const Duration(seconds: 22));
+    });
+
+    testWidgets('连续播放多个 15s 周期不触发逐次写盘，暂停与退后台立即落盘且时长准确', (tester) async {
+      var statsWriteCount = 0;
+      final store = _StatsStore()
+        ..onStatsWrite = () async {
+          statsWriteCount++;
+          return true;
+        };
+      SharedPreferencesStorePlatform.instance = store;
+
+      final client = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/song/url') {
+            return jsonResponse({
+              'url': ['https://audio.invalid/a.mp3'],
+            });
+          }
+          return jsonResponse({'status': 1, 'data': {}});
+        }),
+      );
+      addTearDown(client.close);
+      final rig = PlaybackRig(MusicApi(client));
+      try {
+        final player = rig.player..listeningTimeNow = tester.binding.clock.now;
+        await player.settingsRestored;
+        const song = Song(id: 'a', hash: 'A', title: 'A', artist: '歌手');
+        final play = player.playSong(song, queue: const [song]);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await play;
+
+        // 起播 recordPlay 写入 1 次。
+        expect(statsWriteCount, 1);
+
+        // 连续推进 3 个 15s 周期（共 45s，尚未达到 60s 合并落盘窗口）。
+        await tester.pump(const Duration(seconds: 14));
+        await tester.pump(const Duration(seconds: 15));
+        await tester.pump(const Duration(seconds: 15));
+        expect(statsWriteCount, 1);
+
+        // 退到后台立即落盘。
+        player.setAppForeground(false);
+        await tester.pump();
+        expect(statsWriteCount, 2);
+        expect(
+          (await PlaybackStatsService().getStats()).totalListenTime,
+          const Duration(seconds: 45),
+        );
+
+        // 回到前台继续播放 10s 后暂停，暂停立即落盘。
+        player.setAppForeground(true);
+        await tester.pump(const Duration(seconds: 10));
+        expect(statsWriteCount, 2);
+
+        await player.pause();
+        await tester.pump();
+        expect(statsWriteCount, 3);
+        expect(
+          (await PlaybackStatsService().getStats()).totalListenTime,
+          const Duration(seconds: 55),
+        );
+      } finally {
+        await rig.dispose();
+      }
+    });
+  });
 }

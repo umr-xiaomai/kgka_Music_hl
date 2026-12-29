@@ -24,7 +24,7 @@
 - **站外请求**（`getRaw`、`getRawEnvelope`）：不附带酷狗鉴权头，不更新站内会话。
 - **解包约定**：`get` / `post` / `getRaw` 自动解包顶层 `data`（当 `data != null`）；需要外层状态码、错误码或分页总数时使用 `getEnvelope` / `postEnvelope` / `getRawEnvelope`。非 2xx 抛 `ApiException`；空响应返回 `null`；非 JSON 文本原样返回字符串。
 - **重试约定**：默认在 HTTP `>= 500` 或 `http.ClientException` 时退避重试 2 次（分别等待 500ms、1000ms，每次另加 0–149ms 随机延迟）；4xx、`FormatException`、`TimeoutException` 不重试。**所有歌单写接口强制 `postEnvelope(retry: false)` 禁用重试**。
-- **请求时限**　普通请求每次尝试默认 15 秒，包含读取响应体。到期后主动取消传输，提示超时，不追加重试。外部歌单解析保留 2 分钟时限。歌单写入不设客户端截止时间，等待服务端结果。业务层可另设更短的等待时限。
+- **请求时限**　普通请求每次尝试默认 15 秒，包含读取响应体。到期后主动取消传输，提示超时，不追加重试。外部歌单解析保留 2 分钟时限。非幂等歌单写入保持 `retry: false` 禁用自动重试，并施加 75 秒硬超时上限；超时后主动中止传输并抛出 `PlaylistWriteUnconfirmed`，避免半开连接永久挂起。业务层可另设更短的等待时限。
 
 ---
 
@@ -113,7 +113,7 @@
 | `addSongsToPlaylist` / `addToPlaylist` | POST (Envelope) | `/playlist/tracks/add` | body: `listId`, `songs[{name, hash, albumId, mixSongId}]` | **0** | 同上；[PlaylistImportService](../../lib/services/playlist_import_service.dart)、[AuthController](../../lib/controllers/auth_controller.dart) |
 | `removeSongsFromPlaylist` / `removeFromPlaylist` | POST (Envelope) | `/playlist/tracks/del` | query: `listid`, `fileids`（逗号拼接 `song.id`） | **0** | 前置校验 `song.id` 非空，同走 `_writePlaylist` |
 
-> **`_writePlaylist` 双层校验约定**：遇到 `ClientException` 或 HTTP `>= 500` 直接报错提示“先刷新核对结果再决定是否重试”；对响应外层与内层 `data` 均检查 `false`、`status != 1`、`success == false`、`error_code != 0`、`code` 非 `0/200`，且必须有显式成功标记才算成功。
+> **`_writePlaylist` 双层校验约定**：保持 `retry: false` 与 75 秒硬超时上限；遇到 `ClientException`、请求超时或 HTTP `>= 500` 直接抛出 `PlaylistWriteUnconfirmed` 提示“先刷新核对结果再决定是否重试”；对响应外层与内层 `data` 均检查 `false`、`status != 1`、`success == false`、`error_code != 0`、`code` 非 `0/200`，且必须有显式成功标记才算成功。
 
 **导入去重与重试**　[导入面板](../../lib/ui/widgets/import_playlist_sheet.dart)每次开始都用全局 ID 读取目标的全部曲目。读取被拒、分页冲突或结果不完整时不搜索、不添加。[导入服务](../../lib/services/playlist_import_service.dart)按匹配后的小写 hash 去重，目标已有或本批已提交的歌曲直接跳过。其余歌曲逐首用账号内 `listId` 提交到 `/playlist/tracks/add`，每首只发一次。停止时等已发出的写入结束，不处理下一首。重开或重启后不自动续写。连接中断或上次写入仍未同步时，先刷新目标再重试，避免重复添加。
 

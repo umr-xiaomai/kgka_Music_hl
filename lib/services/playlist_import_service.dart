@@ -149,12 +149,23 @@ class PlaylistImportService {
     final buffer = <({ExternalPlaylistTrack track, Song song, String hash})>[];
     Future<void> writeChain = Future<void>.value();
 
+    bool isClient4xxError(Object error) {
+      if (error is PlaylistWriteUnconfirmed) return false;
+      if (error is ApiException) {
+        final status = error.statusCode;
+        return status != null && status >= 400 && status < 500;
+      }
+      return false;
+    }
+
     Future<void> writeChunk(
       List<({ExternalPlaylistTrack track, Song song, String hash})> chunk,
     ) async {
       if (chunk.isEmpty || shouldCancel()) return;
-      // Do not add a timeout to addSongsToPlaylist writes: an aborted write has
-      // an unknown server state. Let an in-flight batch settle before returning.
+      // Non-idempotent playlist writes rely on MusicApi's hard timeout and
+      // PlaylistWriteUnconfirmed handling for ambiguous states; do not auto-retry
+      // ambiguous errors. For explicit 4xx rejections on multi-item batches,
+      // bisect to isolate invalid tracks without dropping valid songs.
       try {
         await _api.addSongsToPlaylist(
           listId,
@@ -164,14 +175,26 @@ class PlaylistImportService {
           addedHashes.add(item.hash);
         }
         added += chunk.length;
+        processed += chunk.length;
+        onProgress(snapshot());
       } on PlaylistWriteUnconfirmed {
         for (final item in chunk) {
           pendingHashes.add(item.hash);
           unconfirmed.add(item.track.displayName);
         }
+        processed += chunk.length;
+        onProgress(snapshot());
       } catch (error) {
+        if (chunk.length > 1 && isClient4xxError(error)) {
+          final mid = chunk.length ~/ 2;
+          await writeChunk(chunk.sublist(0, mid));
+          if (shouldCancel()) return;
+          await writeChunk(chunk.sublist(mid));
+          return;
+        }
         final reason = classifyError(error);
         for (final item in chunk) {
+          reservedHashes.remove(item.hash);
           final entry = PlaylistImportFailure(
             trackName: item.track.displayName,
             reason: reason,
@@ -180,9 +203,9 @@ class PlaylistImportService {
           failures.add(entry);
           failed.add(entry.displayText);
         }
+        processed += chunk.length;
+        onProgress(snapshot());
       }
-      processed += chunk.length;
-      onProgress(snapshot());
     }
 
     void enqueueChunk(
