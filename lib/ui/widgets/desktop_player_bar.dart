@@ -74,8 +74,6 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
     final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
-    final isLiquid = ThemeController.instance.liquidGlassEnabled;
-    final useBlur = isLiquid && ThemeController.instance.backgroundEnabled;
 
     final innerContent = RepaintBoundary(
       child: LayoutBuilder(
@@ -168,46 +166,66 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
       ),
     );
 
-    Widget buildSurface({required bool freezeEffects, required Widget child}) {
-      final activeBlur = useBlur && !freezeEffects;
-      final surfaceAlpha = activeBlur ? .82 : (isLiquid ? .94 : .98);
-      final surface = Container(
-        height: 84,
-        decoration: BoxDecoration(
-          color: colorScheme.surface.withValues(alpha: surfaceAlpha),
-          border: Border(top: BorderSide(color: colorScheme.outlineVariant)),
-        ),
-        child: child,
-      );
-      if (activeBlur) {
-        return ClipRect(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                    child: const SizedBox.expand(),
-                  ),
-                ),
-              ),
-              surface,
-            ],
-          ),
-        );
-      }
-      return surface;
-    }
+    return ListenableSelector<({bool isLiquid, bool backgroundEnabled})>(
+      listenable: ThemeController.instance,
+      selector: () => (
+        isLiquid: ThemeController.instance.liquidGlassEnabled,
+        backgroundEnabled: ThemeController.instance.backgroundEnabled,
+      ),
+      child: innerContent,
+      builder: (context, themeFlags, child) {
+        final isLiquid = themeFlags.isLiquid;
+        final useBlur = isLiquid && themeFlags.backgroundEnabled;
 
-    if (useBlur && widget.effectsFrozen != null) {
-      return ValueListenableBuilder<bool>(
-        valueListenable: widget.effectsFrozen!,
-        child: innerContent,
-        builder: (context, freezeEffects, child) =>
-            buildSurface(freezeEffects: freezeEffects, child: child!),
-      );
-    }
-    return buildSurface(freezeEffects: false, child: innerContent);
+        Widget buildSurface({
+          required bool freezeEffects,
+          required Widget surfaceChild,
+        }) {
+          final activeBlur = useBlur && !freezeEffects;
+          final surfaceAlpha = activeBlur ? .82 : (isLiquid ? .94 : .98);
+          final surface = Container(
+            height: 84,
+            decoration: BoxDecoration(
+              color: colorScheme.surface.withValues(alpha: surfaceAlpha),
+              border: Border(
+                top: BorderSide(color: colorScheme.outlineVariant),
+              ),
+            ),
+            child: surfaceChild,
+          );
+          if (activeBlur) {
+            return ClipRect(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ),
+                  surface,
+                ],
+              ),
+            );
+          }
+          return surface;
+        }
+
+        if (useBlur && widget.effectsFrozen != null) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: widget.effectsFrozen!,
+            child: child,
+            builder: (context, freezeEffects, frozenChild) => buildSurface(
+              freezeEffects: freezeEffects,
+              surfaceChild: frozenChild!,
+            ),
+          );
+        }
+        return buildSurface(freezeEffects: false, surfaceChild: child!);
+      },
+    );
   }
 
   Widget _buildTrackInfo(

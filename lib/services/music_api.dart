@@ -29,22 +29,31 @@ class MusicApi {
   static const _errorCodeKeys = ['error_code', 'errorCode', 'errcode'];
   static final Object _songUrlProbeCacheZoneKey = Object();
 
-  /// 在单次取链作用域内缓存已探测的 `(hash, quality)` `/song/url` 结果，避免重复探链。
+  /// 在单次取链作用域内缓存已探测与在途的 `(hash, quality)` `/song/url` 结果，
+  /// 避免同一次探链内重复请求，同时不让已放弃的旧播放会话阻塞新重试。
   static Future<T> runWithSongUrlProbeCache<T>(Future<T> Function() body) {
     final existing = Zone.current[_songUrlProbeCacheZoneKey];
-    if (existing is Map<String, PlayUrl>) {
+    if (existing
+        is ({
+          Map<String, PlayUrl> completed,
+          Map<String, Future<PlayUrl>> inflight,
+        })) {
       return body();
     }
     return runZoned(
       body,
-      zoneValues: {_songUrlProbeCacheZoneKey: <String, PlayUrl>{}},
+      zoneValues: {
+        _songUrlProbeCacheZoneKey: (
+          completed: <String, PlayUrl>{},
+          inflight: <String, Future<PlayUrl>>{},
+        ),
+      },
     );
   }
 
   final ApiClient _client;
   final _userId = ValueNotifier<String?>(null);
   final Map<String, Future<Song?>> _inflightSongDetails = {};
-  final Map<String, Future<PlayUrl>> _inflightSongUrlProbes = {};
 
   /// 只在账号归属变化时通知。凭证续期不会切断同账号的听歌计时。
   ValueListenable<String?> get userId => _userId;
@@ -1637,8 +1646,12 @@ class MusicApi {
     bool hashOnly = false,
   }) async {
     final resource = song.resourceHash(quality);
-    final probeCache =
-        Zone.current[_songUrlProbeCacheZoneKey] as Map<String, PlayUrl>?;
+    final probeScope =
+        Zone.current[_songUrlProbeCacheZoneKey]
+            as ({
+              Map<String, PlayUrl> completed,
+              Map<String, Future<PlayUrl>> inflight,
+            })?;
     String probeKey(String hash) =>
         '${hash.toLowerCase()}|${quality.apiValue}|${hashOnly ? 1 : 0}|'
         '${hashOnly ? '' : (song.albumId ?? '')}|'
@@ -1646,9 +1659,9 @@ class MusicApi {
 
     Future<PlayUrl> resolve(String hash) {
       final key = probeKey(hash);
-      final cached = probeCache?[key];
+      final cached = probeScope?.completed[key];
       if (cached != null) return Future<PlayUrl>.value(cached);
-      final inflight = _inflightSongUrlProbes[key];
+      final inflight = probeScope?.inflight[key];
       if (inflight != null) return inflight;
       final future = () async {
         // `album_audio_id` 必须是数字 ID；旧缓存里可能残留用 hash 冒充的值，
@@ -1670,15 +1683,18 @@ class MusicApi {
           throw ApiException('酷狗要求验证，请完成验证后重试');
         }
         final result = PlayUrl.fromJson(json);
-        probeCache?[key] = result;
+        probeScope?.completed[key] = result;
         return result;
       }();
-      _inflightSongUrlProbes[key] = future;
-      return future.whenComplete(() {
-        if (identical(_inflightSongUrlProbes[key], future)) {
-          _inflightSongUrlProbes.remove(key);
-        }
-      });
+      if (probeScope != null) {
+        probeScope.inflight[key] = future;
+        return future.whenComplete(() {
+          if (identical(probeScope.inflight[key], future)) {
+            probeScope.inflight.remove(key);
+          }
+        });
+      }
+      return future;
     }
 
     final first = await resolve(resource);

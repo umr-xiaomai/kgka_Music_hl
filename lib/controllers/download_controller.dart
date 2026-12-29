@@ -45,12 +45,34 @@ class DownloadController extends ChangeNotifier {
   List<DownloadEntry>? _cachedDownloadEntries;
   List<PlayCacheEntry>? _cachedPlayCacheEntries;
   bool _disposed = false;
+  bool _internalDomainNotify = false;
+
+  void _notifyWithoutRevisionBump() {
+    if (_disposed) return;
+    _internalDomainNotify = true;
+    try {
+      notifyListeners();
+    } finally {
+      _internalDomainNotify = false;
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_internalDomainNotify && !_disposed) {
+      _cachedDownloadEntries = null;
+      _cachedPlayCacheEntries = null;
+      downloadsRevisionNotifier.value++;
+      playCacheRevisionNotifier.value++;
+    }
+    super.notifyListeners();
+  }
 
   void _notifyDownloadsChanged() {
     _cachedDownloadEntries = null;
     if (!_disposed) {
       downloadsRevisionNotifier.value++;
-      notifyListeners();
+      _notifyWithoutRevisionBump();
     }
   }
 
@@ -58,7 +80,7 @@ class DownloadController extends ChangeNotifier {
     _cachedPlayCacheEntries = null;
     if (!_disposed) {
       playCacheRevisionNotifier.value++;
-      notifyListeners();
+      _notifyWithoutRevisionBump();
     }
   }
 
@@ -142,7 +164,7 @@ class DownloadController extends ChangeNotifier {
     _service.titleFirst = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_downloadTitleFirstKey, enabled);
-    notifyListeners();
+    _notifyWithoutRevisionBump();
   }
 
   /// Embedding is always attempted; this also keeps a portable UTF-8 LRC copy.
@@ -150,7 +172,7 @@ class DownloadController extends ChangeNotifier {
     _saveLyricsFile = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(DownloadScheduler.saveLyricsFileKey, enabled);
-    notifyListeners();
+    _notifyWithoutRevisionBump();
   }
 
   Future<void> setPlayCacheLimit(int limitInBytes) async {
@@ -163,7 +185,7 @@ class DownloadController extends ChangeNotifier {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_playCacheLimitKey, limitInBytes);
-    notifyListeners();
+    _notifyWithoutRevisionBump();
     await _prunePlayCache(excludePaths: const {});
   }
 
@@ -178,7 +200,7 @@ class DownloadController extends ChangeNotifier {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_playLosslessCacheLimitKey, limitInBytes);
-    notifyListeners();
+    _notifyWithoutRevisionBump();
     await _prunePlayCache(excludePaths: const {});
   }
 
