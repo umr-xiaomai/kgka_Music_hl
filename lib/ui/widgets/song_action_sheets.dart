@@ -40,36 +40,16 @@ class SongSheetAction {
   }
 }
 
-bool _isDownloadingSong(DownloadController downloads, Song song) {
-  try {
-    return downloads.entryFor(song)?.status == DownloadStatus.downloading;
-  } on UnimplementedError {
-    return false;
-  }
-}
-
 SongSheetAction buildSongDownloadAction({
   required BuildContext context,
   required Song song,
   required DownloadController downloads,
   required AudioQuality quality,
-  bool isGrid = false,
 }) {
   final downloaded = downloads.isDownloaded(song);
-  final downloading = !downloaded && _isDownloadingSong(downloads, song);
   return SongSheetAction(
-    icon: downloaded
-        ? Icons.download_done_rounded
-        : downloading
-        ? Icons.downloading_rounded
-        : Icons.download_rounded,
-    title: downloaded
-        ? '已下载'
-        : downloading
-        ? '下载中'
-        : '下载',
-    enabled: !downloading,
-    isGrid: isGrid,
+    icon: downloaded ? Icons.download_done_rounded : Icons.download_rounded,
+    title: downloaded ? '已下载' : '下载',
     onTap: () => handleSongDownloadTap(
       context: context,
       song: song,
@@ -85,8 +65,6 @@ Future<void> handleSongDownloadTap({
   required DownloadController downloads,
   required AudioQuality quality,
 }) async {
-  if (song.source == SongSource.local) return;
-  if (_isDownloadingSong(downloads, song)) return;
   if (!downloads.isDownloaded(song)) {
     downloads.download(song, quality);
     return;

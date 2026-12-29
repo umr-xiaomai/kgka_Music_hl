@@ -1374,14 +1374,6 @@ class _LandscapeHeader extends StatelessWidget {
               song: song,
             ),
           ),
-        if (player.downloadController != null &&
-            song.source != SongSource.local)
-          buildSongDownloadAction(
-            context: context,
-            song: song,
-            downloads: player.downloadController!,
-            quality: player.downloadQuality,
-          ),
         SongSheetAction(
           icon: Icons.bedtime_rounded,
           title: '定时播放',
@@ -2280,14 +2272,6 @@ class _TopBar extends StatelessWidget {
               song: song,
             ),
           ),
-        if (player.downloadController != null &&
-            song.source != SongSource.local)
-          buildSongDownloadAction(
-            context: context,
-            song: song,
-            downloads: player.downloadController!,
-            quality: player.downloadQuality,
-          ),
         SongSheetAction(
           icon: Icons.sports_esports_outlined,
           title: '播放页音乐游戏',
@@ -2384,15 +2368,6 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
           onTap: () =>
               showSleepTimerSheet(context: context, player: widget.player),
         ),
-        if (widget.player.downloadController != null &&
-            widget.song.source != SongSource.local)
-          buildSongDownloadAction(
-            context: context,
-            song: widget.song,
-            downloads: widget.player.downloadController!,
-            quality: widget.player.downloadQuality,
-            isGrid: true,
-          ),
       ],
     );
   }
