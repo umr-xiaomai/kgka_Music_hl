@@ -1246,56 +1246,57 @@ class _LandscapeHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        final liked = auth.isLiked(song);
-        return ConstrainedBox(
-          constraints: BoxConstraints(minHeight: compact ? 40 : 48),
-          child: Row(
-            children: [
-              _LandscapeHeaderButton(
-                tooltip: '返回',
-                size: compact ? 36 : 42,
-                iconSize: compact ? 20 : 22,
-                onPressed: onClose,
-                icon: Icons.keyboard_arrow_left_rounded,
-              ),
-              SizedBox(width: compact ? 10 : 18),
-              Expanded(child: trackInfo),
-              if (AdaptiveLayout.isDesktop) ...[
-                DesktopVolumeButton(
-                  player: player,
-                  size: compact ? 36 : 42,
-                  iconSize: compact ? 20 : 22,
-                ),
-                SizedBox(width: compact ? 6 : 8),
-              ],
-              _LandscapeHeaderButton(
-                tooltip: liked ? '取消收藏' : '收藏',
-                size: compact ? 36 : 42,
-                iconSize: compact ? 20 : 22,
-                onPressed:
-                    FavoriteAction.canToggle(song) && !auth.isLikePending(song)
-                    ? () => FavoriteAction.toggle(context, auth, song)
-                    : null,
-                iconColor: liked ? Colors.redAccent : Colors.white,
-                icon: liked
-                    ? Icons.favorite_rounded
-                    : Icons.favorite_border_rounded,
-              ),
-              SizedBox(width: compact ? 6 : 8),
-              _LandscapeHeaderButton(
-                tooltip: '更多',
-                size: compact ? 36 : 42,
-                iconSize: compact ? 20 : 22,
-                onPressed: () => _showMoreSheet(context),
-                icon: Icons.more_horiz_rounded,
-              ),
-            ],
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: compact ? 40 : 48),
+      child: Row(
+        children: [
+          _LandscapeHeaderButton(
+            tooltip: '返回',
+            size: compact ? 36 : 42,
+            iconSize: compact ? 20 : 22,
+            onPressed: onClose,
+            icon: Icons.keyboard_arrow_left_rounded,
           ),
-        );
-      },
+          SizedBox(width: compact ? 10 : 18),
+          Expanded(child: trackInfo),
+          if (AdaptiveLayout.isDesktop) ...[
+            DesktopVolumeButton(
+              player: player,
+              size: compact ? 36 : 42,
+              iconSize: compact ? 20 : 22,
+            ),
+            SizedBox(width: compact ? 6 : 8),
+          ],
+          ListenableSelector<({bool liked, bool enabled})>(
+            listenable: auth,
+            selector: () => (
+              liked: auth.isLiked(song),
+              enabled:
+                  FavoriteAction.canToggle(song) && !auth.isLikePending(song),
+            ),
+            builder: (context, fav, _) => _LandscapeHeaderButton(
+              tooltip: fav.liked ? '取消收藏' : '收藏',
+              size: compact ? 36 : 42,
+              iconSize: compact ? 20 : 22,
+              onPressed: fav.enabled
+                  ? () => FavoriteAction.toggle(context, auth, song)
+                  : null,
+              iconColor: fav.liked ? Colors.redAccent : Colors.white,
+              icon: fav.liked
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+            ),
+          ),
+          SizedBox(width: compact ? 6 : 8),
+          _LandscapeHeaderButton(
+            tooltip: '更多',
+            size: compact ? 36 : 42,
+            iconSize: compact ? 20 : 22,
+            onPressed: () => _showMoreSheet(context),
+            icon: Icons.more_horiz_rounded,
+          ),
+        ],
+      ),
     );
   }
 
@@ -2063,98 +2064,95 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: auth,
-      builder: (context, _) {
-        final liked = auth.isLiked(song);
-        final buttonSize = compact ? 32.0 : 40.0;
-        final isDesktop =
-            !kIsWeb &&
-            (defaultTargetPlatform == TargetPlatform.macOS ||
-                defaultTargetPlatform == TargetPlatform.windows ||
-                defaultTargetPlatform == TargetPlatform.linux);
-        return Padding(
-          padding: compact
-              ? const EdgeInsets.fromLTRB(8, 3, 8, 3)
-              : const EdgeInsets.fromLTRB(16, 8, 16, 5),
-          child: Row(
-            children: [
-              _GlassIconButton(
-                tooltip: '返回',
-                size: buttonSize,
-                onPressed: onClose,
-                icon: Icons.keyboard_arrow_down_rounded,
-              ),
-              SizedBox(
-                width: compact
-                    ? 6
-                    : (!isDesktop && MediaQuery.sizeOf(context).width >= 350
-                          ? 46
-                          : 12),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MarqueeText(
-                      text: song.title,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: Colors.white.withValues(alpha: .96),
-                        fontWeight: FontWeight.w700,
-                        fontSize: compact ? 13 : 15,
-                      ),
-                    ),
-                    Center(
-                      child: ClickableArtistText(
-                        song: song,
-                        api: player.api,
-                        auth: auth,
-                        player: player,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.white.withValues(alpha: .82),
-                          fontWeight: FontWeight.w500,
-                          fontSize: compact ? 10 : 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (isDesktop && !compact) ...[
-                DesktopVolumeButton(
-                  player: player,
-                  size: buttonSize,
-                  iconSize: 20,
-                ),
-                const SizedBox(width: 6),
-              ],
-              _GlassIconButton(
-                tooltip: liked ? '取消收藏' : '收藏',
-                size: buttonSize,
-                onPressed:
-                    FavoriteAction.canToggle(song) && !auth.isLikePending(song)
-                    ? () => FavoriteAction.toggle(context, auth, song)
-                    : null,
-                iconColor: liked ? Colors.redAccent : Colors.white,
-                icon: liked
-                    ? Icons.favorite_rounded
-                    : Icons.favorite_border_rounded,
-              ),
-              SizedBox(width: compact ? 4 : 6),
-              _GlassIconButton(
-                tooltip: '更多',
-                size: buttonSize,
-                onPressed: () => _showMoreSheet(context),
-                icon: Icons.more_horiz_rounded,
-              ),
-            ],
+    final buttonSize = compact ? 32.0 : 40.0;
+    final isDesktop =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux);
+    return Padding(
+      padding: compact
+          ? const EdgeInsets.fromLTRB(8, 3, 8, 3)
+          : const EdgeInsets.fromLTRB(16, 8, 16, 5),
+      child: Row(
+        children: [
+          _GlassIconButton(
+            tooltip: '返回',
+            size: buttonSize,
+            onPressed: onClose,
+            icon: Icons.keyboard_arrow_down_rounded,
           ),
-        );
-      },
+          SizedBox(
+            width: compact
+                ? 6
+                : (!isDesktop && MediaQuery.sizeOf(context).width >= 350
+                      ? 46
+                      : 12),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MarqueeText(
+                  text: song.title,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Colors.white.withValues(alpha: .96),
+                    fontWeight: FontWeight.w700,
+                    fontSize: compact ? 13 : 15,
+                  ),
+                ),
+                Center(
+                  child: ClickableArtistText(
+                    song: song,
+                    api: player.api,
+                    auth: auth,
+                    player: player,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Colors.white.withValues(alpha: .82),
+                      fontWeight: FontWeight.w500,
+                      fontSize: compact ? 10 : 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (isDesktop && !compact) ...[
+            DesktopVolumeButton(player: player, size: buttonSize, iconSize: 20),
+            const SizedBox(width: 6),
+          ],
+          ListenableSelector<({bool liked, bool enabled})>(
+            listenable: auth,
+            selector: () => (
+              liked: auth.isLiked(song),
+              enabled:
+                  FavoriteAction.canToggle(song) && !auth.isLikePending(song),
+            ),
+            builder: (context, fav, _) => _GlassIconButton(
+              tooltip: fav.liked ? '取消收藏' : '收藏',
+              size: buttonSize,
+              onPressed: fav.enabled
+                  ? () => FavoriteAction.toggle(context, auth, song)
+                  : null,
+              iconColor: fav.liked ? Colors.redAccent : Colors.white,
+              icon: fav.liked
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+            ),
+          ),
+          SizedBox(width: compact ? 4 : 6),
+          _GlassIconButton(
+            tooltip: '更多',
+            size: buttonSize,
+            onPressed: () => _showMoreSheet(context),
+            icon: Icons.more_horiz_rounded,
+          ),
+        ],
+      ),
     );
   }
 
@@ -4231,11 +4229,11 @@ class _CommentEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    final showComments = supportsComments(song);
+    return ListenableSelector<bool>(
       listenable: player,
-      builder: (context, _) {
-        final showComments = supportsComments(song);
-        final showGame = player.playerGameEnabled;
+      selector: () => player.playerGameEnabled,
+      builder: (context, showGame, _) {
         if (!showComments && !showGame) {
           return const SizedBox.shrink();
         }

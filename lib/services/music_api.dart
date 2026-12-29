@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
 import '../core/api_client.dart';
+import '../core/bounded_pagination.dart';
 import '../models/app_version.dart';
 import '../models/music_models.dart';
 import 'qq_playlist_service.dart';
@@ -24,9 +27,33 @@ class MusicApi {
 
   static const _registerHint = '若没有账号请先在酷狗音乐概念版App注册';
   static const _errorCodeKeys = ['error_code', 'errorCode', 'errcode'];
+  static final Object _songUrlProbeCacheZoneKey = Object();
+
+  /// 在单次取链作用域内缓存已探测与在途的 `(hash, quality)` `/song/url` 结果，
+  /// 避免同一次探链内重复请求，同时不让已放弃的旧播放会话阻塞新重试。
+  static Future<T> runWithSongUrlProbeCache<T>(Future<T> Function() body) {
+    final existing = Zone.current[_songUrlProbeCacheZoneKey];
+    if (existing
+        is ({
+          Map<String, PlayUrl> completed,
+          Map<String, Future<PlayUrl>> inflight,
+        })) {
+      return body();
+    }
+    return runZoned(
+      body,
+      zoneValues: {
+        _songUrlProbeCacheZoneKey: (
+          completed: <String, PlayUrl>{},
+          inflight: <String, Future<PlayUrl>>{},
+        ),
+      },
+    );
+  }
 
   final ApiClient _client;
   final _userId = ValueNotifier<String?>(null);
+  final Map<String, Future<Song?>> _inflightSongDetails = {};
 
   /// 只在账号归属变化时通知。凭证续期不会切断同账号的听歌计时。
   ValueListenable<String?> get userId => _userId;
@@ -186,11 +213,11 @@ class MusicApi {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final playlists = await _fetchUserPlaylistsPage(
+    final result = await _fetchUserPlaylistsPage(
       page: page,
       pageSize: pageSize,
     );
-    return _orderUserPlaylistsForDisplay(playlists);
+    return _orderUserPlaylistsForDisplay(result.items);
   }
 
   /// 拉取当前用户的全部歌单（自动翻页）。
@@ -206,17 +233,9 @@ class MusicApi {
     final session = _client.sessionGeneration;
     final all = <PlaylistSummary>[];
     final seenIds = <String>{};
-    for (var page = 1; page <= maxPages; page++) {
-      _checkPlaylistSession(session);
-      final List<PlaylistSummary> items;
-      try {
-        items = await _fetchUserPlaylistsPage(page: page, pageSize: pageSize);
-      } catch (_) {
-        _checkPlaylistSession(session);
-        rethrow;
-      }
-      _checkPlaylistSession(session);
-      if (items.isEmpty) break;
+
+    bool appendPage(List<PlaylistSummary> items) {
+      if (items.isEmpty) return false;
       var added = 0;
       for (final item in items) {
         if (seenIds.add(item.id)) {
@@ -224,7 +243,67 @@ class MusicApi {
           added++;
         }
       }
-      if (items.length < pageSize || added == 0) break;
+      return items.length >= pageSize && added > 0;
+    }
+
+    if (maxPages < 1) return _orderUserPlaylistsForDisplay(all);
+
+    _checkPlaylistSession(session);
+    final ({List<PlaylistSummary> items, int? totalCount}) firstPage;
+    try {
+      firstPage = await _fetchUserPlaylistsPage(page: 1, pageSize: pageSize);
+    } catch (_) {
+      _checkPlaylistSession(session);
+      rethrow;
+    }
+    _checkPlaylistSession(session);
+    if (!appendPage(firstPage.items) || maxPages == 1) {
+      return _orderUserPlaylistsForDisplay(all);
+    }
+
+    final totalCount = firstPage.totalCount;
+    if (totalCount != null && totalCount > 0) {
+      final targetPages = math.min((totalCount / pageSize).ceil(), maxPages);
+      if (targetPages >= 2) {
+        try {
+          await runBoundedPageWaves<
+            ({List<PlaylistSummary> items, int? totalCount})
+          >(
+            pages: [for (var p = 2; p <= targetPages; p++) p],
+            beforeWave: () => _checkPlaylistSession(session),
+            fetchPage: (page) =>
+                _fetchUserPlaylistsPage(page: page, pageSize: pageSize),
+            onWave: (_, waveResults) {
+              _checkPlaylistSession(session);
+              for (final pageResult in waveResults) {
+                if (!appendPage(pageResult.items)) return false;
+              }
+              return true;
+            },
+          );
+        } catch (_) {
+          _checkPlaylistSession(session);
+          rethrow;
+        }
+      }
+      return _orderUserPlaylistsForDisplay(all);
+    }
+
+    // 首页未返回 list_count 时退回串行探测。
+    for (var page = 2; page <= maxPages; page++) {
+      _checkPlaylistSession(session);
+      final ({List<PlaylistSummary> items, int? totalCount}) pageResult;
+      try {
+        pageResult = await _fetchUserPlaylistsPage(
+          page: page,
+          pageSize: pageSize,
+        );
+      } catch (_) {
+        _checkPlaylistSession(session);
+        rethrow;
+      }
+      _checkPlaylistSession(session);
+      if (!appendPage(pageResult.items)) break;
     }
     return _orderUserPlaylistsForDisplay(all);
   }
@@ -296,10 +375,8 @@ class MusicApi {
     return asMap(_readData(response, '歌单', contract: _ReadContract.playlist));
   }
 
-  Future<List<PlaylistSummary>> _fetchUserPlaylistsPage({
-    required int page,
-    required int pageSize,
-  }) async {
+  Future<({List<PlaylistSummary> items, int? totalCount})>
+  _fetchUserPlaylistsPage({required int page, required int pageSize}) async {
     final json = await _playlistData('/user/playlist', {
       'page': page,
       'pagesize': pageSize,
@@ -360,7 +437,7 @@ class MusicApi {
           )
           .toList(),
     );
-    return playlists;
+    return (items: playlists, totalCount: page == 1 ? asInt(total) : null);
   }
 
   Future<List<PlaylistSummary>> recommendedPlaylists({
@@ -941,17 +1018,68 @@ class MusicApi {
   /// 云盘、推荐卡片等）本身不带专辑与发行信息，直接展示会全是「未知」。
   /// 这里用 `/privilege/lite` 补齐专辑名/时长/封面，再用 `/album/detail`
   /// 补发行日期。任一步失败都返回已拿到的部分，调用方继续用本地字段兜底。
-  Future<Song?> songDetail(Song song) async {
+  Future<Song?> songDetail(Song song) {
     if (song.source != SongSource.kugou ||
         song.hash.isEmpty ||
         song.hash.startsWith('ne_')) {
+      return Future<Song?>.value(null);
+    }
+    final key = '${song.hash.toLowerCase()}|${song.albumId ?? ''}';
+    final existing = _inflightSongDetails[key];
+    if (existing != null) return existing;
+    final future = _fetchSongDetail(song);
+    _inflightSongDetails[key] = future;
+    return future.whenComplete(() {
+      if (identical(_inflightSongDetails[key], future)) {
+        _inflightSongDetails.remove(key);
+      }
+    });
+  }
+
+  Future<Map<String, dynamic>?> _fetchAlbumDetailMap(String albumId) async {
+    try {
+      final albumRaw = await _client.get('/album/detail', {'id': albumId});
+      return albumRaw is List
+          ? (albumRaw.isEmpty
+                ? const <String, dynamic>{}
+                : asMap(albumRaw.first))
+          : asMap(albumRaw);
+    } catch (_) {
+      // 专辑详情失败不影响其它字段
       return null;
     }
-    final raw = await _client.get('/privilege/lite', {
+  }
+
+  Future<Song?> _fetchSongDetail(Song song) async {
+    final initialAlbumId = song.albumId;
+    final hasInitialAlbumId =
+        initialAlbumId != null &&
+        initialAlbumId.isNotEmpty &&
+        initialAlbumId != '0';
+    final needsAlbumDetail = song.albumName == null || song.releaseDate == null;
+
+    final Future<dynamic> privilegeFuture = _client.get('/privilege/lite', {
       'hash': song.hash,
-      if ((song.albumId ?? '').isNotEmpty && song.albumId != '0')
-        'album_id': song.albumId,
+      if (hasInitialAlbumId) 'album_id': initialAlbumId,
     });
+    final Future<Map<String, dynamic>?>? initialAlbumFuture =
+        hasInitialAlbumId && needsAlbumDetail
+        ? _fetchAlbumDetailMap(initialAlbumId)
+        : null;
+
+    final dynamic raw;
+    Map<String, dynamic>? album;
+    if (initialAlbumFuture != null) {
+      final results = await Future.wait<Object?>([
+        privilegeFuture,
+        initialAlbumFuture,
+      ]);
+      raw = results[0];
+      album = results[1] as Map<String, dynamic>?;
+    } else {
+      raw = await privilegeFuture;
+    }
+
     final item = raw is List
         ? (raw.isEmpty ? const <String, dynamic>{} : asMap(raw.first))
         : asMap(raw);
@@ -970,17 +1098,12 @@ class MusicApi {
         albumId.isNotEmpty &&
         albumId != '0' &&
         (albumName == null || releaseDate == null)) {
-      try {
-        final albumRaw = await _client.get('/album/detail', {'id': albumId});
-        final album = albumRaw is List
-            ? (albumRaw.isEmpty
-                  ? const <String, dynamic>{}
-                  : asMap(albumRaw.first))
-            : asMap(albumRaw);
+      if (initialAlbumFuture == null || albumId != initialAlbumId) {
+        album = await _fetchAlbumDetailMap(albumId);
+      }
+      if (album != null && album.isNotEmpty) {
         albumName ??= asString(album['album_name']);
         releaseDate ??= releaseDateFromString(album['publish_date']);
-      } catch (_) {
-        // 专辑详情失败不影响其它字段
       }
     }
 
@@ -1021,18 +1144,28 @@ class MusicApi {
     }
 
     final allSongs = <Song>[];
-    var currentPage = page;
-    while (allSongs.length < pageSize) {
-      final songPage = await albumSongPage(
+    final maxPagesNeeded = (pageSize / _albumSongsMaxPageSize).ceil();
+    final maxPage = page + maxPagesNeeded - 1;
+    await runOpenEndedPageWaves<SongPage>(
+      startPage: page,
+      maxPage: maxPage,
+      fetchPage: (currentPage) => albumSongPage(
         id,
         page: currentPage,
         pageSize: _albumSongsMaxPageSize,
-      );
-      if (songPage.songs.isEmpty) break;
-      allSongs.addAll(songPage.songs);
-      if (songPage.rawItemCount < _albumSongsMaxPageSize) break;
-      currentPage++;
-    }
+      ),
+      onWave: (_, waveResults) {
+        for (final songPage in waveResults) {
+          if (songPage.songs.isEmpty) return false;
+          allSongs.addAll(songPage.songs);
+          if (songPage.rawItemCount < _albumSongsMaxPageSize ||
+              allSongs.length >= pageSize) {
+            return false;
+          }
+        }
+        return true;
+      },
+    );
     return allSongs.length > pageSize
         ? allSongs.sublist(0, pageSize)
         : allSongs;
@@ -1053,30 +1186,46 @@ class MusicApi {
     if (pending.isEmpty) return songs;
 
     final hashes = pending.toList(growable: false);
+    final batches = <List<String>>[
+      for (var start = 0; start < hashes.length; start += _privilegeBatchSize)
+        hashes.sublist(
+          start,
+          math.min(start + _privilegeBatchSize, hashes.length),
+        ),
+    ];
     final resolved = <String, String>{};
-    for (var start = 0; start < hashes.length; start += _privilegeBatchSize) {
-      final batch = hashes
-          .skip(start)
-          .take(_privilegeBatchSize)
-          .toList(growable: false);
-      try {
-        final raw = await _client.get('/privilege/lite', {
-          'hash': batch.join(','),
-        });
-        final items = raw is List ? raw : asList(asMap(raw)['data']);
-        for (final item in items) {
-          final map = asMap(item);
-          final hash = asString(map['hash']);
-          final audioId = asString(map['album_audio_id']);
-          // 只要数字 ID：hash 形式的值传给 /song/url 同样解析不出地址
-          if (hash == null || hash.isEmpty) continue;
-          if (audioId == null || int.tryParse(audioId) == null) continue;
-          resolved.putIfAbsent(hash, () => audioId);
+    await runBoundedPageWaves<Map<String, String>>(
+      pages: [for (var i = 0; i < batches.length; i++) i],
+      fetchPage: (batchIndex) async {
+        final batchResolved = <String, String>{};
+        try {
+          final raw = await _client.get('/privilege/lite', {
+            'hash': batches[batchIndex].join(','),
+          });
+          final items = raw is List ? raw : asList(asMap(raw)['data']);
+          for (final item in items) {
+            final map = asMap(item);
+            final hash = asString(map['hash']);
+            final audioId = asString(map['album_audio_id']);
+            // 只要数字 ID：hash 形式的值传给 /song/url 同样解析不出地址
+            if (hash == null || hash.isEmpty) continue;
+            if (audioId == null || int.tryParse(audioId) == null) continue;
+            batchResolved.putIfAbsent(hash, () => audioId);
+          }
+        } catch (_) {
+          // 补查失败不影响列表展示
         }
-      } catch (_) {
-        // 补查失败不影响列表展示
-      }
-    }
+        return batchResolved;
+      },
+      onWave: (_, waveResults) {
+        for (final batchMap in waveResults) {
+          for (final entry in batchMap.entries) {
+            resolved.putIfAbsent(entry.key, () => entry.value);
+          }
+        }
+        return true;
+      },
+    );
     if (resolved.isEmpty) return songs;
 
     return [
@@ -1270,16 +1419,18 @@ class MusicApi {
     int? total;
     int? knownVersion;
     var verifyFirstPage = false;
-    var page = 1;
-    while (true) {
-      final data = await _playlistTrackData(id, page, pageSize);
-      final items = _trackItems(data, page);
+    var lastPage = 1;
+    var dataPages = 1;
+    var firstBatchCallback = onFirstBatch;
+
+    bool processPage(int currentPage, _JsonMap data) {
+      final items = _trackItems(data, currentPage);
       _checkPlaylistSession(session);
       // 版本是可选证据。只比较能取得的值，只有首页有版本才有复查基准。
       final version = asInt(asMap(data['list_info'])['list_ver']);
       knownVersion ??= version;
       if (version != null && version != knownVersion) throw changed();
-      if (page == 1) verifyFirstPage = version != null;
+      if (currentPage == 1) verifyFirstPage = version != null;
 
       final count = asInt(data['count']);
       final offset = asInt(data['begin_idx']);
@@ -1299,36 +1450,73 @@ class MusicApi {
         ]);
         if (!seenPages.add(pageKey)) throw ApiException('歌单分页重复，请重试');
       }
-      final finished = total != null
-          ? songs.length == total
+      final expectedTotal = total;
+      final finished = expectedTotal != null
+          ? songs.length == expectedTotal
           : items.length < pageSize;
       if (!finished &&
           (items.isEmpty ||
-              (total != null && songs.length > total) ||
-              (!forExport && page >= maxPlaybackPages))) {
+              (expectedTotal != null && songs.length > expectedTotal) ||
+              (!forExport && currentPage >= maxPlaybackPages))) {
         throw ApiException('歌单数据不完整，请重试');
       }
-      // 缺总数时整页后有一次探空。普通单页没有跨页拼接，无需再回查。
-      final dataPages = items.isEmpty ? page - 1 : page;
-      final recheck = verifyFirstPage && (forExport ? page : dataPages) > 1;
+      lastPage = currentPage;
+      dataPages = items.isEmpty ? currentPage - 1 : currentPage;
+      final recheck = verifyFirstPage && (forExport ? lastPage : dataPages) > 1;
       // 第一批可播放行可能恰好在末页。即使仍要复查，也能先点歌。
-      if (onFirstBatch != null && (!finished || recheck)) {
+      if (firstBatchCallback != null && (!finished || recheck)) {
         final batch = songs
             .skip(start)
             .where((s) => s.hash.isNotEmpty)
             .toList();
         if (batch.isNotEmpty) {
-          onFirstBatch(batch);
-          onFirstBatch = null;
+          firstBatchCallback!(batch);
+          firstBatchCallback = null;
           _checkPlaylistSession(session);
         }
       }
-      if (finished) {
-        if (!recheck) return songs;
-        break;
-      }
-      page++;
+      return finished;
     }
+
+    _checkPlaylistSession(session);
+    final firstData = await _playlistTrackData(id, 1, pageSize);
+    var completed = processPage(1, firstData);
+
+    if (!completed && total != null) {
+      final expectedPages = (total! / pageSize).ceil();
+      final plannedEnd = forExport
+          ? expectedPages
+          : math.min(expectedPages, maxPlaybackPages);
+      if (plannedEnd >= 2) {
+        await runBoundedPageWaves<_JsonMap>(
+          pages: [for (var p = 2; p <= plannedEnd; p++) p],
+          beforeWave: () => _checkPlaylistSession(session),
+          fetchPage: (page) => _playlistTrackData(id, page, pageSize),
+          onWave: (wavePages, waveResults) {
+            _checkPlaylistSession(session);
+            for (var i = 0; i < wavePages.length; i++) {
+              if (processPage(wavePages[i], waveResults[i])) {
+                completed = true;
+                return false;
+              }
+            }
+            return true;
+          },
+        );
+      }
+    }
+
+    // 首页缺总数或服务端实际页长小于 pageSize 时，退回串行探测补齐。
+    var nextPage = lastPage + 1;
+    while (!completed) {
+      _checkPlaylistSession(session);
+      final data = await _playlistTrackData(id, nextPage, pageSize);
+      completed = processPage(nextPage, data);
+      nextPage++;
+    }
+
+    final recheck = verifyFirstPage && (forExport ? lastPage : dataPages) > 1;
+    if (!recheck) return songs;
 
     // 末次复查可只回元数据，附带曲目时仍校验首页结构。
     final check = await _playlistTrackData(id, 1, 1);
@@ -1458,26 +1646,55 @@ class MusicApi {
     bool hashOnly = false,
   }) async {
     final resource = song.resourceHash(quality);
-    Future<PlayUrl> resolve(String hash) async {
-      // `album_audio_id` 必须是数字 ID；旧缓存里可能残留用 hash 冒充的值，
-      // 直接传给 `/song/url` 会让服务端解析失败、返回空地址，这种情况下
-      // 省略该参数（只带 hash），避免把整首歌的解析都带坏。
-      final json = asMap(
-        await _client.get('/song/url', {
-          'hash': hash,
-          'quality': quality.apiValue,
-          if (!hashOnly) ...{
-            'album_id': song.albumId,
-            if (song.hasNumericAlbumAudioId)
-              'album_audio_id': song.albumAudioId,
-          },
-          'free_part': false,
-        }),
-      );
-      if (asInt(json['errcode'] ?? json['error_code']) == 20028) {
-        throw ApiException('酷狗要求验证，请完成验证后重试');
+    final probeScope =
+        Zone.current[_songUrlProbeCacheZoneKey]
+            as ({
+              Map<String, PlayUrl> completed,
+              Map<String, Future<PlayUrl>> inflight,
+            })?;
+    String probeKey(String hash) =>
+        '${hash.toLowerCase()}|${quality.apiValue}|${hashOnly ? 1 : 0}|'
+        '${hashOnly ? '' : (song.albumId ?? '')}|'
+        '${!hashOnly && song.hasNumericAlbumAudioId ? (song.albumAudioId ?? '') : ''}';
+
+    Future<PlayUrl> resolve(String hash) {
+      final key = probeKey(hash);
+      final cached = probeScope?.completed[key];
+      if (cached != null) return Future<PlayUrl>.value(cached);
+      final inflight = probeScope?.inflight[key];
+      if (inflight != null) return inflight;
+      final future = () async {
+        // `album_audio_id` 必须是数字 ID；旧缓存里可能残留用 hash 冒充的值，
+        // 直接传给 `/song/url` 会让服务端解析失败、返回空地址，这种情况下
+        // 省略该参数（只带 hash），避免把整首歌的解析都带坏。
+        final json = asMap(
+          await _client.get('/song/url', {
+            'hash': hash,
+            'quality': quality.apiValue,
+            if (!hashOnly) ...{
+              'album_id': song.albumId,
+              if (song.hasNumericAlbumAudioId)
+                'album_audio_id': song.albumAudioId,
+            },
+            'free_part': false,
+          }),
+        );
+        if (asInt(json['errcode'] ?? json['error_code']) == 20028) {
+          throw ApiException('酷狗要求验证，请完成验证后重试');
+        }
+        final result = PlayUrl.fromJson(json);
+        probeScope?.completed[key] = result;
+        return result;
+      }();
+      if (probeScope != null) {
+        probeScope.inflight[key] = future;
+        return future.whenComplete(() {
+          if (identical(probeScope.inflight[key], future)) {
+            probeScope.inflight.remove(key);
+          }
+        });
       }
-      return PlayUrl.fromJson(json);
+      return future;
     }
 
     final first = await resolve(resource);

@@ -297,9 +297,42 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
       isScrollControlled: true,
       builder: (sheetContext) {
         final colorScheme = Theme.of(sheetContext).colorScheme;
-        return AnimatedBuilder(
-          animation: widget.localMusic,
-          builder: (context, _) {
+        return ListenableSelector<
+          ({
+            int foldersCount,
+            int foldersHash,
+            int customCount,
+            int customHash,
+            int excludedCount,
+            int excludedHash,
+            int unavailableCount,
+            int unavailableHash,
+            bool isDesktop,
+            bool followsDownloads,
+          })
+        >(
+          listenable: widget.localMusic,
+          selector: () {
+            final folders = widget.localMusic.availableFolders;
+            final customFolders = widget.localMusic.customFolders;
+            final excludedFolders = widget.localMusic.excludedFolders;
+            final unavailableFolders = widget.localMusic.unavailableFolders;
+            return (
+              foldersCount: folders.length,
+              foldersHash: Object.hashAll(
+                folders.map((e) => Object.hash(e.folder, e.count)),
+              ),
+              customCount: customFolders.length,
+              customHash: Object.hashAll(customFolders),
+              excludedCount: excludedFolders.length,
+              excludedHash: Object.hashAllUnordered(excludedFolders),
+              unavailableCount: unavailableFolders.length,
+              unavailableHash: Object.hashAllUnordered(unavailableFolders),
+              isDesktop: widget.localMusic.isDesktopMode,
+              followsDownloads: widget.localMusic.followsDownloads,
+            );
+          },
+          builder: (context, _, _) {
             final folders = widget.localMusic.availableFolders;
             final customFolders = widget.localMusic.customFolders;
             final excludedCount = widget.localMusic.excludedFolders.length;
@@ -1195,65 +1228,83 @@ class _HiddenSongsSheetState extends State<_HiddenSongsSheet> {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * .72,
         ),
-        child: ListenableBuilder(
-          listenable: music,
-          builder: (context, _) {
-            final songs = music.hiddenSongs;
-            final outside = music.hiddenTrackPaths.length - songs.length;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: Text(
-                    '已隐藏的本地歌曲',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  trailing: TextButton(
-                    onPressed: _saving ? null : _restore,
-                    child: const Text('全部恢复'),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '隐藏仅移出列表，不删除本机音频文件。'
-                      '${outside > 0 ? '\n另有 $outside 条规则不在当前扫描范围内，全部恢复会一并清除。' : ''}',
-                      style: Theme.of(context).textTheme.bodySmall,
+        child:
+            ListenableSelector<
+              ({
+                int hiddenPathsCount,
+                int hiddenPathsHash,
+                int hiddenSongsCount,
+                int hiddenSongsHash,
+              })
+            >(
+              listenable: music,
+              selector: () {
+                final songs = music.hiddenSongs;
+                final paths = music.hiddenTrackPaths;
+                return (
+                  hiddenPathsCount: paths.length,
+                  hiddenPathsHash: Object.hashAllUnordered(paths),
+                  hiddenSongsCount: songs.length,
+                  hiddenSongsHash: Object.hashAll(songs.map((s) => s.hash)),
+                );
+              },
+              builder: (context, _, _) {
+                final songs = music.hiddenSongs;
+                final outside = music.hiddenTrackPaths.length - songs.length;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      title: Text(
+                        '已隐藏的本地歌曲',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      trailing: TextButton(
+                        onPressed: _saving ? null : _restore,
+                        child: const Text('全部恢复'),
+                      ),
                     ),
-                  ),
-                ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: songs.length,
-                    itemBuilder: (context, index) {
-                      final song = songs[index];
-                      return ListTile(
-                        leading: Artwork(url: song.coverUrl, size: 44),
-                        title: Text(
-                          song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '隐藏仅移出列表，不删除本机音频文件。'
+                          '${outside > 0 ? '\n另有 $outside 条规则不在当前扫描范围内，全部恢复会一并清除。' : ''}',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
-                        subtitle: Text(
-                          song.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: TextButton(
-                          onPressed: _saving ? null : () => _restore(song),
-                          child: const Text('恢复'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: songs.length,
+                        itemBuilder: (context, index) {
+                          final song = songs[index];
+                          return ListTile(
+                            leading: Artwork(url: song.coverUrl, size: 44),
+                            title: Text(
+                              song.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              song.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: TextButton(
+                              onPressed: _saving ? null : () => _restore(song),
+                              child: const Text('恢复'),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
       ),
     );
   }

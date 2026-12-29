@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../controllers/player_controller.dart';
+import 'state_selector.dart';
 
 Future<void> showAudioEffectsSheet({
   required BuildContext context,
@@ -76,10 +77,14 @@ class _AudioEffectsPageState extends State<AudioEffectsPage> {
             const SizedBox(width: 8),
           ],
         ),
-        body: AnimatedBuilder(
-          animation: _effectsListenable,
-          builder: (context, _) {
-            if (!player.isAudioEffectsSupported) {
+        body: ListenableSelector<({bool supported, int revision})>(
+          listenable: _effectsListenable,
+          selector: () => (
+            supported: player.isAudioEffectsSupported,
+            revision: player.audioEffectsRevisionNotifier.value,
+          ),
+          builder: (context, state, _) {
+            if (!state.supported) {
               return _UnsupportedView(colorScheme: colorScheme);
             }
 

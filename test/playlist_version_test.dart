@@ -222,7 +222,9 @@ void main() {
             : api.playlistSongs('G', fetchAll: true),
         throwsA(isA<ApiException>()),
       );
-      expect(pages, ['1/200', '2/200']);
+      // 同波次并发拉取第 2、3 页时，第 2 页版本冲突仍会立即中止后续波次且不触发 1/1 复查。
+      expect(pages, containsAllInOrder(['1/200', '2/200']));
+      expect(pages, isNot(contains('1/1')));
     }
   });
 

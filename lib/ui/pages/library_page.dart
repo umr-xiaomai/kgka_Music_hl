@@ -992,7 +992,7 @@ class _LibraryQuickGrid extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: ListenableSelector<({int count, String? coverUrl})>(
-                  listenable: downloads,
+                  listenable: downloads.downloadsRevisionNotifier,
                   selector: () {
                     var count = 0;
                     String? firstCover;

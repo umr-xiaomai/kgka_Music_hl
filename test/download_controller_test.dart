@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
@@ -86,6 +87,7 @@ class _GatedService extends _RootService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) async {
     if (!finalizing.isCompleted) finalizing.complete();
     if (enteredGate != null && !enteredGate!.isCompleted) {
@@ -98,6 +100,7 @@ class _GatedService extends _RootService {
       song: song,
       lyricsText: lyricsText,
       saveLyricsFile: saveLyricsFile,
+      coverBytes: coverBytes,
     );
   }
 }

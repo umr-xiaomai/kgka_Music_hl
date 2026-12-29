@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/download_models.dart';
 import '../models/music_models.dart';
+import 'cover_service.dart';
 import 'download_file_verifier.dart';
 import 'download_index.dart';
 import 'download_metadata_writer.dart';
@@ -48,7 +49,8 @@ class DownloadScheduler {
     required this.onChanged,
     this.onProgress,
     this.onPathClaimed,
-  });
+    Future<Uint8List?> Function(String url)? fetchCover,
+  }) : _fetchCover = fetchCover ?? CoverService.instance.downloadCover;
 
   final DownloadService _service;
   final MusicApi _api;
@@ -57,6 +59,7 @@ class DownloadScheduler {
   final VoidCallback onChanged;
   final void Function(String key, double progress)? onProgress;
   final Future<void> Function(String path)? onPathClaimed;
+  final Future<Uint8List?> Function(String url) _fetchCover;
   static const saveLyricsFileKey = 'settings.download_save_lyrics_file';
   final Map<String, _DownloadAttempt> _downloadAttempts = {};
   final Map<String, Future<void>> _transferTails = {};
@@ -269,6 +272,9 @@ class DownloadScheduler {
     var published = false;
     var preserveCreated = false;
     try {
+      // 传输启动时即并发拉取详情、歌词与封面，避免落盘后在 3 槽元数据信号量内串行等待网络。
+      final metadataFuture = _prepareDownloadMetadata(attempt);
+      unawaited(metadataFuture);
       var lastEmitMs = 0;
       var lastEmitProgress = -1.0;
       var notifiedStart = false;
@@ -319,7 +325,7 @@ class DownloadScheduler {
       if (!await _acquireMetadataSlot(key, attempt)) return;
       try {
         if (_downloadAttempts[key] != attempt) return;
-        final metadata = await _prepareDownloadMetadata(attempt);
+        final metadata = await metadataFuture;
         if (_downloadAttempts[key] != attempt) return;
         final currentStamp = await _service.downloadStamp(path);
         if (currentStamp == null) throw StateError('下载文件已不可用');
@@ -336,6 +342,7 @@ class DownloadScheduler {
           song: metadata.song,
           lyricsText: metadata.lyrics,
           saveLyricsFile: saveLyricsFile,
+          coverBytes: metadata.coverBytes,
         );
         if (_downloadAttempts[key] != attempt) return;
         final stamp = await _service.downloadStamp(path);
@@ -420,12 +427,42 @@ class DownloadScheduler {
     });
   }
 
-  Future<({Song song, String lyrics})> _prepareDownloadMetadata(
-    _DownloadAttempt attempt,
-  ) async {
+  Future<String> _fetchLyricsText(Song song) async {
+    try {
+      final lyrics = await _api
+          .lyrics(song)
+          .timeout(const Duration(seconds: 8));
+      return downloadLyricsText(lyrics);
+    } catch (error) {
+      debugPrint('[Download] Could not fetch download lyrics: $error');
+      return '';
+    }
+  }
+
+  Future<Uint8List?> _fetchCoverBytes(String? url) async {
+    if (url == null || url.isEmpty) return null;
+    try {
+      return await _fetchCover(url);
+    } catch (error) {
+      debugPrint('[Download] Could not fetch download cover: $error');
+      return null;
+    }
+  }
+
+  Future<({Song song, String lyrics, Uint8List? coverBytes})>
+  _prepareDownloadMetadata(_DownloadAttempt attempt) async {
     final song = attempt.song;
+    final initialResults = await Future.wait<Object?>([
+      attempt.detail,
+      _fetchLyricsText(song),
+      _fetchCoverBytes(song.coverUrl),
+    ]);
+
+    final detail = initialResults[0] as Song?;
+    var text = initialResults[1] as String;
+    var coverBytes = initialResults[2] as Uint8List?;
+
     var enriched = song;
-    final detail = await attempt.detail;
     if (detail != null) {
       enriched = Song(
         id: song.id,
@@ -450,16 +487,33 @@ class DownloadScheduler {
         needsVip: song.needsVip,
       );
     }
-    var text = '';
-    try {
-      final lyrics = await _api
-          .lyrics(enriched)
-          .timeout(const Duration(seconds: 8));
-      text = downloadLyricsText(lyrics);
-    } catch (error) {
-      debugPrint('[Download] Could not fetch download lyrics: $error');
+
+    final needsCoverRetry =
+        enriched.coverUrl?.isNotEmpty == true &&
+        enriched.coverUrl != song.coverUrl;
+    final needsLyricsRetry =
+        (song.albumAudioId == null || song.albumAudioId!.isEmpty) &&
+        enriched.albumAudioId?.isNotEmpty == true &&
+        text.isEmpty;
+
+    if (needsCoverRetry || needsLyricsRetry) {
+      final retryResults = await Future.wait<Object?>([
+        if (needsCoverRetry)
+          _fetchCoverBytes(enriched.coverUrl)
+        else
+          Future<Uint8List?>.value(coverBytes),
+        if (needsLyricsRetry)
+          _fetchLyricsText(enriched)
+        else
+          Future<String>.value(text),
+      ]);
+      final updatedCover = retryResults[0] as Uint8List?;
+      if (updatedCover != null) coverBytes = updatedCover;
+      final updatedLyrics = retryResults[1] as String;
+      if (updatedLyrics.isNotEmpty) text = updatedLyrics;
     }
-    return (song: enriched, lyrics: text);
+
+    return (song: enriched, lyrics: text, coverBytes: coverBytes);
   }
 
   /// 网易云歌曲下载地址：与播放同走 wyy `/song/url`。

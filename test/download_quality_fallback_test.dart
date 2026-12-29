@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
@@ -79,6 +80,7 @@ class _FixtureService extends DownloadService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) async {
     final source = sourcePath ?? filePath;
     if (source != filePath) {
