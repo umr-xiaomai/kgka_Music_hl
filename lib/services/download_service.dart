@@ -63,11 +63,26 @@ typedef _ResumePathState = ({
 /// 下载到持久目录（用户主动下载），播放缓存到临时目录（系统可清理）。
 /// 两者共享并发上限，用户主动下载优先。
 class DownloadService {
-  DownloadService({Future<int?> Function()? androidSdkIntProvider})
-    : _androidSdkIntProvider =
-          androidSdkIntProvider ?? const DeviceInfoService().androidSdkInt;
+  DownloadService({
+    Future<int?> Function()? androidSdkIntProvider,
+    @visibleForTesting bool? isAndroidOverride,
+    @visibleForTesting
+    Future<bool> Function()? hasManageExternalStorageOverride,
+    @visibleForTesting
+    Future<bool> Function()? requestManageExternalStorageOverride,
+  }) : _androidSdkIntProvider =
+           androidSdkIntProvider ?? const DeviceInfoService().androidSdkInt,
+       _isAndroidOverride = isAndroidOverride,
+       _hasManageExternalStorageOverride = hasManageExternalStorageOverride,
+       _requestManageExternalStorageOverride =
+           requestManageExternalStorageOverride;
 
   final Future<int?> Function() _androidSdkIntProvider;
+  final bool? _isAndroidOverride;
+  final Future<bool> Function()? _hasManageExternalStorageOverride;
+  final Future<bool> Function()? _requestManageExternalStorageOverride;
+
+  bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
   final Dio _dio = Dio(
     BaseOptions(
@@ -279,7 +294,7 @@ class DownloadService {
         _stripTrailingSeparators(
           Directory(custom).absolute.uri.normalizePath().toFilePath(),
         ),
-      if (Platform.isAndroid) _stripTrailingSeparators(_publicRoot),
+      if (_isAndroid) _stripTrailingSeparators(_publicRoot),
     };
     if (Platform.isMacOS) {
       try {
@@ -403,6 +418,21 @@ class DownloadService {
     return dir;
   }
 
+  /// 判断路径是否位于 Android 公共外部存储目录（不含应用私有 Android/data、Android/obb）。
+  static bool isAndroidPublicStoragePath(String path) {
+    final normalized = path.trim().replaceAll('\\', '/').toLowerCase();
+    if (normalized.isEmpty) return false;
+    if (normalized.contains('/android/data/') ||
+        normalized.contains('/android/obb/')) {
+      return false;
+    }
+    return normalized == '/storage/emulated/0' ||
+        normalized.startsWith('/storage/emulated/') ||
+        normalized == '/sdcard' ||
+        normalized.startsWith('/sdcard/') ||
+        normalized.startsWith('/storage/');
+  }
+
   Future<bool> _requiresManageExternalStorage() async {
     final sdk = await _androidSdkIntProvider();
     // Android 11 (API 30) 及以上写入公共 Download 子目录必须持有 MANAGE_EXTERNAL_STORAGE；
@@ -410,23 +440,47 @@ class DownloadService {
     return sdk == null || sdk >= 30;
   }
 
+  Future<bool> _hasManageExternalStorage() async {
+    final override = _hasManageExternalStorageOverride;
+    if (override != null) return override();
+    return Permission.manageExternalStorage.isGranted;
+  }
+
+  Future<bool> _requestManageExternalStorage() async {
+    final override = _requestManageExternalStorageOverride;
+    if (override != null) return override();
+    final status = await Permission.manageExternalStorage.request();
+    return status.isGranted;
+  }
+
   Future<bool> _hasPublicStoragePermission() async {
-    if (!Platform.isAndroid) return true;
+    if (!_isAndroid) return true;
     if (await _requiresManageExternalStorage()) {
-      return Permission.manageExternalStorage.isGranted;
+      return _hasManageExternalStorage();
     }
     return Permission.storage.isGranted;
   }
 
+  /// 检查重新扫描下载目录时是否需要申请 Android 11+ 的「所有文件访问权限」。
+  Future<bool> needsAllFilesAccessForRescan() async {
+    if (!_isAndroid) return false;
+    if (!await _requiresManageExternalStorage()) return false;
+    final roots = await _downloadRoots();
+    if (!roots.any(isAndroidPublicStoragePath)) return false;
+    return !await _hasManageExternalStorage();
+  }
+
+  /// 请求公共存储访问权限（Android 11+ 申请所有文件访问权限，Android 10 及以下申请存储权限）。
+  Future<bool> requestPublicStoragePermission() => _requestStoragePermission();
+
   /// 请求存储写入权限。
   Future<bool> _requestStoragePermission() async {
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       if (await _requiresManageExternalStorage()) {
-        if (await Permission.manageExternalStorage.isGranted) {
+        if (await _hasManageExternalStorage()) {
           return true;
         }
-        final status = await Permission.manageExternalStorage.request();
-        return status.isGranted;
+        return _requestManageExternalStorage();
       }
       if (await Permission.storage.isGranted) {
         return true;
@@ -1108,13 +1162,12 @@ class DownloadService {
     }
   }
 
-  /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
+  /// 只用作变更线索，不证明文件归属。不纳入 ctime，避免 Android 媒体扫描或备份误触发变更。
   Future<String?> downloadStamp(String path) async {
     if (!_isRegularFilePath(path)) return null;
     final stat = await File(path).stat();
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
-    return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
-        '${stat.changed.microsecondsSinceEpoch}';
+    return '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
   }
 
   /// 获取文件大小（字节），不存在返回 0。

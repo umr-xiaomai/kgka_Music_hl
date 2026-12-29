@@ -92,7 +92,9 @@ class DownloadController extends ChangeNotifier {
   bool _scanning = false;
   bool get scanning => _scanning;
   bool _partialScan = false;
-  bool get partialScan => _partialScan || _index.hasUnavailable;
+  bool get partialScan => _partialScan;
+  int get missingDownloadCount => _index.unavailableCount;
+  bool get hasMissingDownloads => _index.hasUnavailable;
   bool get hasReplacedDownloads => _index.hasReplacedDownloads;
 
   int get scanRevision => _scanRevision;
@@ -226,7 +228,11 @@ class DownloadController extends ChangeNotifier {
           .toList();
       await _forEachCacheIo(toCheck, (item) async {
         if (revision != _scanRevision) return;
-        final check = await _files.check(item.value);
+        final check = await _files.check(
+          item.value,
+          checkTimeout: DownloadFileVerifier.rescanTimeout,
+          allowStampRefresh: true,
+        );
         if (revision != _scanRevision) return;
         if (check == null) {
           checkFailed = true;
@@ -436,14 +442,33 @@ class DownloadController extends ChangeNotifier {
     return retained == 0;
   }
 
+  /// 清理已缺失或失效的下载索引记录，不删除磁盘上的任何文件。
+  Future<int> pruneUnavailableDownloads() async {
+    if (!_downloadIndexReady.isCompleted) await initialize();
+    final removed = _index.clearUnavailable();
+    if (removed == 0) return 0;
+    notifyListeners();
+    await _index.persistDownloads();
+    return removed;
+  }
+
   /// 清空当前已完成的下载，返回保留音频的记录数。
   Future<int> clearAllDownloads() async {
     if (!_downloadIndexReady.isCompleted) await initialize();
-    return _removeDownloads({
+    final removedUnavailable = _index.clearUnavailable();
+    final entries = {
       for (final item in _index.downloads.entries)
         if (item.value.status == DownloadStatus.downloaded)
           item.key: item.value,
-    });
+    };
+    if (entries.isEmpty) {
+      if (removedUnavailable > 0) {
+        notifyListeners();
+        await _index.persistDownloads();
+      }
+      return 0;
+    }
+    return _removeDownloads(entries);
   }
 
   Future<int> _removeDownloads(Map<String, DownloadEntry> entries) async {
@@ -921,6 +946,14 @@ class DownloadController extends ChangeNotifier {
 
   /// 获取用户自定义的下载目录（若未配置返回 null）。
   Future<String?> getCustomDownloadDir() => _service.getCustomDownloadDir();
+
+  /// 检查重新扫描下载目录时是否需要申请 Android 11+ 的「所有文件访问权限」。
+  Future<bool> needsAllFilesAccessForRescan() =>
+      _service.needsAllFilesAccessForRescan();
+
+  /// 请求公共存储访问权限（Android 11+ 申请所有文件访问权限）。
+  Future<bool> requestPublicStoragePermission() =>
+      _service.requestPublicStoragePermission();
 
   /// 设置或清除用户自定义下载目录。
   Future<void> setCustomDownloadDir(String? path) async {
