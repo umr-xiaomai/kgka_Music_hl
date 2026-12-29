@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/auth_controller.dart';
@@ -31,13 +30,8 @@ Future<({PlayerController player, ThemeController theme})> _pumpPlayer(
   required Song song,
   required Size size,
   bool carMode = false,
-  TargetPlatform? platform,
 }) async {
   SharedPreferences.setMockInitialValues({});
-  if (platform != null) {
-    debugDefaultTargetPlatformOverride = platform;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-  }
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
@@ -81,7 +75,6 @@ void main() {
         song: _kugouSong,
         size: const Size(960, 540),
         carMode: false,
-        platform: TargetPlatform.android,
       );
       await env.player.setPlayerGameEnabled(true);
       await tester.pump();
@@ -102,7 +95,7 @@ void main() {
       );
       expect(find.text('进入音乐游戏'), findsOneWidget);
       expect(find.text('播放页音乐游戏'), findsOneWidget);
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
     testWidgets('车机模式 Android 横屏隐藏详细信息、评论与音乐游戏', (tester) async {
       await _pumpPlayer(
@@ -110,7 +103,6 @@ void main() {
         song: _kugouSong,
         size: const Size(960, 540),
         carMode: true,
-        platform: TargetPlatform.android,
       );
 
       // 车机模式下右侧栏隐藏评论/游戏入口
@@ -124,7 +116,7 @@ void main() {
       expect(find.text('查看评论'), findsNothing);
       expect(find.text('进入音乐游戏'), findsNothing);
       expect(find.text('播放页音乐游戏'), findsNothing);
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
     testWidgets('极矮横屏布局（veryTight）保留空间保护并隐藏右侧评论按钮', (tester) async {
       await _pumpPlayer(
@@ -132,10 +124,9 @@ void main() {
         song: _kugouSong,
         size: const Size(960, 280),
         carMode: false,
-        platform: TargetPlatform.android,
       );
 
       expect(find.byTooltip('查看评论'), findsNothing);
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 }
