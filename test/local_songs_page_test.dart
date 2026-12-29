@@ -16,6 +16,7 @@ import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/local_songs_page.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
+import 'package:kgka_music_hl/ui/widgets/settings_tiles.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -424,8 +425,8 @@ void main() {
           await _openActions(tester, _a, rightClick: rightClick);
           if (phone) {
             expect(find.text(_fmHint), findsOneWidget);
-            final append = find.widgetWithText(ListTile, '加入队尾');
-            expect(tester.widget<ListTile>(append).enabled, false);
+            final append = find.widgetWithText(SettingsTile, '加入队尾');
+            expect(tester.widget<SettingsTile>(append).onTap, isNull);
           } else {
             final item = find.ancestor(
               of: find.text('加入队尾'),

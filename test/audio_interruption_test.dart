@@ -211,6 +211,95 @@ class _Player extends Fake implements AudioPlayer {
   Future<void> setSpeed(double speed) async {}
 }
 
+/// 供真实 [MusicAudioHandler] 端到端测试使用的假 API：
+/// 返回合法 `https://` 地址，确保走 `MusicAudioHandler._setSource` 的 `setUrl` 分支，
+/// 避免 Windows 上 `AudioSource.file('test://...')` 因冒号抛非法路径异常。
+class _RealTransportApi extends _Api {
+  @override
+  Future<NeteaseSongUrlResult> neteaseSongUrlDetailed(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+  }) async {
+    neteaseQualities.add(quality);
+    return NeteaseSongUrlResult.success(
+      PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash),
+    );
+  }
+}
+
+/// 供真实 [MusicAudioHandler] 端到端测试使用的假引擎：
+/// - `setPlaying` 保留当前 `processingState`（不把 `completed` 强改回 `ready`），
+///   可精准复现在 `completed` 状态直接调 `audioPlayer.play()` 哑巴卡死的现场；
+/// - `setUrl` / `setAudioSource` / `seek` 模拟真实引擎将状态切回 `ready`。
+class _RealTransportPlayer extends _Player {
+  Duration _position = Duration.zero;
+  int seekCalls = 0;
+  int loadCalls = 0;
+
+  @override
+  Duration get position => _position;
+
+  @override
+  Duration get bufferedPosition => Duration.zero;
+
+  @override
+  Duration? get duration => const Duration(minutes: 3);
+
+  @override
+  double get speed => 1.0;
+
+  @override
+  PlaybackEvent get playbackEvent => PlaybackEvent(
+    processingState: processingState,
+    updateTime: DateTime.now(),
+    updatePosition: _position,
+    bufferedPosition: Duration.zero,
+    duration: duration,
+  );
+
+  @override
+  void setPlaying(bool value) {
+    _playing = value;
+    states.add(PlayerState(value, _processingState));
+  }
+
+  @override
+  Future<Duration?> setUrl(
+    String url, {
+    Map<String, String>? headers,
+    Duration? initialPosition,
+    bool preload = true,
+    dynamic tag,
+  }) async {
+    loadCalls++;
+    _position = initialPosition ?? Duration.zero;
+    setProcessingState(ProcessingState.ready);
+    return duration;
+  }
+
+  @override
+  Future<Duration?> setAudioSource(
+    AudioSource source, {
+    bool preload = true,
+    int? initialIndex,
+    Duration? initialPosition,
+  }) async {
+    loadCalls++;
+    _position = initialPosition ?? Duration.zero;
+    setProcessingState(ProcessingState.ready);
+    return duration;
+  }
+
+  @override
+  Future<void> seek(Duration? position, {int? index}) async {
+    seekCalls++;
+    _position = position ?? Duration.zero;
+    if (_processingState == ProcessingState.completed) {
+      setProcessingState(ProcessingState.ready);
+    }
+  }
+}
+
 class _Handler extends Fake implements MusicAudioHandler {
   @override
   final _Player audioPlayer = _Player();
@@ -1292,6 +1381,113 @@ void _timedCases(TargetPlatform platform) {
         reason: '被动暂停兜底不能因上一首已播完而失效',
       );
     });
+
+    timedTest('Android LE Audio(TYPE_BLE_HEADSET=26) 与 SCO 共存时，曲终正常自动切下一首', (
+      tester,
+    ) async {
+      const deviceChannel = MethodChannel('kgka_music_hl/device');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+        if (call.method == 'getAudioOutputDeviceTypes') {
+          return <String, int>{'ble-buds': 26};
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(deviceChannel, null),
+      );
+
+      final bleBuds = AudioDevice(
+        id: 'ble-buds',
+        name: 'Galaxy Buds3 Pro',
+        isInput: false,
+        isOutput: true,
+        // ignore: experimental_member_use
+        type: AudioDeviceType.unknown,
+      );
+      session.currentDevices = {bleBuds};
+      session.addScoOnlyDevice();
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {bleBuds},
+          devicesRemoved: const {},
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.audioPlayer.playing, isTrue);
+
+      handler.audioPlayer.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('仅通话蓝牙（手表/车机 HFP）常驻连接时，手动起播后曲终应正常切下一首，但连接本身不自播', (tester) async {
+      await tester.pump();
+      player.autoPlayOnDeviceConnected = true;
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(handler.automaticPlays, 0);
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.audioPlayer.playing, isTrue);
+
+      handler.audioPlayer.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('降音期间曲终应继续切到下一首，降音结束后恢复原音量', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+      await handler.audioPlayer.setVolume(0.8);
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 提示音/导航触发 duck，音乐保持低音量继续播放，期间正好播完。
+      session.interrupt(true, AudioInterruptionType.duck);
+      await tester.pump();
+      expect(handler.audioPlayer.volume, 0.4);
+
+      handler.audioPlayer.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+      expect(handler.audioPlayer.volume, 0.4);
+
+      session.interrupt(false, AudioInterruptionType.duck);
+      await tester.pump();
+      expect(handler.audioPlayer.volume, 0.8);
+    });
+
+    timedTest('瞬时打断期间到达曲终，打断结束恢复后应补切下一首而非卡死', (tester) async {
+      await tester.pump();
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 来电打断期间底层落到 completed。
+      session.interrupt(true, AudioInterruptionType.pause);
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      handler.audioPlayer.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localA));
+
+      // 来电结束恢复播放后，发现仍停在 completed 应自动补切到 B。
+      session.interrupt(false, AudioInterruptionType.pause);
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
   }
 }
 
@@ -1378,6 +1574,158 @@ void _otherCases() {
     calls.interrupt(false);
     await Future<void>.delayed(const Duration(milliseconds: 1150));
     expect(engine.playing, isTrue);
+  });
+
+  test('手动暂停后通过系统媒体键恢复播放，曲终正常自动切下一首（#227）', () async {
+    final engine = _RealTransportPlayer();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      _RealTransportApi(),
+      transport,
+      audioSessionProvider: () async => calls,
+    );
+    addTearDown(calls.close);
+    addTearDown(transport.close);
+    addTearDown(controller.dispose);
+    await controller.settingsRestored;
+
+    await controller.playSong(localA, queue: [localA, localB]);
+    expect(engine.playing, isTrue);
+    expect(transport.loadedSong, same(localA));
+
+    // 用户手动暂停（记录 PauseCause.user），随后经通知栏/锁屏/耳机键恢复。
+    await controller.pause();
+    expect(engine.playing, isFalse);
+    await transport.play();
+    expect(engine.playing, isTrue);
+
+    // 曲终自然到达 completed：必须清除旧 user 暂停并自动切到 localB。
+    engine.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(transport.loadedSong, same(localB));
+    expect(controller.currentSong, same(localB));
+    expect(engine.playing, isTrue);
+  });
+
+  test('系统媒体键恢复起播 50ms 稳定窗口内到达曲终，确认起播后应补切下一首', () async {
+    final engine = _RealTransportPlayer();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      _RealTransportApi(),
+      transport,
+      audioSessionProvider: () async => calls,
+    );
+    addTearDown(calls.close);
+    addTearDown(transport.close);
+    addTearDown(controller.dispose);
+    await controller.settingsRestored;
+
+    await controller.playSong(localA, queue: [localA, localB]);
+    await controller.pause();
+    expect(engine.playing, isFalse);
+
+    // 系统媒体键发起恢复，但曲目在 50ms 稳定窗口结束前即到达 completed：
+    // 彼时 PauseCause.user 尚未解除，完结事件会被第一次拦截；稳定确认后须补切。
+    final starting = engine.playerStateStream.firstWhere((s) => s.playing);
+    final resuming = transport.play();
+    await starting;
+    engine.complete();
+    await resuming;
+
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(transport.loadedSong, same(localB));
+    expect(controller.currentSong, same(localB));
+    expect(engine.playing, isTrue);
+  });
+
+  test('曲目停在未消费的 completed 时，系统媒体键播放应直接推进到下一首而非卡死', () async {
+    final engine = _RealTransportPlayer();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      _RealTransportApi(),
+      transport,
+      audioSessionProvider: () async => calls,
+    )..autoResumeAfterInterruption = false;
+    addTearDown(calls.close);
+    addTearDown(transport.close);
+    addTearDown(controller.dispose);
+    await controller.settingsRestored;
+
+    await controller.playSong(localA, queue: [localA, localB]);
+    // 瞬时打断期间落到 completed 且关闭了自动恢复，打断结束后停在曲尾未切歌。
+    calls.interrupt(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(engine.playing, isFalse);
+    engine.complete();
+    await Future<void>.delayed(Duration.zero);
+    calls.interrupt(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(transport.loadedSong, same(localA));
+    expect(engine.processingState, ProcessingState.completed);
+    expect(engine.playing, isFalse);
+
+    // 按系统媒体播放键：应切到 localB 并离开 completed 正常播放。
+    await transport.play();
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(transport.loadedSong, same(localB));
+    expect(controller.currentSong, same(localB));
+    expect(engine.processingState, ProcessingState.ready);
+    expect(engine.playing, isTrue);
+  });
+
+  testWidgets('睡眠定时播完当曲暂停停在 completed 后，系统媒体键播放应从曲首重播且之后可正常切歌', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    SharedPreferences.setMockInitialValues({});
+    final engine = _RealTransportPlayer();
+    final transport = MusicAudioHandler(player: engine);
+    final calls = _Session();
+    final controller = PlayerController(
+      _RealTransportApi(),
+      transport,
+      audioSessionProvider: () async => calls,
+    );
+    try {
+      await tester.pump();
+      await controller.settingsRestored;
+      final startPlay = controller.playSong(localA, queue: [localA, localB]);
+      await tester.pump(const Duration(milliseconds: 100));
+      await startPlay;
+      expect(engine.playing, isTrue);
+
+      // 触发「播完当前曲停止」：消费本次 completed 并在曲尾暂停。
+      controller.setSleepTimerFinishSong(Duration.zero);
+      await tester.pump(const Duration(seconds: 1));
+      engine.complete();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(transport.loadedSong, same(localA));
+      expect(engine.processingState, ProcessingState.completed);
+      expect(engine.playing, isFalse);
+
+      // 之后在锁屏/通知栏/耳机按播放：应 seek(0) 重播 localA（不是空停在 completed）。
+      final beforeSeeks = engine.seekCalls;
+      final playFuture = transport.play();
+      await tester.pump(const Duration(milliseconds: 150));
+      await playFuture;
+      expect(engine.seekCalls, greaterThan(beforeSeeks));
+      expect(transport.loadedSong, same(localA));
+      expect(engine.processingState, ProcessingState.ready);
+      expect(engine.playing, isTrue);
+
+      // 重播后的这一轮自然播完，应正常切到 localB。
+      engine.complete();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(transport.loadedSong, same(localB));
+      expect(controller.currentSong, same(localB));
+      expect(engine.playing, isTrue);
+    } finally {
+      controller.dispose();
+      await transport.close();
+      await calls.close();
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   test('duck lowers volume and restores the exact previous level', () async {

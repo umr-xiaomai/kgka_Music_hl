@@ -128,7 +128,7 @@ class _FakeCommentService implements MusicCommentService {
 
   @override
   Future<CommentPageData> fetchComments({
-    required Song song,
+    required CommentSubject subject,
     required CommentKind kind,
     required int page,
     required int pageSize,
@@ -141,7 +141,7 @@ class _FakeCommentService implements MusicCommentService {
 
   @override
   Future<List<CommentItem>> fetchReplies({
-    required Song song,
+    required CommentSubject subject,
     required CommentItem comment,
     required int page,
     required int pageSize,
@@ -322,7 +322,9 @@ void main() {
       addTearDown(service.dispose);
 
       final page = await service.fetchComments(
-        song: const Song(id: '1', title: 'S', artist: 'A', hash: 'H1'),
+        subject: CommentSubject.song(
+          const Song(id: '1', title: 'S', artist: 'A', hash: 'H1'),
+        ),
         kind: CommentKind.hot,
         page: 1,
         pageSize: 20,
@@ -350,7 +352,7 @@ void main() {
 
       await expectLater(
         () => service.fetchComments(
-          song: song,
+          subject: CommentSubject.song(song),
           kind: CommentKind.all,
           page: 1,
           pageSize: 20,
@@ -359,7 +361,7 @@ void main() {
       );
 
       final tail = await service.fetchComments(
-        song: song,
+        subject: CommentSubject.song(song),
         kind: CommentKind.all,
         page: 3,
         pageSize: 20,
@@ -374,7 +376,10 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          home: CommentPage(song: song, serviceOverride: service),
+          home: CommentPage(
+            subject: CommentSubject.song(song),
+            serviceOverride: service,
+          ),
         ),
       );
       await tester.pump();

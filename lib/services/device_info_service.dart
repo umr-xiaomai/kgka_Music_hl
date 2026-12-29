@@ -45,6 +45,32 @@ class DeviceInfoService {
     }
   }
 
+  /// 获取当前 Android 音频输出设备的原始 `AudioDeviceInfo.type` 映射（`id -> type`）。
+  ///
+  /// 用于识别 `audio_session` 尚未覆盖的 Android 12/13+ 蓝牙 LE Audio 输出类型。
+  Future<Map<String, int>> audioOutputDeviceTypes() async {
+    if (!isSupportedPlatform) return const {};
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'getAudioOutputDeviceTypes',
+      );
+      if (raw == null || raw.isEmpty) return const {};
+      final result = <String, int>{};
+      for (final entry in raw.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key != null && value is int) {
+          result[key.toString()] = value;
+        }
+      }
+      return result;
+    } on PlatformException {
+      return const {};
+    } on MissingPluginException {
+      return const {};
+    }
+  }
+
   @visibleForTesting
   static void resetCacheForTest() {
     _cachedAndroidSdkInt = null;

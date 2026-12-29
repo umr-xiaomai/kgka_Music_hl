@@ -145,7 +145,6 @@ class _VipInfoPageState extends State<VipInfoPage> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                   children: [
                     const AppPageTitle(
-                      eyebrow: '会员中心',
                       title: '我的 VIP',
                       subtitle: '签到、权益与本月领取记录',
                     ),

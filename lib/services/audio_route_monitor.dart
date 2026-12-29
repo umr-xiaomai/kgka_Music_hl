@@ -4,6 +4,31 @@ import 'dart:async';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 
+import 'device_info_service.dart';
+
+/// Android 12/13+ `AudioDeviceInfo.TYPE_*` 原始类型码（`audio_session` 0.2.4 仅定义到 25）。
+const int _androidTypeBleHeadset = 26;
+const int _androidTypeBleSpeaker = 27;
+const int _androidTypeHdmiEarc = 29;
+const int _androidTypeBleBroadcast = 30;
+const int _androidTypeDockAnalog = 31;
+
+/// 将 `audio_session` 未覆盖的 Android 原始音频输出类型码映射为 [AudioDeviceType]。
+///
+/// 三星 OneUI 及其他 Android 13+ 机型连接 LE Audio 蓝牙耳机/音箱时，系统上报
+/// `TYPE_BLE_HEADSET(26)` / `TYPE_BLE_SPEAKER(27)` / `TYPE_BLE_BROADCAST(30)`，
+/// `audio_session` 0.2.4 会将其解码成 `unknown`。在此补映射为 `bluetoothLe`，
+/// 避免路由监视器漏认蓝牙输出并叠加 HFP/SCO 误判为「仅通话蓝牙」。
+AudioDeviceType? resolveAndroidAudioDeviceType(int rawType) =>
+    switch (rawType) {
+      _androidTypeBleHeadset ||
+      _androidTypeBleSpeaker ||
+      _androidTypeBleBroadcast => AudioDeviceType.bluetoothLe,
+      _androidTypeHdmiEarc => AudioDeviceType.hdmiArc,
+      _androidTypeDockAnalog => AudioDeviceType.dock,
+      _ => null,
+    };
+
 /// 只把「可作为媒体输出的外部设备」算作外部输出。
 ///
 /// 修复 B5：原实现不检查 [AudioDevice.isOutput] 且把 bluetoothSco
@@ -164,9 +189,14 @@ class AudioRouteMonitor {
   AudioRouteMonitor({
     required Future<AudioSession> Function() sessionProvider,
     this.confirmationDelay = const Duration(milliseconds: 250),
-  }) : _sessionProvider = sessionProvider;
+    Future<Map<String, int>> Function()? androidDeviceTypesProvider,
+  }) : _sessionProvider = sessionProvider,
+       _androidDeviceTypesProvider =
+           androidDeviceTypesProvider ??
+           const DeviceInfoService().audioOutputDeviceTypes;
 
   final Future<AudioSession> Function() _sessionProvider;
+  final Future<Map<String, int>> Function() _androidDeviceTypesProvider;
 
   /// 设备出现后确认路由生效的防抖等待。车机 A2DP 建立需 1~3 秒的场景
   /// 由重连时的设备事件再触发确认，250ms 只用于合并同一抖动窗口。
@@ -217,7 +247,9 @@ class AudioRouteMonitor {
       final initialSerial = _querySerial;
       final AudioRouteSnapshot initial;
       try {
-        initial = AudioRouteSnapshot.fromDevices(await session.getDevices());
+        initial = AudioRouteSnapshot.fromDevices(
+          await _resolveDevices(session),
+        );
       } catch (error) {
         debugPrint(
           '[KA Music][route] device enumeration failed, monitor disabled: '
@@ -273,8 +305,8 @@ class AudioRouteMonitor {
       'added=${event.devicesAdded.map((d) => d.type.name).join(',')} '
       'removed=${event.devicesRemoved.map((d) => d.type.name).join(',')}',
     );
-    final removedExternal = event.devicesRemoved.any(isMediaOutput);
-    final addedOutput = event.devicesAdded.any(isMediaOutput);
+    final removedExternal = event.devicesRemoved.any(_isRemovedMediaOutput);
+    final addedOutput = event.devicesAdded.any(_isPotentialAddedMediaOutput);
     final scoChanged =
         event.devicesAdded.any(_isSco) || event.devicesRemoved.any(_isSco);
     if (scoChanged) {
@@ -302,7 +334,7 @@ class AudioRouteMonitor {
     if (removedExternal) {
       // 同一轮断开可能拆成多次回调。通话设备出现不能撤销媒体断连。
       _pendingRemovals.addAll(
-        event.devicesRemoved.where(isMediaOutput).map((d) => d.id),
+        event.devicesRemoved.where(_isRemovedMediaOutput).map((d) => d.id),
       );
       _pendingAdditions.removeAll(_pendingRemovals);
       _removalDebounce?.cancel();
@@ -314,7 +346,7 @@ class AudioRouteMonitor {
     }
 
     _pendingAdditions.addAll(
-      event.devicesAdded.where(isMediaOutput).map((d) => d.id),
+      event.devicesAdded.where(_isPotentialAddedMediaOutput).map((d) => d.id),
     );
     if (_pendingAdditions.isNotEmpty) {
       _additionConfirm = Timer(confirmationDelay, () {
@@ -365,13 +397,66 @@ class AudioRouteMonitor {
     );
   }
 
+  bool _isRemovedMediaOutput(AudioDevice device) =>
+      isMediaOutput(device) ||
+      (device.isOutput &&
+          device.type == AudioDeviceType.unknown &&
+          _current.externalDeviceIds.contains(device.id));
+
+  bool _isPotentialAddedMediaOutput(AudioDevice device) =>
+      isMediaOutput(device) ||
+      (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          device.isOutput &&
+          device.type == AudioDeviceType.unknown);
+
+  Future<Set<AudioDevice>> _resolveDevices(AudioSession session) async {
+    final devices = await session.getDevices();
+    if (_disposed ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return devices;
+    }
+    final hasUnknownOutput = devices.any(
+      (d) => d.isOutput && d.type == AudioDeviceType.unknown,
+    );
+    if (!hasUnknownOutput) return devices;
+
+    Map<String, int> rawTypes;
+    try {
+      rawTypes = await _androidDeviceTypesProvider();
+    } catch (error) {
+      debugPrint('[KA Music][route] android raw device types failed: $error');
+      return devices;
+    }
+    if (rawTypes.isEmpty) return devices;
+
+    return {
+      for (final device in devices)
+        if (device.isOutput &&
+            device.type == AudioDeviceType.unknown &&
+            rawTypes[device.id] != null)
+          AudioDevice(
+            id: device.id,
+            name: device.name,
+            isInput: device.isInput,
+            isOutput: device.isOutput,
+            type:
+                resolveAndroidAudioDeviceType(rawTypes[device.id]!) ??
+                device.type,
+          )
+        else
+          device,
+    };
+  }
+
   Future<AudioRouteSnapshot> _refreshSnapshot({Set<String>? additions}) async {
     final session = _session;
     if (session == null || _disposed) return _current;
     final serial = ++_querySerial;
     final before = _current;
     try {
-      final devices = await session.getDevices();
+      final devices = await _resolveDevices(session);
       if (_disposed || serial != _querySerial) return _current;
       // 媒体重连只确认已知或刚加入的设备。查询期间如有 SCO 事件，
       // 采用事件更新后的通话端点，仍使用查询结果判断媒体输出是否丢失。

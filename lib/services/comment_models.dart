@@ -103,14 +103,74 @@ class CommentException implements Exception {
   String toString() => message;
 }
 
-/// 评论数据源接口：酷狗 / 网易云各实现一份，评论页只依赖这个接口。
+/// 评论目标的类型。
+enum CommentSubjectKind { song, playlist, album }
+
+/// 评论目标：歌曲（酷狗 / 网易云直连）、歌单或专辑（站内后端）。
+///
+/// 歌曲评论沿用各平台直连服务（热门 / 最新页签、楼层回复）；歌单与专辑只有
+/// 站内后端的普通评论列表，由 `BackendCommentService` 实现。
+class CommentSubject {
+  CommentSubject.song(Song song)
+    : kind = CommentSubjectKind.song,
+      song = song,
+      id = '',
+      title = song.title,
+      subtitle = null;
+
+  const CommentSubject.playlist({
+    required this.id,
+    required this.title,
+    this.subtitle,
+  }) : kind = CommentSubjectKind.playlist,
+       song = null;
+
+  const CommentSubject.album({
+    required this.id,
+    required this.title,
+    this.subtitle,
+  }) : kind = CommentSubjectKind.album,
+       song = null;
+
+  final CommentSubjectKind kind;
+
+  /// 歌单的 global collection id / 专辑 id；歌曲目标为空。
+  final String id;
+
+  /// 页面标题：歌曲名 / 歌单名 / 专辑名。
+  final String title;
+
+  /// 副标题（创建者等）；歌曲目标为空。
+  final String? subtitle;
+
+  /// 歌曲目标携带的歌曲；歌单 / 专辑为空。
+  final Song? song;
+
+  bool get isSong => kind == CommentSubjectKind.song;
+  bool get isPlaylist => kind == CommentSubjectKind.playlist;
+  bool get isAlbum => kind == CommentSubjectKind.album;
+
+  /// 是否能查看评论：歌曲看来源与平台 id，歌单 / 专辑只需要 id 非空。
+  bool get supported {
+    if (!isSong) return id.trim().isNotEmpty;
+    final song = this.song;
+    if (song == null) return false;
+    return switch (song.source) {
+      SongSource.kugou => song.hash.isNotEmpty,
+      SongSource.netease => (song.albumAudioId ?? song.id).isNotEmpty,
+      SongSource.local => false,
+    };
+  }
+}
+
+/// 评论数据源接口：酷狗 / 网易云 / 站内后端各实现一份，评论页只依赖这个接口。
 abstract class MusicCommentService {
-  /// 页签定义（目前两边都是两个：热门 + 另一个）。
+  /// 页签定义（酷狗：热门 / 最新；网易云：热门 / 全部；后端：单一页签）。
   List<CommentTab> get tabs;
 
   /// 拉取评论列表。
   Future<CommentPageData> fetchComments({
-    required Song song,
+    required CommentSubject subject,
     required CommentKind kind,
     required int page,
     required int pageSize,
@@ -118,7 +178,7 @@ abstract class MusicCommentService {
 
   /// 拉取某条评论的楼层回复；平台不支持时返回空列表。
   Future<List<CommentItem>> fetchReplies({
-    required Song song,
+    required CommentSubject subject,
     required CommentItem comment,
     required int page,
     required int pageSize,
@@ -126,3 +186,45 @@ abstract class MusicCommentService {
 
   void dispose();
 }
+
+final _htmlEntityPattern = RegExp(r'&(#[xX]?[0-9a-fA-F]+|[a-zA-Z]+);');
+
+/// 解码评论正文里的 HTML 实体（`&amp;`、`&#65;`、`&#x41;`）。
+///
+/// 越界码点（含代理区）保持原样，不能抛 `RangeError`。
+String decodeCommentEntities(String input) {
+  if (!input.contains('&')) return input;
+  return input.replaceAllMapped(_htmlEntityPattern, (match) {
+    final entity = match.group(1) ?? '';
+    switch (entity) {
+      case 'quot':
+        return '"';
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'apos':
+        return "'";
+      case 'nbsp':
+        return ' ';
+    }
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      final code = int.tryParse(entity.substring(2), radix: 16);
+      if (code != null && _isValidCodePoint(code)) {
+        return String.fromCharCode(code);
+      }
+    }
+    if (entity.startsWith('#')) {
+      final code = int.tryParse(entity.substring(1));
+      if (code != null && _isValidCodePoint(code)) {
+        return String.fromCharCode(code);
+      }
+    }
+    return match.group(0) ?? '';
+  });
+}
+
+bool _isValidCodePoint(int code) =>
+    code >= 0 && code <= 0x10FFFF && (code < 0xD800 || code > 0xDFFF);

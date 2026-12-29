@@ -323,6 +323,7 @@ class PlaylistSummary {
       subtitle: asString(json['nickname']) ?? asString(json['intro']),
       coverUrl: normalizeImageUrl(asString(json['flexible_cover'])),
       playCount: asInt(json['play_count']),
+      songCount: asInt(json['song_count']) ?? asInt(json['songcount']),
       // 标记来源 ID，避免被 isCollectedAlbum 误判为收藏专辑，
       // 否则 PlaylistDetailPage 会走专辑加载分支导致歌曲列表为空。
       sourceGlobalId: globalCollectionId ?? id,
@@ -343,6 +344,27 @@ class PlaylistSummary {
       sourceGlobalId: globalCollectionId.isNotEmpty ? globalCollectionId : null,
     );
   }
+
+  /// 搜索结果里的歌单（`/search/special`）。
+  ///
+  /// 该接口用 `gid` 表示 `global_collection_id`、`img` 给封面，字段命名与
+  /// `/top/playlist` 的 `special_list` 不同，因此单独映射。`sourceGlobalId`
+  /// 始终有值，避免歌单详情页把它误判成收藏专辑。
+  factory PlaylistSummary.fromSearchSpecial(Map<String, dynamic> json) {
+    final globalCollectionId = asString(json['gid']);
+    final id = globalCollectionId ?? asString(json['specialid']) ?? '';
+    return PlaylistSummary(
+      id: id,
+      title: asString(json['specialname']) ?? '未命名歌单',
+      subtitle: asString(json['nickname']) ?? asString(json['intro']),
+      coverUrl: normalizeImageUrl(asString(json['img'])),
+      songCount: asInt(json['song_count']),
+      playCount: asInt(json['total_play_count']) ?? asInt(json['play_count']),
+      creatorName: asString(json['nickname']),
+      sourceGlobalId: globalCollectionId ?? id,
+    );
+  }
+
   factory PlaylistSummary.fromUser(
     Map<String, dynamic> json, {
     String? currentUserId,
@@ -613,7 +635,8 @@ class Song {
         asString(json['mixsongid']) ??
         asString(json['songid']) ??
         asString(json['audio_id']) ??
-        asString(json['fileid']);
+        asString(json['fileid']) ??
+        asString(json['album_audio_id']);
 
     final hash =
         _hashValue(json['FileHash']) ??
@@ -622,7 +645,9 @@ class Song {
     final imageUrl =
         asString(json['Image']) ??
         asString(json['sizable_cover']) ??
-        asString(json['img']);
+        asString(json['img']) ??
+        asString(json['cover']) ??
+        asString(asMap(json['trans_param'])['union_cover']);
     final artists = parseArtists(
       json,
       fallbackName:
@@ -673,6 +698,7 @@ class Song {
       duration:
           durationFromSeconds(json['Duration']) ??
           durationFromMilliseconds(json['timelen']) ??
+          durationFromMilliseconds(json['timelength']) ??
           durationFromSeconds(json['time_length']) ??
           durationFromSeconds(json['duration']),
     );
@@ -3154,6 +3180,361 @@ class LatestListenResult {
           .toList(),
       cursor: asInt(json['cursor']) ?? 0,
       hasMore: (asInt(json['has_more']) ?? 0) == 1,
+    );
+  }
+}
+
+/// `/search/author` 返回的歌手搜索结果。
+class SearchArtistItem {
+  const SearchArtistItem({
+    required this.id,
+    required this.name,
+    this.avatarUrl,
+    this.songCount,
+    this.albumCount,
+    this.mvCount,
+    this.fansCount,
+  });
+
+  final String id;
+  final String name;
+  final String? avatarUrl;
+  final int? songCount;
+  final int? albumCount;
+  final int? mvCount;
+  final int? fansCount;
+
+  factory SearchArtistItem.fromJson(Map<String, dynamic> json) {
+    return SearchArtistItem(
+      id: asString(json['AuthorId']) ?? asString(json['author_id']) ?? '',
+      name:
+          asString(json['AuthorName']) ??
+          asString(json['author_name']) ??
+          '未知歌手',
+      avatarUrl: normalizeImageUrl(
+        asString(json['Avatar']) ??
+            asString(json['FirstFrameImage']) ??
+            asString(json['avatar']),
+      ),
+      songCount: asInt(json['AudioCount']) ?? asInt(json['songcount']),
+      albumCount: asInt(json['AlbumCount']) ?? asInt(json['albumcount']),
+      mvCount: asInt(json['VideoCount']) ?? asInt(json['mvcount']),
+      fansCount: asInt(json['FansNum']) ?? asInt(json['fanscount']),
+    );
+  }
+
+  /// 打开歌手详情页所需的引用对象。
+  ArtistRef toArtistRef() =>
+      ArtistRef(id: id, name: name, avatarUrl: avatarUrl);
+}
+
+/// 歌单标签（`/playlist/tags` 的子标签）。
+class PlaylistTagItem {
+  const PlaylistTagItem({required this.id, required this.name});
+
+  final String id;
+  final String name;
+
+  factory PlaylistTagItem.fromJson(Map<String, dynamic> json) {
+    return PlaylistTagItem(
+      id: asString(json['tag_id']) ?? '',
+      name: asString(json['tag_name']) ?? '',
+    );
+  }
+}
+
+/// 歌单标签大类（场景 / 主题 / 语种 / 风格 / 心情 / 年代）。
+class PlaylistTagCategory {
+  const PlaylistTagCategory({
+    required this.id,
+    required this.name,
+    this.children = const [],
+  });
+
+  final String id;
+  final String name;
+  final List<PlaylistTagItem> children;
+
+  factory PlaylistTagCategory.fromJson(Map<String, dynamic> json) {
+    return PlaylistTagCategory(
+      id: asString(json['tag_id']) ?? '',
+      name: asString(json['tag_name']) ?? '',
+      children: asList(json['son'])
+          .whereType<Map>()
+          .map((item) => PlaylistTagItem.fromJson(asMap(item)))
+          .where((item) => item.id.isNotEmpty && item.name.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+/// 单首歌在某个音乐平台的上榜信息（`/song/ranking`）。
+class SongRankingEntry {
+  const SongRankingEntry({
+    required this.platform,
+    required this.platformName,
+    this.platformLogo,
+    this.lastTime,
+    this.rankingNum,
+    this.rankingTimes,
+  });
+
+  final int platform;
+  final String platformName;
+  final String? platformLogo;
+
+  /// 最近上榜日期（`yyyy-MM-dd`）。
+  final String? lastTime;
+
+  /// 当前排名（越小越靠前）。
+  final int? rankingNum;
+
+  /// 累计上榜次数。
+  final int? rankingTimes;
+
+  factory SongRankingEntry.fromJson(Map<String, dynamic> json) {
+    return SongRankingEntry(
+      platform: asInt(json['platform']) ?? 0,
+      platformName: asString(json['platform_name']) ?? '未知平台',
+      platformLogo: _firstUrl(json['platform_logo']),
+      lastTime: asString(json['last_time']),
+      rankingNum: asInt(json['ranking_num']),
+      rankingTimes: asInt(json['ranking_times']),
+    );
+  }
+}
+
+/// 歌曲成绩单：各音乐平台的上榜汇总（`/song/ranking`）。
+class SongRanking {
+  const SongRanking({
+    this.entries = const [],
+    this.platformNum,
+    this.platformTotal,
+    this.title,
+    this.description,
+  });
+
+  final List<SongRankingEntry> entries;
+
+  /// 已上榜的平台数。
+  final int? platformNum;
+
+  /// 统计覆盖的平台总数。
+  final int? platformTotal;
+
+  /// 接口给的概览标题，如「已上榜 5/17」。
+  final String? title;
+
+  /// 接口给的补充说明。
+  final String? description;
+
+  bool get isEmpty => entries.isEmpty;
+
+  factory SongRanking.fromJson(Map<String, dynamic> json) {
+    return SongRanking(
+      entries: asList(json['info'])
+          .whereType<Map>()
+          .map((item) => SongRankingEntry.fromJson(asMap(item)))
+          .where((entry) => entry.platformName.isNotEmpty)
+          .toList(),
+      platformNum: asInt(json['platform_num']),
+      platformTotal: asInt(json['platform_total']),
+      title: asString(json['title1']),
+      description: asString(json['title2']),
+    );
+  }
+}
+
+/// 场景音乐里的一个细分标签（`/scene/lists` 的 `music_tag.module_extra`）。
+class SceneTag {
+  const SceneTag({required this.tagId, required this.name, this.pic});
+
+  final String tagId;
+  final String name;
+  final String? pic;
+
+  factory SceneTag.fromJson(Map<String, dynamic> json) {
+    return SceneTag(
+      tagId: asString(json['tag_id']) ?? '',
+      name: asString(json['tag_name']) ?? '',
+      pic: normalizeImageUrl(_firstUrl(json['pic']), size: 300),
+    );
+  }
+}
+
+/// 场景音乐模块（如「催眠/纯音/雨声」「DJ/流行/嗨歌」）。
+class SceneModule {
+  const SceneModule({
+    required this.id,
+    required this.label,
+    this.title,
+    this.intro,
+    this.icon,
+    this.pic,
+    this.backgroundColor,
+    this.tags = const [],
+  });
+
+  /// 接口的 `music_tag.module_id`，`/scene/audio/list` 的 `id`/`module_id`。
+  final String id;
+
+  /// 展示用名称（`label`，缺省时回退 `title`）。
+  final String label;
+  final String? title;
+  final String? intro;
+  final String? icon;
+  final String? pic;
+
+  /// 模块主色（接口给的十六进制字符串，可能缺失或非法）。
+  final String? backgroundColor;
+
+  final List<SceneTag> tags;
+
+  factory SceneModule.fromJson(Map<String, dynamic> json) {
+    final musicTag = asMap(json['music_tag']);
+    final moduleId =
+        asString(musicTag['module_id']) ?? asString(json['scene_id']) ?? '';
+    return SceneModule(
+      id: moduleId,
+      label:
+          asString(json['label']) ??
+          asString(json['title']) ??
+          asString(json['scene_name']) ??
+          '场景',
+      title: asString(json['title']),
+      intro: asString(json['intro']),
+      icon: _firstUrl(json['icon']),
+      pic: _firstUrl(json['pic']) ?? _firstUrl(json['bg_pic']),
+      backgroundColor: asString(json['color']),
+      tags: asList(musicTag['module_extra'])
+          .whereType<Map>()
+          .map((item) => SceneTag.fromJson(asMap(item)))
+          .where((tag) => tag.tagId.isNotEmpty && tag.name.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+/// 歌手列表的筛选选项（`/singer/list` 的 `enu_list`）。
+class SingerFilterOption {
+  const SingerFilterOption({
+    required this.key,
+    required this.label,
+    this.musician,
+  });
+
+  final int key;
+  final String label;
+
+  /// 非 0 表示「音乐人」这类特殊入口。
+  final int? musician;
+
+  bool get isMusician => (musician ?? 0) != 0;
+
+  factory SingerFilterOption.fromJson(Map<String, dynamic> json) {
+    return SingerFilterOption(
+      key: asInt(json['key']) ?? 0,
+      label: asString(json['value']) ?? '',
+      musician: asInt(json['musician']),
+    );
+  }
+}
+
+/// 歌手列表里的一个歌手（`/singer/list`）。
+class SingerListItem {
+  const SingerListItem({
+    required this.id,
+    required this.name,
+    this.avatarUrl,
+    this.songCount,
+    this.albumCount,
+    this.mvCount,
+    this.fansCount,
+  });
+
+  final String id;
+  final String name;
+  final String? avatarUrl;
+  final int? songCount;
+  final int? albumCount;
+  final int? mvCount;
+  final int? fansCount;
+
+  factory SingerListItem.fromJson(Map<String, dynamic> json) {
+    return SingerListItem(
+      id: asString(json['singerid']) ?? asString(json['author_id']) ?? '',
+      name:
+          asString(json['singername']) ??
+          asString(json['author_name']) ??
+          '未知歌手',
+      avatarUrl: normalizeImageUrl(
+        asString(json['imgurl']) ??
+            asString(asMap(json['dycover'])['first_frame_image']),
+      ),
+      songCount: asInt(json['songcount']),
+      albumCount: asInt(json['albumcount']),
+      mvCount: asInt(json['mvcount']),
+      fansCount: asInt(json['fanscount']),
+    );
+  }
+
+  ArtistRef toArtistRef() =>
+      ArtistRef(id: id, name: name, avatarUrl: avatarUrl);
+}
+
+/// 一组歌手：热门或某个字母（`/singer/list` 的 `info` 项）。
+class SingerListGroup {
+  const SingerListGroup({required this.title, this.singers = const []});
+
+  final String title;
+  final List<SingerListItem> singers;
+
+  factory SingerListGroup.fromJson(Map<String, dynamic> json) {
+    return SingerListGroup(
+      title: asString(json['title']) ?? '热门',
+      singers: asList(json['singer'])
+          .whereType<Map>()
+          .map((item) => SingerListItem.fromJson(asMap(item)))
+          .where((singer) => singer.id.isNotEmpty && singer.name.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+/// `/singer/list` 的完整结果：歌手分组与筛选项。
+class SingerListResult {
+  const SingerListResult({
+    this.groups = const [],
+    this.types = const [],
+    this.sexTypes = const [],
+  });
+
+  final List<SingerListGroup> groups;
+
+  /// 地区 / 类型筛选（`type` 参数）。
+  final List<SingerFilterOption> types;
+
+  /// 性别筛选（`sextype` 参数）。
+  final List<SingerFilterOption> sexTypes;
+
+  factory SingerListResult.fromJson(Map<String, dynamic> json) {
+    final enu = asMap(json['enu_list']);
+    return SingerListResult(
+      groups: asList(json['info'])
+          .whereType<Map>()
+          .map((item) => SingerListGroup.fromJson(asMap(item)))
+          .where((group) => group.singers.isNotEmpty)
+          .toList(),
+      types: asList(enu['types'])
+          .whereType<Map>()
+          .map((item) => SingerFilterOption.fromJson(asMap(item)))
+          .where((option) => option.label.isNotEmpty)
+          .toList(),
+      sexTypes: asList(enu['sextypes'])
+          .whereType<Map>()
+          .map((item) => SingerFilterOption.fromJson(asMap(item)))
+          .where((option) => option.label.isNotEmpty)
+          .toList(),
     );
   }
 }

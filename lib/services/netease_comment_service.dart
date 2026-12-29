@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import '../models/music_models.dart';
 import 'comment_models.dart';
 
 /// 网易云评论数据源。
@@ -40,12 +39,13 @@ class NeteaseCommentService implements MusicCommentService {
 
   @override
   Future<CommentPageData> fetchComments({
-    required Song song,
+    required CommentSubject subject,
     required CommentKind kind,
     required int page,
     required int pageSize,
   }) async {
-    final songId = (song.albumAudioId ?? song.id).trim();
+    final song = subject.song;
+    final songId = song == null ? '' : (song.albumAudioId ?? song.id).trim();
     if (songId.isEmpty) {
       throw CommentException('缺少网易云歌曲 id，无法加载评论');
     }
@@ -96,7 +96,7 @@ class NeteaseCommentService implements MusicCommentService {
   /// 网易云楼层回复需要登录 + weapi 加密，这里不做，交由引用区展示。
   @override
   Future<List<CommentItem>> fetchReplies({
-    required Song song,
+    required CommentSubject subject,
     required CommentItem comment,
     required int page,
     required int pageSize,
