@@ -1792,6 +1792,7 @@ void main() {
       Navigator.of(tester.element(find.byType(PlayerPage))).pop();
       await tester.pumpAndSettle();
     } finally {
+      await ThemeController.instance.setCarModeEnabled(false);
       debugDefaultTargetPlatformOverride = null;
     }
   });

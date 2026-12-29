@@ -28,6 +28,7 @@ void main() {
   test('debugPrint hook performs one redaction pass instead of two', () async {
     final tempDir = await Directory.systemTemp.createTemp('ka_log_redact_');
     addTearDown(() async {
+      await LogService.instance.flush();
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
       }
@@ -63,6 +64,7 @@ void main() {
       final tempDir = await Directory.systemTemp.createTemp('ka_log_isolate_');
       final exportDir = await Directory.systemTemp.createTemp('ka_log_out_');
       addTearDown(() async {
+        await LogService.instance.flush();
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
         if (await exportDir.exists()) await exportDir.delete(recursive: true);
       });
