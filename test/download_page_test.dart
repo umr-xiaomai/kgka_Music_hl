@@ -524,9 +524,18 @@ void main() {
     expect(find.text(local.title).hitTestable(), findsOneWidget);
   });
 
-  testWidgets('缺失下载文件显示独立清理横幅而非读取错误，一键清理后横幅消失', (tester) async {
+  testWidgets('缺失下载文件显示独立清理横幅而非读取错误，目录暂不可读时不暴露清理入口', (tester) async {
     await showPage(tester, songs: songs);
     file(first).deleteSync();
+
+    // 目录/权限读取未完整时只提示重新扫描，避免误导用户清掉暂不可用记录。
+    service.partial = true;
+    await tester.runAsync(downloads.rescanDownloads);
+    await tester.pumpAndSettle();
+    expect(find.text('部分下载文件无法读取'), findsOneWidget);
+    expect(find.text('清理失效记录'), findsNothing);
+
+    service.partial = false;
     await tester.runAsync(downloads.rescanDownloads);
     await tester.pumpAndSettle();
 

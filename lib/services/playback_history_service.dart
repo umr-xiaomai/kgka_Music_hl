@@ -1,8 +1,7 @@
-import 'dart:convert';
-
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/json_codec_offload.dart';
 import '../models/music_models.dart';
 
 /// 播放历史记录服务。
@@ -24,6 +23,9 @@ class PlaybackHistoryService {
   /// 按持久化原始字符串缓存已解码的历史列表，避免「最近」封面查询反复解析全量 JSON。
   static String? _cachedRaw;
   static List<Song>? _cachedSongs;
+
+  @visibleForTesting
+  static int debugDecodeCountForTesting = 0;
 
   Future<void> _enqueueWrite(Future<void> Function() action) {
     final prev = _writeChain;
@@ -47,33 +49,57 @@ class PlaybackHistoryService {
     return _enqueueWrite(() async {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_key);
-      List<dynamic> list = [];
-      if (raw != null) {
-        try {
-          list = List<dynamic>.of(jsonDecode(raw) as List);
-        } catch (_) {}
+      final List<dynamic> list;
+      final List<Song> updatedSongs;
+      if (raw != null && raw == _cachedRaw && _cachedSongs != null) {
+        final normalizedSong = Song.fromCache(song.toCache());
+        final nextSongs = <Song>[
+          if (normalizedSong.hash.isNotEmpty) normalizedSong,
+          for (final existing in _cachedSongs!)
+            if (existing.hash.trim().toLowerCase() != normalizedHash) existing,
+        ];
+        final truncated = nextSongs.length > _maxRecords
+            ? nextSongs.sublist(0, _maxRecords)
+            : nextSongs;
+        updatedSongs = List<Song>.unmodifiable(truncated);
+        list = truncated.map((s) => s.toCache()).toList(growable: false);
+      } else {
+        var decodedList = <dynamic>[];
+        if (raw != null) {
+          try {
+            assert(() {
+              debugDecodeCountForTesting++;
+              return true;
+            }());
+            decodedList = List<dynamic>.of(
+              await JsonCodecOffload.decodeJson(raw) as List,
+            );
+          } catch (_) {}
+        }
+        // 去重：忽略大小写移除同 hash 的旧记录
+        decodedList.removeWhere((item) {
+          if (item is! Map) return false;
+          final existing = item['hash'];
+          return existing is String &&
+              existing.trim().toLowerCase() == normalizedHash;
+        });
+        // 插入到头部
+        decodedList.insert(0, song.toCache());
+        // 限制数量
+        if (decodedList.length > _maxRecords) {
+          decodedList = decodedList.sublist(0, _maxRecords);
+        }
+        list = decodedList;
+        updatedSongs = list
+            .whereType<Map<String, dynamic>>()
+            .map(Song.fromCache)
+            .where((s) => s.hash.isNotEmpty)
+            .toList(growable: false);
       }
-      // 去重：忽略大小写移除同 hash 的旧记录
-      list.removeWhere((item) {
-        if (item is! Map) return false;
-        final existing = item['hash'];
-        return existing is String &&
-            existing.trim().toLowerCase() == normalizedHash;
-      });
-      // 插入到头部
-      list.insert(0, song.toCache());
-      // 限制数量
-      if (list.length > _maxRecords) {
-        list = list.sublist(0, _maxRecords);
-      }
-      final encoded = jsonEncode(list);
+      final encoded = await JsonCodecOffload.encodeJson(list);
       await _writePref(prefs, _key, encoded);
       _cachedRaw = encoded;
-      _cachedSongs = list
-          .whereType<Map<String, dynamic>>()
-          .map(Song.fromCache)
-          .where((s) => s.hash.isNotEmpty)
-          .toList(growable: false);
+      _cachedSongs = updatedSongs;
       revision.value++;
     });
   }
@@ -95,7 +121,11 @@ class PlaybackHistoryService {
       return _cachedSongs!.take(limit).toList();
     }
     try {
-      final list = jsonDecode(raw) as List;
+      assert(() {
+        debugDecodeCountForTesting++;
+        return true;
+      }());
+      final list = await JsonCodecOffload.decodeJson(raw) as List;
       final parsed = list
           .whereType<Map<String, dynamic>>()
           .map(Song.fromCache)
@@ -129,7 +159,11 @@ class PlaybackHistoryService {
       return _cachedSongs!.length;
     }
     try {
-      return (jsonDecode(raw) as List).length;
+      assert(() {
+        debugDecodeCountForTesting++;
+        return true;
+      }());
+      return (await JsonCodecOffload.decodeJson(raw) as List).length;
     } catch (_) {
       return 0;
     }

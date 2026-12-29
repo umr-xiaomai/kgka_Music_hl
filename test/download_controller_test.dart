@@ -335,18 +335,116 @@ void main() {
     expect(await file.readAsBytes(), replacement);
   });
 
-  test('downloadStamp 不含 ctime，重扫时旧格式或外部改标签后的有效音频自动刷新并保留在已下载', () async {
+  test('批量删除保护共享音频与跨格式共享 .lrc 直到最后一条记录移除', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_shared_');
+    addTearDown(() => root.delete(recursive: true));
+    final sharedAudio = await _fixture('${root.path}/shared.mp3');
+    final mp3Audio = await _fixture('${root.path}/pair.mp3');
+    final flacAudio = await _fixture('${root.path}/pair.flac');
+    final sharedLrc = File('${root.path}/pair.lrc');
+    await sharedLrc.writeAsString('[00:00.00]lyric');
+
+    const songShared1 = Song(
+      id: 's1',
+      hash: 'shared-1',
+      title: '共享1',
+      artist: '歌手',
+    );
+    const songShared2 = Song(
+      id: 's2',
+      hash: 'shared-2',
+      title: '共享2',
+      artist: '歌手',
+    );
+    const songMp3 = Song(
+      id: 'p1',
+      hash: 'pair-mp3',
+      title: '双格式MP3',
+      artist: '歌手',
+    );
+    const songFlac = Song(
+      id: 'p2',
+      hash: 'pair-flac',
+      title: '双格式FLAC',
+      artist: '歌手',
+    );
+
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        _downloadRow(songShared1, sharedAudio.path),
+        _downloadRow(songShared2, sharedAudio.path),
+        _downloadRow(songMp3, mp3Audio.path),
+        _downloadRow(songFlac, flacAudio.path),
+      ]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    // Deleting one of two entries sharing the same audio keeps the file on disk.
+    expect(await controller.deleteDownload(songShared1), isFalse);
+    expect(await sharedAudio.exists(), isTrue);
+
+    // Deleting the .mp3 entry keeps pair.lrc because pair.flac still references it.
+    expect(await controller.deleteDownload(songMp3), isTrue);
+    expect(await mp3Audio.exists(), isFalse);
+    expect(await sharedLrc.exists(), isTrue);
+
+    // Deleting the remaining .flac entry removes both pair.flac and pair.lrc.
+    expect(await controller.deleteDownload(songFlac), isTrue);
+    expect(await flacAudio.exists(), isFalse);
+    expect(await sharedLrc.exists(), isFalse);
+  });
+
+  test('批量清空对符号链接目录别名仍保护共享音频与歌词', () async {
+    final base = await Directory.systemTemp.createTemp('ka_controller_sym_');
+    addTearDown(() => base.delete(recursive: true));
+    final realDir = await Directory('${base.path}/real').create();
+    final linkDir = Link('${base.path}/alias');
+    try {
+      await linkDir.create(realDir.path);
+    } on FileSystemException {
+      return;
+    }
+
+    final audio = await _fixture('${realDir.path}/track.mp3');
+    final aliasAudioPath = '${linkDir.path}/track.mp3';
+    const songA = Song(id: 'a', hash: 'sym-a', title: '曲A', artist: '歌手');
+    const songB = Song(id: 'b', hash: 'sym-b', title: '曲B', artist: '歌手');
+
+    final service = _RootService(realDir);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        _downloadRow(songA, audio.path),
+        _downloadRow(songB, aliasAudioPath),
+      ]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(await controller.deleteDownload(songA), isFalse);
+    expect(await audio.exists(), isTrue);
+  });
+
+  test('downloadStamp 不含 ctime 并兼容旧 3 段索引，外部替换后暂停线上关联且不误删', () async {
     final root = await Directory.systemTemp.createTemp('ka_stamp_refresh_');
     addTearDown(() => root.delete(recursive: true));
     final file = await _fixture('${root.path}/a.mp3');
-    final service = _RootService(root);
+    final fixedMtime = DateTime.utc(2026, 6, 1, 12);
+    await file.setLastModified(fixedMtime);
+    final originalBytes = await file.readAsBytes();
+    final service = _ScanningRootService(root);
     addTearDown(service.dispose);
 
     final stamp = await service.downloadStamp(file.path);
     expect(stamp, isNotNull);
     expect(stamp!.split(':'), hasLength(2));
 
-    // 模拟旧版 3 段式 stamp（含 ctime）以及外部修改标签导致 mtime/size 变更。
+    // 模拟旧版 3 段式 stamp（含变化的 ctime），初始化重扫后平滑写回 2 段式。
     final legacyStamp = '$stamp:999999999';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -366,8 +464,15 @@ void main() {
     expect(controller.entryFor(_a)?.discovered, isFalse);
     expect(await controller.localPathFor(_a, _quality), file.path);
 
-    // 外部修改文件后，先点播会因严格校验标为不可用；重扫后自动刷新 stamp 并恢复到已下载。
-    final updatedBytes = [...await file.readAsBytes(), 0, 0];
+    final savedAfterInit =
+        jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]') as List;
+    expect(
+      (savedAfterInit.single as Map<String, dynamic>)['playbackStamp'],
+      stamp,
+    );
+
+    // 外部替换或修改文件后，点播与重扫均暂停线上关联并转只读发现，单删或清空不得误删该文件。
+    final updatedBytes = [...originalBytes, 0, 0];
     await file.writeAsBytes(updatedBytes);
     expect(await controller.localPathFor(_a, _quality), isNull);
     expect(controller.hasMissingDownloads, isTrue);
@@ -375,21 +480,24 @@ void main() {
 
     await controller.rescanDownloads();
     expect(controller.partialScan, isFalse);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.hasReplacedDownloads, isTrue);
+    expect(controller.isDownloaded(_a), isFalse);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(await controller.deleteDownload(_a), isFalse);
+    expect(await controller.clearAllDownloads(), 0);
+    expect(await file.readAsBytes(), updatedBytes);
+
+    // 恢复原文件与修改时间后重扫，可恢复原线上关联。
+    await file.writeAsBytes(originalBytes);
+    await file.setLastModified(fixedMtime);
+    await controller.rescanDownloads();
     expect(controller.hasMissingDownloads, isFalse);
     expect(controller.isDownloaded(_a), isTrue);
-    expect(controller.entryFor(_a)?.discovered, isFalse);
     expect(await controller.localPathFor(_a, _quality), file.path);
-
-    final refreshedStamp = await service.downloadStamp(file.path);
-    final saved =
-        jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]') as List;
-    expect(
-      (saved.single as Map<String, dynamic>)['playbackStamp'],
-      refreshedStamp,
-    );
   });
 
-  test('外部删除的下载文件单独计为缺失而非读取异常，一键清理仅移除索引不删磁盘文件', () async {
+  test('外部删除的下载文件单独计为缺失而非读取异常，清空下载保留暂不可用记录，独立清理仅移除索引', () async {
     final root = await Directory.systemTemp.createTemp('ka_missing_prune_');
     addTearDown(() => root.delete(recursive: true));
     final keep = await _fixture('${root.path}/keep.mp3');
@@ -417,25 +525,20 @@ void main() {
     expect(controller.isDownloaded(_a), isTrue);
     expect(controller.isDownloaded(_b), isFalse);
 
+    // 按 ADR 0001，清空下载只处理已完成记录，保留暂不可用记录供恢复重查或单独清理。
+    expect(await controller.clearAllDownloads(), 0);
+    expect(await keep.exists(), isFalse);
+    expect(controller.isDownloaded(_a), isFalse);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.missingDownloadCount, 1);
+
     final removed = await controller.pruneUnavailableDownloads();
     expect(removed, 1);
     expect(controller.hasMissingDownloads, isFalse);
     expect(controller.missingDownloadCount, 0);
-    expect(await keep.exists(), isTrue);
     expect(await unrelated.readAsString(), 'keep-me');
 
     final prefs = await SharedPreferences.getInstance();
-    final saved =
-        jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]') as List;
-    expect(saved, hasLength(1));
-    expect((saved.single as Map<String, dynamic>)['filePath'], keep.path);
-
-    // 清空下载也会同步清理幽灵缺失记录，不留永久告警。
-    await keep.delete();
-    await controller.rescanDownloads();
-    expect(controller.missingDownloadCount, 1);
-    expect(await controller.clearAllDownloads(), 0);
-    expect(controller.hasMissingDownloads, isFalse);
     expect(
       jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]'),
       isEmpty,
@@ -519,6 +622,14 @@ void main() {
     addTearDown(desktop.dispose);
     expect(await desktop.needsAllFilesAccessForRescan(), isFalse);
   });
+}
+
+class _ScanningRootService extends _RootService {
+  _ScanningRootService(super.root);
+
+  @override
+  Future<DownloadScan> discover(Set<String> known) =>
+      scanDownloadFiles({root.path}, known);
 }
 
 class _SlowStampService extends _RootService {

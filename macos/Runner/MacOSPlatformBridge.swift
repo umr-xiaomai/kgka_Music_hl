@@ -30,6 +30,13 @@ final class MacOSPlatformBridge: NSObject {
   private var lastLeftMouseDownEvent: NSEvent?
   private var isFilePanelPresented = false
 
+  // Window live-resize / zoom blur-freeze coordination
+  private var isWindowLiveResizing = false
+  private var isWindowZooming = false
+  private var lastEmittedWindowResizing = false
+  private var zoomSettleWorkItem: DispatchWorkItem?
+  private var zoomFallbackWorkItem: DispatchWorkItem?
+
   // Display sleep prevention (IOKit)
   private var displaySleepAssertionID: IOPMAssertionID = 0
   private var hasDisplaySleepAssertion = false
@@ -146,6 +153,7 @@ final class MacOSPlatformBridge: NSObject {
 
   func cleanup() {
     stopSongRecognition()
+    resetWindowResizeState(notifyFlutter: false)
     if let monitor = mouseMonitor {
       NSEvent.removeMonitor(monitor)
       mouseMonitor = nil
@@ -482,6 +490,87 @@ final class MacOSPlatformBridge: NSObject {
     NSApp.terminate(nil)
   }
 
+  // MARK: - Window Resize & Zoom State (`kgka_music_hl/macos_system`)
+
+  func handleWindowWillStartLiveResize() {
+    isWindowLiveResizing = true
+    emitWindowResizeStateIfNeeded()
+  }
+
+  func handleWindowDidEndLiveResize() {
+    isWindowLiveResizing = false
+    isWindowZooming = false
+    cancelWindowZoomTimers()
+    emitWindowResizeStateIfNeeded()
+  }
+
+  func beginWindowZoom() {
+    isWindowZooming = true
+    emitWindowResizeStateIfNeeded()
+    zoomFallbackWorkItem?.cancel()
+    let fallback = DispatchWorkItem { [weak self] in
+      self?.finishWindowZoomIfSettled()
+    }
+    zoomFallbackWorkItem = fallback
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: fallback)
+  }
+
+  func handleWindowDidResize() {
+    guard isWindowZooming else { return }
+    if isWindowLiveResizing || window?.inLiveResize == true {
+      return
+    }
+    zoomFallbackWorkItem?.cancel()
+    zoomFallbackWorkItem = nil
+    zoomSettleWorkItem?.cancel()
+    let settle = DispatchWorkItem { [weak self] in
+      self?.finishWindowZoomIfSettled()
+    }
+    zoomSettleWorkItem = settle
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: settle)
+  }
+
+  func resetWindowResizeState(notifyFlutter: Bool) {
+    cancelWindowZoomTimers()
+    isWindowLiveResizing = false
+    isWindowZooming = false
+    if notifyFlutter {
+      emitWindowResizeStateIfNeeded()
+    } else {
+      lastEmittedWindowResizing = false
+    }
+  }
+
+  private func cancelWindowZoomTimers() {
+    zoomSettleWorkItem?.cancel()
+    zoomSettleWorkItem = nil
+    zoomFallbackWorkItem?.cancel()
+    zoomFallbackWorkItem = nil
+  }
+
+  private func finishWindowZoomIfSettled() {
+    if isWindowLiveResizing || window?.inLiveResize == true {
+      return
+    }
+    cancelWindowZoomTimers()
+    isWindowZooming = false
+    emitWindowResizeStateIfNeeded()
+  }
+
+  private func emitWindowResizeStateIfNeeded() {
+    let active = isWindowLiveResizing || isWindowZooming
+    guard active != lastEmittedWindowResizing else { return }
+    lastEmittedWindowResizing = active
+    let send: () -> Void = { [weak self] in
+      self?.macosSystemChannel?.invokeMethod("onWindowResizeStateChanged", arguments: active)
+    }
+    if Thread.isMainThread {
+      send()
+    } else {
+      DispatchQueue.main.async(execute: send)
+    }
+  }
+
   // MARK: - macOS System Actions (`kgka_music_hl/macos_system`)
 
   func dispatchMenuCommand(_ command: String) {
@@ -558,6 +647,7 @@ final class MacOSPlatformBridge: NSObject {
       }
       result(nil)
     case "toggleWindowZoom":
+      beginWindowZoom()
       window?.zoom(nil)
       result(nil)
     case "showMainWindow":

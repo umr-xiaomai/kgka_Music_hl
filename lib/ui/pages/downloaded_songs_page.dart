@@ -339,8 +339,10 @@ class _DownloadedListState extends State<_DownloadedList> {
           }
           return Column(
             children: [
-              if (downloads.partialScan) _buildPartialScanBanner(),
-              if (downloads.hasMissingDownloads) _buildMissingBanner(),
+              if (downloads.partialScan)
+                _buildPartialScanBanner()
+              else if (downloads.hasMissingDownloads)
+                _buildMissingBanner(),
               Expanded(child: empty),
             ],
           );
@@ -371,8 +373,8 @@ class _DownloadedListState extends State<_DownloadedList> {
           controller: _scrollController,
           slivers: [
             if (downloads.partialScan)
-              SliverToBoxAdapter(child: _buildPartialScanBanner()),
-            if (downloads.hasMissingDownloads)
+              SliverToBoxAdapter(child: _buildPartialScanBanner())
+            else if (downloads.hasMissingDownloads)
               SliverToBoxAdapter(child: _buildMissingBanner()),
             if (completed.isNotEmpty && found.isNotEmpty)
               SliverToBoxAdapter(

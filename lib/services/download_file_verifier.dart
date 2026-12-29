@@ -21,7 +21,9 @@ class DownloadFileVerifier {
   static bool _stampMatches(String? previous, String current) {
     if (previous == null || previous == current) return true;
     // 兼容旧版 3 段式 `size:mtime:ctime` 索引，在重扫刷新前不误判为变更。
-    return previous.startsWith('$current:');
+    if (!previous.startsWith('$current:')) return false;
+    final tail = previous.substring(current.length + 1);
+    return tail.isNotEmpty && !tail.contains(':');
   }
 
   Future<({bool matches, int size})?> checkCache(PlayCacheEntry entry) async {
@@ -49,7 +51,6 @@ class DownloadFileVerifier {
   Future<({bool matches, String? stamp})?> check(
     DownloadEntry entry, {
     Duration? checkTimeout,
-    bool allowStampRefresh = false,
   }) async {
     final path = entry.filePath;
     if (path == null) return null;
@@ -62,9 +63,6 @@ class DownloadFileVerifier {
       // 手动下载记录的是请求音质，上游可能将无损降级为 MP3。
       if (await audioExtension(File(path)).timeout(effectiveTimeout) == null) {
         return (matches: false, stamp: stamp);
-      }
-      if (allowStampRefresh) {
-        return (matches: true, stamp: stamp);
       }
       final previous = _index.stampFor(DownloadIndex.keyFor(entry.song));
       return (matches: _stampMatches(previous, stamp), stamp: stamp);

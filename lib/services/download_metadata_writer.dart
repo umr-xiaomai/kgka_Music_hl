@@ -161,8 +161,10 @@ class DownloadMetadataWriter {
     );
   }
 
+  static final RegExp _pathSepRegExp = RegExp(r'[/\\]');
+
   static String lyricsFilePath(String filePath) {
-    final slash = filePath.lastIndexOf(RegExp(r'[/\\]'));
+    final slash = filePath.lastIndexOf(_pathSepRegExp);
     final dot = filePath.lastIndexOf('.');
     final stem = dot > slash ? filePath.substring(0, dot) : filePath;
     return '$stem.lrc';

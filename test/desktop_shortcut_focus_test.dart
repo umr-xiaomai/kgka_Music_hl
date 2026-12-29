@@ -12,6 +12,7 @@ import 'package:kgka_music_hl/controllers/theme_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
+import 'package:kgka_music_hl/services/macos_system_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
@@ -271,6 +272,7 @@ void main() {
       await tester.pump();
       expect(methods, ['startWindowDrag', 'toggleWindowZoom']);
     } finally {
+      MacosSystemService.setWindowResizingForTest(false);
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         channel,
         null,
