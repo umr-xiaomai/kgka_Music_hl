@@ -19,6 +19,7 @@ import 'package:kgka_music_hl/ui/pages/downloaded_songs_page.dart';
 import 'package:kgka_music_hl/ui/widgets/app_section.dart';
 import 'package:kgka_music_hl/ui/widgets/artwork.dart';
 import 'package:kgka_music_hl/ui/widgets/mini_player.dart';
+import 'package:kgka_music_hl/ui/widgets/song_action_sheets.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -358,6 +359,7 @@ void main() {
     await _tap(tester, find.byIcon(Icons.more_vert_rounded));
     expect(find.text('查看文件路径'), findsOneWidget);
     expect(find.text(local.id), findsOneWidget);
+    expect(find.text('删除本地文件'), findsOneWidget);
     expect(find.text('删除已下载文件'), findsNothing);
     Toast.navigatorKey.currentState!.pop();
     await tester.pumpAndSettle();
@@ -471,7 +473,7 @@ void main() {
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -3200));
       await tester.pumpAndSettle();
 
-      // 扫描器在已下载分组后还返回一首「目录中的音乐」。
+      // 扫描器返回的未关联本地文件合并在统一「已下载」列表末尾。
       final last = find.widgetWithText(ListTile, '旧歌');
       expect(last.hitTestable(), findsOneWidget);
       final lastRect = tester.getRect(last);
@@ -489,12 +491,13 @@ void main() {
         );
       }
       await _tap(tester, last);
-      expect(player.playedQueue?.single.hash, local.hash);
+      expect(player.playedQueue, hasLength(songs.length + 1));
+      expect(player.playedQueue?.last.hash, local.hash);
       await _dismissToast(tester);
     });
   }
 
-  testWidgets('同时存在已下载与目录中的音乐时展示总数提示并支持一键跳转到目录中的音乐', (tester) async {
+  testWidgets('已下载与目录发现合并在同一「已下载」列表，未关联项展示「本地文件」徽标', (tester) async {
     final many = List.generate(
       40,
       (i) => Song(id: '$i', hash: 'track$i', title: '歌曲$i', artist: '歌手'),
@@ -516,52 +519,142 @@ void main() {
 
     await showPage(tester, songs: many);
 
-    expect(find.text('共 42 首（已下载 40 首 · 目录中 2 首）'), findsOneWidget);
-    expect(find.text('另有 2 首目录中的音乐'), findsOneWidget);
+    expect(find.text('42 首'), findsOneWidget);
+    expect(find.text('目录中的音乐'), findsNothing);
+    expect(find.textContaining('另有 2 首目录中的音乐'), findsNothing);
 
-    await _tap(tester, find.text('另有 2 首目录中的音乐'));
-    expect(find.text('目录中的音乐'), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -4000));
+    await tester.pumpAndSettle();
     expect(find.text(local.title).hitTestable(), findsOneWidget);
+    expect(find.text('本地文件'), findsWidgets);
   });
 
-  testWidgets('缺失下载文件显示独立清理横幅而非读取错误，目录暂不可读时不暴露清理入口', (tester) async {
+  testWidgets('缺失下载文件静默隐藏且不显示失效记录横幅，恢复后重扫立即还原原线上歌曲身份', (tester) async {
     await showPage(tester, songs: songs);
+    final originalBytes = file(first).readAsBytesSync();
     file(first).deleteSync();
 
-    // 目录/权限读取未完整时只提示重新扫描，避免误导用户清掉暂不可用记录。
+    // 目录/权限读取未完整时仅显示部分读取横幅，不弹出「失效记录」横幅。
     service.partial = true;
     await tester.runAsync(downloads.rescanDownloads);
     await tester.pumpAndSettle();
     expect(find.text('部分下载文件无法读取'), findsOneWidget);
-    expect(find.text('清理失效记录'), findsNothing);
+    expect(find.textContaining('失效记录'), findsNothing);
+    expect(find.textContaining('下载文件已缺失'), findsNothing);
 
+    // 目录可读但文件暂失：隐藏条目但保留侧车元数据，不展示「失效记录」横幅。
     service.partial = false;
     await tester.runAsync(downloads.rescanDownloads);
     await tester.pumpAndSettle();
-
     expect(find.text('部分下载文件无法读取'), findsNothing);
-    expect(find.text('有 1 首下载文件已缺失'), findsOneWidget);
-    expect(find.text('清理失效记录'), findsOneWidget);
+    expect(find.textContaining('失效记录'), findsNothing);
+    expect(find.textContaining('下载文件已缺失'), findsNothing);
+    expect(find.text(first.title), findsNothing);
 
-    await _tap(tester, find.text('清理失效记录'));
-    await _waitFor(tester, find.textContaining('已清理 1 条失效记录'));
-    expect(find.text('有 1 首下载文件已缺失'), findsNothing);
-    expect(downloads.hasMissingDownloads, isFalse);
-    await _dismissToast(tester);
-  });
-
-  testWidgets('全部下载文件均缺失时仍展示清理失效记录入口', (tester) async {
-    await showPage(tester, songs: [first]);
-    file(first).deleteSync();
+    // 文件恢复后重扫，原线上歌曲身份立即恢复。
+    file(first).writeAsBytesSync(originalBytes);
     await tester.runAsync(downloads.rescanDownloads);
     await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(downloads.isDownloaded(first), isTrue);
+  });
 
-    expect(find.text('还没有已下载歌曲'), findsOneWidget);
-    expect(find.text('有 1 首下载文件已缺失'), findsOneWidget);
-    await _tap(tester, find.text('清理失效记录'));
-    await _waitFor(tester, find.textContaining('已清理 1 条失效记录'));
-    expect(find.text('有 1 首下载文件已缺失'), findsNothing);
+  testWidgets('未关联本地文件可经确认框显式单删（显示完整路径且保留 .lrc），清空弹窗支持默认保留与勾选全清', (
+    tester,
+  ) async {
+    final localFile = File('${service.dir.path}/unindexed.mp3')
+      ..writeAsBytesSync(File('test/fixtures/lyrics.mp3').readAsBytesSync());
+    final localLrc = File('${service.dir.path}/unindexed.lrc')
+      ..writeAsStringSync('[00:00.00]keep');
+    final discoveredSong = Song(
+      id: localFile.path,
+      hash: localFile.path,
+      title: '未关联歌',
+      artist: '本地歌手',
+      source: SongSource.local,
+    );
+    service.found = [discoveredSong];
+    await showPage(tester, songs: [first]);
+
+    // 1. 清空弹窗：复选框默认未勾选，确认后保留未关联本地文件。
+    await _tap(tester, find.text('清空下载'));
+    expect(find.text('同时清空目录中其他音频文件'), findsOneWidget);
+    await _tap(tester, find.text('清空'));
+    for (var turn = 0; turn < 300 && downloads.isDownloaded(first); turn++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(file(first).existsSync(), isFalse);
+    expect(localFile.existsSync(), isTrue);
+    expect(localLrc.existsSync(), isTrue);
+
+    // 2. 未关联本地文件显式单删：弹窗展示完整路径与不删歌词说明，确认后仅删音频并保留 .lrc。
+    await _tap(tester, iconFor(discoveredSong, Icons.more_vert_rounded));
+    await _tap(tester, find.text('删除本地文件'));
+    expect(find.text('删除本地文件？'), findsOneWidget);
+    expect(find.textContaining('未关联应用下载记录'), findsOneWidget);
+    expect(find.textContaining(localFile.path), findsOneWidget);
+    await _tap(tester, find.text('删除'));
+    await _waitFor(tester, find.text('已删除本地文件'));
+    expect(localFile.existsSync(), isFalse);
+    expect(localLrc.existsSync(), isTrue);
     await _dismissToast(tester);
+
+    // 3. 重新放入未关联文件并在清空弹窗勾选「同时清空目录中其他音频文件」。
+    localFile.writeAsBytesSync(
+      File('test/fixtures/lyrics.mp3').readAsBytesSync(),
+    );
+    service.found = [discoveredSong];
+    await tester.runAsync(downloads.rescanDownloads);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('清空下载'));
+    await _tap(tester, find.text('同时清空目录中其他音频文件'));
+    await _tap(tester, find.text('清空'));
+    for (var turn = 0; turn < 300 && localFile.existsSync(); turn++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(localFile.existsSync(), isFalse);
+    expect(localLrc.existsSync(), isTrue);
+  });
+
+  testWidgets('已下载歌曲点击重下守卫弹窗：取消不触发下载，确认后显式 force 重下', (tester) async {
+    await showPage(tester, songs: [first]);
+    expect(downloads.isDownloaded(first), isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              final action = buildSongDownloadAction(
+                context: context,
+                song: first,
+                downloads: downloads,
+                quality: AudioQuality.high,
+              );
+              return ElevatedButton(
+                onPressed: () => action.onTap(),
+                child: Text(action.title),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('已下载'), findsOneWidget);
+    await _tap(tester, find.text('已下载'));
+    expect(find.text('重新下载？'), findsOneWidget);
+    expect(find.textContaining('已下载'), findsWidgets);
+
+    // 点取消：保持原记录，不触发重下。
+    await _tap(tester, find.text('取消'));
+    expect(find.text('重新下载？'), findsNothing);
+    expect(downloads.isDownloaded(first), isTrue);
   });
 
   testWidgets('Android 11+ 重扫公共存储时主动申请所有文件访问权限并给出准确提示', (tester) async {

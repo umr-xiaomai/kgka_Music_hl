@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,10 +18,11 @@ enum _Admission { skipped, cancelled, failed, enqueued }
 
 /// 同一次下载的高品取链和标签写入共用详情，重试时重新获取。
 class _DownloadAttempt {
-  _DownloadAttempt(this.song, this._api);
+  _DownloadAttempt(this.song, this._api, {this.previousCompleted});
 
   final Song song;
   final MusicApi _api;
+  final DownloadEntry? previousCompleted;
   late final Future<Song?> detail = _loadDetail();
 
   Future<Song?> _loadDetail() async {
@@ -75,42 +77,69 @@ class DownloadScheduler {
 
   Future<_DownloadAttempt?> _beginDownload(
     Song song,
-    AudioQuality quality,
-  ) async {
+    AudioQuality quality, {
+    bool force = false,
+  }) async {
     if (song.source == SongSource.local) return null;
     final key = DownloadIndex.keyFor(song);
+    if (key.isEmpty) return null;
     final existing = _index.downloads[key];
     if (existing?.status == DownloadStatus.downloading) return null;
+    DownloadEntry? previousCompleted;
     if (existing?.status == DownloadStatus.downloaded) {
-      final check = await _files.check(existing!);
-      if (check == null || !identical(_index.downloads[key], existing)) {
-        return null;
+      final valid = await _files.check(existing!);
+      if (!identical(_index.downloads[key], existing)) return null;
+      if (!force) {
+        if (valid == null || valid) return null;
+      } else if (valid != false) {
+        previousCompleted = existing;
       }
-      if (check.matches) {
-        _index.recordStamp(key, existing, check.stamp!);
-        return null;
-      }
-      _index.markUnavailable(key, existing);
     }
-    final attempt = _DownloadAttempt(song, _api);
+    final attempt = _DownloadAttempt(
+      song,
+      _api,
+      previousCompleted: previousCompleted,
+    );
     _downloadAttempts[key] = attempt;
+    if (previousCompleted != null) {
+      _index.setRedownloadBackup(key, previousCompleted);
+    }
     _index.downloads[key] = DownloadEntry(
       song: song,
       quality: quality,
       status: DownloadStatus.downloading,
+      filePath: previousCompleted?.filePath,
     );
     onProgress?.call(key, 0.0);
     onChanged();
     return attempt;
   }
 
-  Future<void> download(Song song, AudioQuality quality) async {
-    await _submit(song, quality, waitForTransfer: true);
+  Future<void> download(
+    Song song,
+    AudioQuality quality, {
+    bool force = false,
+  }) async {
+    await _submit(song, quality, waitForTransfer: true, force: force);
   }
 
-  void _fail(String key, Song song, AudioQuality quality, String message) {
+  void _fail(
+    String key,
+    _DownloadAttempt attempt,
+    AudioQuality quality,
+    String message,
+  ) {
+    final backup =
+        attempt.previousCompleted ?? _index.takeRedownloadBackup(key);
+    if (backup != null) {
+      _index.clearRedownloadBackup(key);
+      _index.downloads[key] = backup;
+      onProgress?.call(key, 1.0);
+      onChanged();
+      return;
+    }
     _index.downloads[key] = DownloadEntry(
-      song: song,
+      song: attempt.song,
       quality: quality,
       status: DownloadStatus.failed,
       error: message,
@@ -157,9 +186,10 @@ class DownloadScheduler {
     Song song,
     AudioQuality quality, {
     required bool waitForTransfer,
+    bool force = false,
   }) async {
     final key = DownloadIndex.keyFor(song);
-    final attempt = await _beginDownload(song, quality);
+    final attempt = await _beginDownload(song, quality, force: force);
     if (attempt == null) return _Admission.skipped;
     var effectiveQuality = quality;
     try {
@@ -171,6 +201,7 @@ class DownloadScheduler {
         song: song,
         quality: resolved.quality,
         status: DownloadStatus.downloading,
+        filePath: attempt.previousCompleted?.filePath,
       );
       onProgress?.call(key, 0.0);
       onChanged();
@@ -183,7 +214,7 @@ class DownloadScheduler {
       return _Admission.enqueued;
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return _Admission.cancelled;
-      _fail(key, song, effectiveQuality, error.toString());
+      _fail(key, attempt, effectiveQuality, error.toString());
       return _Admission.failed;
     }
   }
@@ -261,6 +292,34 @@ class DownloadScheduler {
     }
   }
 
+  FutureOr<bool> _isPathUsedByOtherDownload(
+    String candidate, {
+    required String excludingKey,
+  }) {
+    final otherPaths = <String>[
+      for (final item in _index.scanEntries.entries)
+        if (item.key != excludingKey && item.value.filePath != null)
+          item.value.filePath!,
+    ];
+    if (otherPaths.isEmpty) return false;
+    return _index.matchesAnyPath(candidate, otherPaths);
+  }
+
+  FutureOr<bool> _isLyricsUsedByOtherTrack(
+    String candidateLrc, {
+    required String excludingKey,
+  }) {
+    final otherLrcs = <String>[
+      for (final item in _index.scanEntries.entries)
+        if (item.key != excludingKey && item.value.filePath != null)
+          DownloadMetadataWriter.lyricsFilePath(item.value.filePath!),
+      for (final discoveredPath in _index.discovered.keys)
+        DownloadMetadataWriter.lyricsFilePath(discoveredPath),
+    ];
+    if (otherLrcs.isEmpty) return false;
+    return _index.matchesAnyPath(candidateLrc, otherLrcs);
+  }
+
   Future<void> _runTransfer(
     _DownloadAttempt attempt,
     AudioQuality quality,
@@ -268,6 +327,7 @@ class DownloadScheduler {
   ) async {
     final song = attempt.song;
     final key = DownloadIndex.keyFor(song);
+    final oldPath = attempt.previousCompleted?.filePath;
     String? created;
     var published = false;
     var preserveCreated = false;
@@ -331,7 +391,7 @@ class DownloadScheduler {
         if (currentStamp == null) throw StateError('下载文件已不可用');
         if (currentStamp != landedStamp) {
           preserveCreated = true;
-          _fail(key, song, quality, '下载文件已被外部修改');
+          _fail(key, attempt, quality, '下载文件已被外部修改');
           return;
         }
         final prefs = await SharedPreferences.getInstance();
@@ -345,17 +405,59 @@ class DownloadScheduler {
           coverBytes: metadata.coverBytes,
         );
         if (_downloadAttempts[key] != attempt) return;
-        final stamp = await _service.downloadStamp(path);
-        if (stamp == null) throw StateError('下载文件已不可用');
+        if (await _service.fileSize(path) <= 0) {
+          throw StateError('下载文件已不可用');
+        }
+        var finalPath = path;
+        if (oldPath != null &&
+            oldPath.isNotEmpty &&
+            DownloadIndex.pathKey(oldPath) != DownloadIndex.pathKey(path)) {
+          final dot = path.lastIndexOf('.');
+          final stagedExt = dot >= 0 ? path.substring(dot + 1) : '';
+          final expectedName = _service.fileNameFor(song, quality);
+          final expectedDot = expectedName.lastIndexOf('.');
+          final expectedStem = expectedDot >= 0
+              ? expectedName.substring(0, expectedDot)
+              : expectedName;
+          final expectedPath =
+              '${File(path).parent.path}${Platform.pathSeparator}$expectedStem.$stagedExt';
+          if (DownloadIndex.pathKey(oldPath) ==
+              DownloadIndex.pathKey(expectedPath)) {
+            final swapped = await _service.replaceManagedDownloadFile(
+              stagedPath: path,
+              targetPath: oldPath,
+              isProtected: (candidate) =>
+                  _isPathUsedByOtherDownload(candidate, excludingKey: key),
+            );
+            if (swapped) {
+              finalPath = oldPath;
+              created = null;
+              final stagedLrc = DownloadMetadataWriter.lyricsFilePath(path);
+              final targetLrc = DownloadMetadataWriter.lyricsFilePath(oldPath);
+              if (await FileSystemEntity.type(stagedLrc, followLinks: false) ==
+                  FileSystemEntityType.file) {
+                final lrcSwapped = await _service.replaceManagedDownloadFile(
+                  stagedPath: stagedLrc,
+                  targetPath: targetLrc,
+                  isProtected: (candidate) =>
+                      _isLyricsUsedByOtherTrack(candidate, excludingKey: key),
+                );
+                if (!lrcSwapped) {
+                  await _service.deleteManagedDownloadFile(stagedLrc);
+                }
+              }
+            }
+          }
+        }
         final completed = DownloadEntry(
           song: metadata.song,
           quality: quality,
           status: DownloadStatus.downloaded,
           progress: 1,
-          filePath: path,
+          filePath: finalPath,
           downloadedAt: DateTime.now(),
         );
-        _index.complete(key, stamp, completed);
+        _index.complete(key, completed);
         onProgress?.call(key, 1.0);
         onChanged();
         try {
@@ -367,12 +469,39 @@ class DownloadScheduler {
           }
           rethrow;
         }
+        // 扩展名或音质标签变化时，新记录已落盘后再清理旧托管文件及其未共用的同名歌词。
+        if (oldPath != null &&
+            oldPath.isNotEmpty &&
+            DownloadIndex.pathKey(oldPath) !=
+                DownloadIndex.pathKey(finalPath)) {
+          try {
+            final removedOld = await _service.deleteManagedDownloadFile(
+              oldPath,
+              isProtected: (candidate) =>
+                  _isPathUsedByOtherDownload(candidate, excludingKey: key),
+            );
+            if (removedOld) {
+              final oldLrc = DownloadMetadataWriter.lyricsFilePath(oldPath);
+              final newLrc = DownloadMetadataWriter.lyricsFilePath(finalPath);
+              if (DownloadIndex.pathKey(oldLrc) !=
+                  DownloadIndex.pathKey(newLrc)) {
+                await _service.deleteManagedDownloadFile(
+                  oldLrc,
+                  isProtected: (candidate) =>
+                      _isLyricsUsedByOtherTrack(candidate, excludingKey: key),
+                );
+              }
+            }
+          } catch (error) {
+            debugPrint('[Download] 清理旧版下载文件失败 ($oldPath): $error');
+          }
+        }
       } finally {
         _releaseMetadataSlot();
       }
     } catch (error) {
       if (_downloadAttempts[key] != attempt) return;
-      _fail(key, song, quality, error.toString());
+      _fail(key, attempt, quality, error.toString());
     } finally {
       if (created != null) {
         try {
@@ -543,16 +672,24 @@ class DownloadScheduler {
     onChanged();
   }
 
-  /// 取消下载。
+  /// 取消下载。若是重新下载已有曲目，取消后恢复原有的有效已完成记录。
   Future<void> cancelDownload(Song song) async {
     final downloadKey = DownloadIndex.keyFor(song);
     final entry = _index.downloads[downloadKey];
     if (entry?.status != DownloadStatus.downloading) return;
     final transferKey = _service.cacheKeyFor(entry!.song, entry.quality);
-    _downloadAttempts.remove(downloadKey);
+    final attempt = _downloadAttempts.remove(downloadKey);
     _wakeCancelledMetadataWaiters(downloadKey);
-    _index.downloads.remove(downloadKey);
-    onProgress?.call(downloadKey, 0.0);
+    final backup =
+        attempt?.previousCompleted ?? _index.takeRedownloadBackup(downloadKey);
+    if (backup != null) {
+      _index.clearRedownloadBackup(downloadKey);
+      _index.downloads[downloadKey] = backup;
+      onProgress?.call(downloadKey, 1.0);
+    } else {
+      _index.downloads.remove(downloadKey);
+      onProgress?.call(downloadKey, 0.0);
+    }
     onChanged();
     await _service.cancel(transferKey);
   }

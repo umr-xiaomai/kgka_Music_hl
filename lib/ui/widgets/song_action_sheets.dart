@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../design_tokens.dart';
 
 import '../../controllers/auth_controller.dart';
+import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
@@ -36,6 +37,63 @@ class SongSheetAction {
   Color _color(BuildContext context, Color normal) {
     if (!enabled) return Theme.of(context).disabledColor;
     return danger ? Theme.of(context).colorScheme.error : normal;
+  }
+}
+
+SongSheetAction buildSongDownloadAction({
+  required BuildContext context,
+  required Song song,
+  required DownloadController downloads,
+  required AudioQuality quality,
+}) {
+  final downloaded = downloads.isDownloaded(song);
+  return SongSheetAction(
+    icon: downloaded ? Icons.download_done_rounded : Icons.download_rounded,
+    title: downloaded ? '已下载' : '下载',
+    onTap: () => handleSongDownloadTap(
+      context: context,
+      song: song,
+      downloads: downloads,
+      quality: quality,
+    ),
+  );
+}
+
+Future<void> handleSongDownloadTap({
+  required BuildContext context,
+  required Song song,
+  required DownloadController downloads,
+  required AudioQuality quality,
+}) async {
+  if (!downloads.isDownloaded(song)) {
+    downloads.download(song, quality);
+    return;
+  }
+  final existing = downloads.entryFor(song);
+  final existingQualityLabel = existing?.quality.label;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('重新下载？'),
+      content: Text(
+        existingQualityLabel != null
+            ? '《${song.title}》已下载（当前音质：$existingQualityLabel）。确认后将以「${quality.label}」重新下载并替换原文件。'
+            : '《${song.title}》已下载。确认后将以「${quality.label}」重新下载并替换原文件。',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('重新下载'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) {
+    downloads.download(song, quality, force: true);
   }
 }
 

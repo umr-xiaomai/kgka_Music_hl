@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'download_index.dart';
 import 'download_metadata_writer.dart';
 import 'download_recovery.dart';
 import 'audio_file_format.dart';
@@ -520,11 +521,11 @@ class DownloadService {
       AudioQuality.high => '高品',
       AudioQuality.standard => '标准',
     };
-    // 稳定歌曲标识：hash 唯一（网易云为 ne_<id>）；截取尾部避免文件名过长。
-    final identity = (song.hash.isNotEmpty ? song.hash : song.id).replaceAll(
-      RegExp(r'[^a-zA-Z0-9_-]'),
-      '',
-    );
+    // 稳定歌曲标识：hash 唯一（网易云为 ne_<id>）；缺 hash 时使用组合键避免碰撞；截取尾部避免文件名过长。
+    final rawIdentity = song.hash.trim().isNotEmpty
+        ? song.hash
+        : (song.id.trim().isNotEmpty ? song.id : DownloadIndex.keyFor(song));
+    final identity = rawIdentity.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     final shortId = identity.length > 10
         ? identity.substring(identity.length - 10)
         : identity;
@@ -543,13 +544,17 @@ class DownloadService {
         .trim();
   }
 
-  /// 缓存 key：{hash}_{quality.apiValue}（hash 统一小写，避免跨入口大小写差异）。
+  /// 缓存 key：{hash}_{quality.apiValue}（hash 统一小写，缺 hash 时回退组合键）。
   String cacheKeyFor(Song song, AudioQuality quality) {
-    final safeHash = song.hash.trim().toLowerCase().replaceAll(
+    final hashPart = song.hash.trim().toLowerCase().replaceAll(
       RegExp(r'[^a-z0-9_-]'),
       '',
     );
-    return '${safeHash}_${quality.apiValue}';
+    if (hashPart.isNotEmpty) return '${hashPart}_${quality.apiValue}';
+    final fallback = DownloadIndex.keyFor(
+      song,
+    ).replaceAll(RegExp(r'[^a-z0-9_-]'), '_');
+    return '${fallback}_${quality.apiValue}';
   }
 
   /// 下载到持久目录（用户下载）。支持断点续传。
@@ -760,7 +765,7 @@ class DownloadService {
   Future<void> _receive(_PendingTask task, File part, File validator) async {
     final identity = jsonEncode([
       task.song.source.name,
-      task.song.hash.trim().toLowerCase(),
+      DownloadIndex.keyFor(task.song),
       task.quality.apiValue,
       task.url,
     ]);
@@ -1149,6 +1154,76 @@ class DownloadService {
       return true;
     } on PathNotFoundException {
       return true;
+    }
+  }
+
+  /// 原子替换受管下载目录中的旧文件（主动重新下载/切换音质时避免遗留 `(1)` 孤立文件）。
+  /// 要求 [stagedPath] 与 [targetPath] 均位于当前下载根目录且为普通文件，非符号链接且未被保护。
+  Future<bool> replaceManagedDownloadFile({
+    required String stagedPath,
+    required String targetPath,
+    FutureOr<bool> Function(String path)? isProtected,
+  }) async {
+    if (_pathKey(stagedPath) == _pathKey(targetPath)) return true;
+    final stagedType = await FileSystemEntity.type(
+      stagedPath,
+      followLinks: false,
+    );
+    if (stagedType != FileSystemEntityType.file) return false;
+    final targetType = await FileSystemEntity.type(
+      targetPath,
+      followLinks: false,
+    );
+    if (targetType != FileSystemEntityType.file &&
+        targetType != FileSystemEntityType.notFound) {
+      return false;
+    }
+    final root = (await downloadDir()).path;
+    final stagedParent = File(stagedPath).parent.path;
+    final targetParent = File(targetPath).parent.path;
+    if (stagedParent != root &&
+        !await FileSystemEntity.identical(root, stagedParent)) {
+      return false;
+    }
+    if (targetParent != root &&
+        !await FileSystemEntity.identical(root, targetParent)) {
+      return false;
+    }
+    final normalizedRoot = Directory(
+      root,
+    ).absolute.uri.normalizePath().toFilePath();
+    final normalizedTarget = File(
+      targetPath,
+    ).absolute.uri.normalizePath().toFilePath();
+    if (normalizedTarget == normalizedRoot || normalizedTarget == root) {
+      return false;
+    }
+    final protected = isProtected?.call(targetPath);
+    if (protected is Future<bool> ? await protected : (protected ?? false)) {
+      return false;
+    }
+    try {
+      await File(stagedPath).rename(targetPath);
+      return true;
+    } on FileSystemException {
+      if (!Platform.isWindows || targetType != FileSystemEntityType.file) {
+        return false;
+      }
+      final backup = File('$targetPath.replace.bak');
+      try {
+        await File(targetPath).rename(backup.path);
+        await File(stagedPath).rename(targetPath);
+        await _deleteSafeFile(backup.path);
+        return true;
+      } catch (_) {
+        if (await _isRegularFilePath(backup.path) &&
+            !await _isRegularFilePath(targetPath)) {
+          try {
+            await backup.rename(targetPath);
+          } catch (_) {}
+        }
+        return false;
+      }
     }
   }
 

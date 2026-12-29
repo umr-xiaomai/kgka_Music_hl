@@ -6,25 +6,15 @@ import 'package:flutter/foundation.dart';
 import '../models/download_models.dart';
 import '../models/music_models.dart';
 import 'audio_file_format.dart';
-import 'download_index.dart';
 import 'download_service.dart';
 
 /// 下载与播放缓存的基础文件检查工具。
 class DownloadFileVerifier {
-  DownloadFileVerifier(this._service, this._index);
+  DownloadFileVerifier(this._service);
 
   final DownloadService _service;
-  final DownloadIndex _index;
   static const timeout = Duration(milliseconds: 400);
   static const rescanTimeout = Duration(seconds: 3);
-
-  static bool _stampMatches(String? previous, String current) {
-    if (previous == null || previous == current) return true;
-    // 兼容旧版 3 段式 `size:mtime:ctime` 索引，在重扫刷新前不误判为变更。
-    if (!previous.startsWith('$current:')) return false;
-    final tail = previous.substring(current.length + 1);
-    return tail.isNotEmpty && !tail.contains(':');
-  }
 
   Future<({bool matches, int size})?> checkCache(PlayCacheEntry entry) async {
     final bytes = await size(entry.filePath);
@@ -48,24 +38,16 @@ class DownloadFileVerifier {
     }
   }
 
-  Future<({bool matches, String? stamp})?> check(
-    DownloadEntry entry, {
-    Duration? checkTimeout,
-  }) async {
+  /// 轻量检查已下载文件是否存在、非空且音频头可读；超时或瞬时 I/O 异常返回 null。
+  Future<bool?> check(DownloadEntry entry, {Duration? checkTimeout}) async {
     final path = entry.filePath;
-    if (path == null) return null;
+    if (path == null || path.isEmpty) return false;
     final effectiveTimeout = checkTimeout ?? timeout;
     try {
-      final stamp = await _service
-          .downloadStamp(path)
-          .timeout(effectiveTimeout);
-      if (stamp == null) return (matches: false, stamp: null);
+      final bytes = await _service.fileSize(path).timeout(effectiveTimeout);
+      if (bytes <= 0) return false;
       // 手动下载记录的是请求音质，上游可能将无损降级为 MP3。
-      if (await audioExtension(File(path)).timeout(effectiveTimeout) == null) {
-        return (matches: false, stamp: stamp);
-      }
-      final previous = _index.stampFor(DownloadIndex.keyFor(entry.song));
-      return (matches: _stampMatches(previous, stamp), stamp: stamp);
+      return await audioExtension(File(path)).timeout(effectiveTimeout) != null;
     } catch (error) {
       debugPrint('[Download] 无法检查本地音频: $error');
       return null;

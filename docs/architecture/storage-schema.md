@@ -73,7 +73,7 @@
 | `settings.play_cache_limit`、`settings.play_lossless_cache_limit` | int | [DownloadController](../../lib/controllers/download_controller.dart) 按字节保存，有损默认 300 MiB、无损默认 800 MiB，`-1` 不限、`0` 禁用对应池 |
 | `settings.download_name_title_first`、`settings.download_save_lyrics_file` | bool | DownloadController 设置文件名顺序和另存歌词开关，[DownloadScheduler](../../lib/services/download_scheduler.dart) 在写标签前读取歌词开关 |
 | `settings.custom_download_dir` | String | [DownloadService](../../lib/services/download_service.dart) 保存自定义根目录，恢复默认时移除 |
-| `ka_music_downloads_index` | JSON 数组 | [DownloadIndex](../../lib/services/download_index.dart) 写已完成下载及暂不可用原件，字段为 `song`、`quality`、`filePath`、`downloadedAt` 和可选 `playbackStamp` |
+| `ka_music_downloads_index` | JSON 数组 | [DownloadIndex](../../lib/services/download_index.dart) 写已完成下载及暂不可用原件（轻量 sidecar 元数据），字段为 `song`、`quality`、`filePath`、`downloadedAt`；静默忽略旧版 `playbackStamp` 且不再写回 |
 | `ka_music_play_cache_index`、`ka_music_play_cache_index_v2` | JSON 数组 | 主索引与兼容索引，记录 `cacheKey`、`song`、`quality`、`filePath`、`size`（字节）和 `cachedAt` |
 | `settings.local_music_excluded_folders`、`settings.local_music_custom_folders` | List&lt;String&gt; | [LocalMusicController](../../lib/controllers/local_music_controller.dart) 排除目录和桌面扫描根目录 |
 | `settings.local_music_hidden_track_paths` | List&lt;String&gt; | LocalMusicController 保存[隐藏歌曲](../specs/0001-local-songs-selection.md)的规范化路径。目录排除后过滤，保留音频、歌词、下载索引和播放队列 |
@@ -117,7 +117,7 @@
 | 目录或文件 | 入口 | 写入和清理边界 |
 | --- | --- | --- |
 | `<AppSupport>/kv_cache/cache/`、`<AppSupport>/kv_cache/playback_state/` | [FileCacheStore](../../lib/services/file_cache_store.dart) | 两个独立目录，文件名 `c_<8位十六进制值>_<编码键>.cache`，编码键截至 96 字符。临时后缀 `.<pid>.<微秒时间戳>.<计数>.tmp`。Web 使用偏好回退 |
-| 自定义目录、Android `/storage/emulated/0/Download/KA Music`、macOS `<Downloads>/KA Music`、`<AppDocs>/KA Music` | DownloadService 的 `downloadDir`、[目录恢复](../../lib/services/download_recovery.dart) | 写入优先自定义，其次平台目录，最后应用文档目录。扫描所有适用根，macOS 递归。发现项只读，不据文件名重建下载归属 |
+| 自定义目录、Android `/storage/emulated/0/Download/KA Music`、macOS `<Downloads>/KA Music`、`<AppDocs>/KA Music` | DownloadService 的 `downloadDir`、[目录恢复](../../lib/services/download_recovery.dart) | 写入优先自定义，其次平台目录，最后应用文档目录。扫描所有适用根，macOS 递归。未关联音频合并展示在统一「已下载」列表，托管根目录内支持显式单删与可选勾选清空，不据文件名重建线上归属 |
 | `<Temp>/ka_music_play_cache/` | DownloadService 的 `playCacheDir` | 播放缓存音频按索引单删、清空和分池淘汰，避开下载占用。系统可能回收临时文件 |
 | 传输目录下的 `<目标名>.part`、`<目标名>.part.etag` | DownloadService 的 `_executeTask`、`_receive` | 下载与后台缓存按任务选目录。强 ETag 断点分三行存资源标识、ETag 和总字节数（未知为 `-1`）。成品按音频头定扩展名，重名另选 |
 | `<Temp>/ka_music_play_cache/.stream-<随机串>/audio.part` | [PlaybackCapture](../../lib/services/playback_capture.dart) | 顺播副本收齐并满足起播条件后才发布，废弃时回收 |
@@ -153,7 +153,7 @@ Android 另有两组原生偏好，由平台通道写入，与上述 Flutter 键
 | 恢复与保存队列 | 有效快照缺字段时兼读旧分散字段，损坏快照可回退。无 `navigation` 时按原列表和当前曲恢复 | 成功读取或写入队列文件后清理旧快照、`playback.queue` 和 `playback.current_song`。保护带标识的备用快照，清完才置完成标记，保留 `playback.mode` 与进度 |
 | 读取进度 | 旧正整数直接按毫秒使用。新记录有目标歌曲时核对 hash，拒绝非正进度 | 随后单独保存或清除进度，队列清理不代劳。[播放状态回归](../../test/playback_state_test.dart) |
 | 快照或进度文件写失败 | 各自写同名偏好并附 `fallbackId`，标识与文件不同时优先用备用记录 | 文件恢复写入时带上同一标识，成功后移除未变的旧偏好。同标识时以文件为准 |
-| 下载索引恢复与重扫 | 旧记录缺 `playbackStamp` 可先用，[文件检查](../../lib/services/download_file_verifier.dart)兼容旧三段 `size:mtime:ctime` 前缀，通过后写回两段 `size:mtime` | 不匹配时保留暂不可用原件（目录可读时可经独立入口仅清理失效索引），检查超时留待重试；回退旧版后两段记录会按状态不符暂停关联。单删与清空沿用当前下载根目录边界 |
+| 下载索引恢复与重扫 | 读取时静默忽略旧版 `playbackStamp`（含三段与两段格式），不再写回；空 hash 线上歌曲按复合键保留而不丢弃。[文件检查](../../lib/services/download_file_verifier.dart)仅校验存在性、非空与音频文件头 | 权限暂失或目录不可见时保留 sidecar 原件而不自动删除，恢复目录后重扫即恢复线上关联；检查超时留待重试；回退旧版后缺少 `playbackStamp` 的记录仍可按首次通过补记正常使用。单删与清空沿用当前下载根目录边界 |
 | 播放缓存索引恢复 | 合并主键和 `_v2`，按规范化歌曲 hash 与音质重建键，兼容旧 `pending:`。同键优先较新，排除与下载冲突的路径 | 先写主键，再将存在的兼容键写为 `[]`。旧项直接参与[点播、单删、清空和淘汰](../../test/download_cache_management_test.dart) |
 | 播放设置恢复 | 蓝牙限制新键优先。缺新键时，旧自适应关闭或旧允许无损开启均允许无损 | 改设置时写新限制键。旧音量接近零（≤ 0.0001）时基准设为 0.2，未存静音标志则按静音恢复 |
 | 切换听歌账号 | 已停用的 `settings.pending_listen_time_ms` 无法确认归属 | 不读、不删、不上报旧全局值，仅按账号续计。[时长回归](../../test/playback_stats_test.dart) |

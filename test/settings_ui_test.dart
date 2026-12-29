@@ -29,10 +29,10 @@ class _SlowDownloads extends DownloadController {
   var clearCalls = 0;
 
   @override
-  Future<int> clearAllDownloads() async {
+  Future<int> clearAllDownloads({bool includeDiscovered = false}) async {
     clearCalls++;
     await release.future;
-    return super.clearAllDownloads();
+    return super.clearAllDownloads(includeDiscovered: includeDiscovered);
   }
 }
 
