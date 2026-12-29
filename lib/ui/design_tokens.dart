@@ -51,4 +51,13 @@ abstract final class AppLayout {
   static const double detailBottomPadding = 96;
   static const double mobileDockHeight = 64;
   static const double mobileChromeHeight = 152;
+
+  /// 桌面端悬浮侧边 Dock 几何尺寸。
+  static const double desktopDockWidth = 80;
+  static const double desktopDockMarginLeft = 12;
+  static const double desktopDockMarginBottom = 12;
+  static const double desktopDockGap = 8;
+  static const double desktopDockContentInset =
+      desktopDockMarginLeft + desktopDockWidth + desktopDockGap;
+  static const double desktopPlayerBarHeight = 84;
 }
