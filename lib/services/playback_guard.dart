@@ -94,6 +94,10 @@ class PlaybackGuard extends ChangeNotifier {
   /// 5 秒内的 user 记录视为系统转发链，断连事件允许覆盖。
   DateTime? _lastPauseRecordedAt;
 
+  /// 最近一次 [decide] 日志的去重键，仅用于折叠连续完全相同的 allow 日志。
+  (PlayOrigin, String, PlayDecision, InterruptionPhase, PauseCause?)?
+  _lastDecisionLogKey;
+
   /// 当前焦点占用阶段。
   InterruptionPhase get focus => _focus;
 
@@ -117,6 +121,7 @@ class PlaybackGuard extends ChangeNotifier {
     required AudioRouteSnapshot currentRoute,
   }) {
     final previous = _focus;
+    final previousPause = _lastPause;
     _focus = phase;
     // 打断前已在播放：记录「因打断而暂停」，并保存此刻的路由，
     // 供恢复时做 I1 一致性检查。
@@ -127,6 +132,9 @@ class PlaybackGuard extends ChangeNotifier {
       }
       _resumeAfterInterruption =
           wasPlaying && _lastPause == PauseCause.interruption;
+    }
+    if (previous != _focus || previousPause != _lastPause) {
+      _lastDecisionLogKey = null;
     }
     if (previous != _focus) notifyListeners();
   }
@@ -145,7 +153,10 @@ class PlaybackGuard extends ChangeNotifier {
         _resumeAfterInterruption = true;
       }
     }
-    if (previous != InterruptionPhase.none) notifyListeners();
+    if (previous != InterruptionPhase.none) {
+      _lastDecisionLogKey = null;
+      notifyListeners();
+    }
   }
 
   /// 用户显式播放：清除「用户暂停/断连暂停」的挂起状态（I3/I4）。
@@ -166,6 +177,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.user || _lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -174,6 +186,7 @@ class PlaybackGuard extends ChangeNotifier {
   void clearFocus() {
     if (_focus != InterruptionPhase.none) {
       _focus = InterruptionPhase.none;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -200,6 +213,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
+      _lastDecisionLogKey = null;
       notifyListeners();
       return;
     }
@@ -233,6 +247,7 @@ class PlaybackGuard extends ChangeNotifier {
         _routeAtPause = currentRoute;
       }
       debugPrint('[KA Music][gate] pause recorded: disconnect');
+      _lastDecisionLogKey = null;
       notifyListeners();
       return;
     }
@@ -242,6 +257,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
+      _lastDecisionLogKey = null;
       debugPrint('[KA Music][gate] pause recorded: $cause');
       notifyListeners();
     }
@@ -255,6 +271,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -275,6 +292,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = null;
       _routeAtPause = null;
       _resumeAfterInterruption = false;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -296,6 +314,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput == snapshot.hasExternalOutput ||
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
+          _lastDecisionLogKey = null;
           // 只给「可恢复」信号，不在这里清除归因：真正续播可能因焦点
           // 占用/起播失败而未发生，提前清会让内存与磁盘标记不一致。
           // 归因由 _startPlayback 在确认起播成功后统一清除。
@@ -311,6 +330,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput &&
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
+          _lastDecisionLogKey = null;
           return true;
         }
         return false;
@@ -326,10 +346,17 @@ class PlaybackGuard extends ChangeNotifier {
   /// 这是全应用唯一判断「现在能不能播放」的函数（I5）。
   PlayDecision decide(PlayOrigin origin, AudioRouteSnapshot route) {
     final decision = _decide(origin, route);
-    debugPrint(
-      '[KA Music][gate] decide(${origin.name}, ${route.short}) '
-      '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
-    );
+    final routeShort = route.short;
+    final logKey = (origin, routeShort, decision, _focus, _lastPause);
+    final shouldLog =
+        decision != PlayDecision.allow || logKey != _lastDecisionLogKey;
+    _lastDecisionLogKey = logKey;
+    if (shouldLog) {
+      debugPrint(
+        '[KA Music][gate] decide(${origin.name}, $routeShort) '
+        '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
+      );
+    }
     return decision;
   }
 

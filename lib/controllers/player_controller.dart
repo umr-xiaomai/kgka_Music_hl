@@ -2104,9 +2104,11 @@ class PlayerController extends ChangeNotifier
           return;
         }
         _warmCache.store(key, quality, url);
-        debugPrint('[KaMusic][prefetch] warm ${next.title} (${quality.badge})');
+        debugPrint(
+          '[KA Music][prefetch] warm ${next.title} (${quality.badge})',
+        );
       } catch (error) {
-        debugPrint('[KaMusic][prefetch] skip ${next.title}: $error');
+        debugPrint('[KA Music][prefetch] skip ${next.title}: $error');
       } finally {
         _prefetching.remove(key);
         if (!_disposed && isPlaying) {
@@ -2387,7 +2389,9 @@ class PlayerController extends ChangeNotifier
           _warmCache.store(nextKey, planned, resolvedUrl, now: now);
           warmEntry = (url: resolvedUrl, at: now);
         } catch (error) {
-          debugPrint('[KaMusic][prebuffer] resolve skip ${next.title}: $error');
+          debugPrint(
+            '[KA Music][prebuffer] resolve skip ${next.title}: $error',
+          );
           _prebufferAttemptedKey = attemptKey;
           return;
         } finally {
@@ -2442,7 +2446,7 @@ class PlayerController extends ChangeNotifier
     // 预取命中：直接复用预热地址，省掉一次解析往返。
     final warm = _warmCache.take(songKey, planned);
     if (warm != null) {
-      debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
+      debugPrint('[KA Music][prefetch] hit ${song.title} (${planned.badge})');
       unawaited(
         _statsService.recordQualityOutcome(prefetchHits: 1).catchError((_) {}),
       );
@@ -3644,41 +3648,43 @@ class PlayerController extends ChangeNotifier
   }
 
   void _maybeCompleteFromPosition(Duration value) {
-    if (_isSeeking ||
+    if (duration <= Duration.zero ||
+        _isSeeking ||
         _isScrubbing ||
-        !_canHandleCompletion ||
-        duration <= Duration.zero) {
-      return;
-    }
-    if (audioPlayer.processingState == ProcessingState.completed) {
+        _completionFallbackTimer?.isActive == true ||
+        audioPlayer.processingState == ProcessingState.completed) {
       return;
     }
 
     final remaining = duration - value;
-    if (remaining.inMilliseconds <= 750 &&
-        (_completionFallbackTimer?.isActive != true)) {
-      final delay =
-          (remaining > Duration.zero ? remaining : Duration.zero) +
-          const Duration(milliseconds: 180);
-      final requestSerial = _playRequestSerial;
-      final intentSerial = _playbackIntentSerial;
-      final seekSerial = _seekSerial;
-      _completionFallbackTimer = Timer(delay, () {
-        if (_isSeeking ||
-            _isScrubbing ||
-            requestSerial != _playRequestSerial ||
-            intentSerial != _playbackIntentSerial ||
-            seekSerial != _seekSerial ||
-            audioPlayer.processingState != ProcessingState.ready) {
-          return;
-        }
-        final currentPosition = audioPlayer.position;
-        if (duration > Duration.zero &&
-            duration - currentPosition <= const Duration(milliseconds: 220)) {
-          unawaited(_handleCompleted());
-        }
-      });
+    if (remaining.inMilliseconds > 750) {
+      return;
     }
+    if (!_canHandleCompletion) {
+      return;
+    }
+
+    final delay =
+        (remaining > Duration.zero ? remaining : Duration.zero) +
+        const Duration(milliseconds: 180);
+    final requestSerial = _playRequestSerial;
+    final intentSerial = _playbackIntentSerial;
+    final seekSerial = _seekSerial;
+    _completionFallbackTimer = Timer(delay, () {
+      if (_isSeeking ||
+          _isScrubbing ||
+          requestSerial != _playRequestSerial ||
+          intentSerial != _playbackIntentSerial ||
+          seekSerial != _seekSerial ||
+          audioPlayer.processingState != ProcessingState.ready) {
+        return;
+      }
+      final currentPosition = audioPlayer.position;
+      if (duration > Duration.zero &&
+          duration - currentPosition <= const Duration(milliseconds: 220)) {
+        unawaited(_handleCompleted());
+      }
+    });
   }
 
   Future<void> _applyLoadedPosition(int request) async {
