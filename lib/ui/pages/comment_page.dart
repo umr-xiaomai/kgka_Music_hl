@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/music_models.dart';
+import '../../services/backend_comment_service.dart';
 import '../../services/comment_models.dart';
 import '../../services/kugou_comment_service.dart';
+import '../../services/music_api.dart';
 import '../../services/netease_comment_service.dart';
 import '../design_tokens.dart';
 import '../widgets/app_section.dart';
@@ -18,35 +20,96 @@ void openCommentPage(BuildContext context, Song song) {
     Toast.error('目前只支持查看酷狗 / 网易云评论');
     return;
   }
-  Navigator.of(
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => CommentPage(subject: CommentSubject.song(song)),
+    ),
+  );
+}
+
+/// 打开歌单评论页（`/comment/playlist`）。
+///
+/// [gid] 为歌单的 global collection id（`PlaylistSummary.sourceGlobalId`）。
+void openPlaylistComments(
+  BuildContext context, {
+  required MusicApi api,
+  required String gid,
+  required String title,
+  String? subtitle,
+}) {
+  if (gid.trim().isEmpty) {
+    Toast.error('该歌单暂时无法查看评论');
+    return;
+  }
+  _openSubjectComments(
     context,
-  ).push(MaterialPageRoute<void>(builder: (_) => CommentPage(song: song)));
+    api: api,
+    subject: CommentSubject.playlist(
+      id: gid.trim(),
+      title: title,
+      subtitle: subtitle,
+    ),
+  );
+}
+
+/// 打开专辑评论页（`/comment/album`）。
+void openAlbumComments(
+  BuildContext context, {
+  required MusicApi api,
+  required String albumId,
+  required String title,
+  String? subtitle,
+}) {
+  if (albumId.trim().isEmpty) {
+    Toast.error('该专辑暂时无法查看评论');
+    return;
+  }
+  _openSubjectComments(
+    context,
+    api: api,
+    subject: CommentSubject.album(
+      id: albumId.trim(),
+      title: title,
+      subtitle: subtitle,
+    ),
+  );
+}
+
+void _openSubjectComments(
+  BuildContext context, {
+  required MusicApi api,
+  required CommentSubject subject,
+}) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => CommentPage(subject: subject, api: api),
+    ),
+  );
 }
 
 /// 当前歌曲是否支持查看评论（酷狗 / 网易云）。
-bool supportsComments(Song song) {
-  return switch (song.source) {
-    SongSource.kugou => song.hash.isNotEmpty,
-    SongSource.netease => (song.albumAudioId ?? song.id).isNotEmpty,
-    SongSource.local => false,
-  };
-}
+bool supportsComments(Song song) => CommentSubject.song(song).supported;
 
-/// 歌曲评论页。
+/// 评论页：歌曲（酷狗 / 网易云）、歌单、专辑共用同一套 UI。
 ///
-/// 酷狗与网易云共用同一套 UI，差异由 [MusicCommentService] 实现吸收：
-/// - 顶部页签（酷狗：热门 / 最新；网易云：热门 / 全部），各自独立分页、各自显示总数
+/// 差异由 [MusicCommentService] 实现吸收：
+/// - 顶部页签（酷狗：热门 / 最新；网易云：热门 / 全部；歌单 / 专辑只有后端默认排序
+///   一个页签，此时不显示分段控件），各自独立分页、各自显示总数
 /// - 每条评论：头像、昵称、等级、时间、地区、点赞数、正文、配图
 /// - 列表自带的第一条楼层回复 / 被引用评论，可展开查看全部回复（酷狗）
 /// - 底部按页翻页（上一页 / 下一页），刷新按钮重新拉取
 class CommentPage extends StatefulWidget {
   const CommentPage({
     super.key,
-    required this.song,
+    required this.subject,
+    this.api,
     @visibleForTesting this.serviceOverride,
   });
 
-  final Song song;
+  final CommentSubject subject;
+
+  /// 歌单 / 专辑评论（站内后端）需要的接口；歌曲评论直接用平台直连服务。
+  final MusicApi? api;
   final MusicCommentService? serviceOverride;
 
   @override
@@ -54,7 +117,7 @@ class CommentPage extends StatefulWidget {
 }
 
 class _CommentPageState extends State<CommentPage> {
-  late final MusicCommentService _service;
+  MusicCommentService? _service;
   final _tabKeys = <GlobalKey<_CommentTabState>>[];
 
   var _tabIndex = 0;
@@ -63,8 +126,10 @@ class _CommentPageState extends State<CommentPage> {
   @override
   void initState() {
     super.initState();
-    _service = widget.serviceOverride ?? _createService(widget.song);
-    for (var i = 0; i < _service.tabs.length; i++) {
+    if (!_supported) return;
+    final service = widget.serviceOverride ?? _createService();
+    _service = service;
+    for (var i = 0; i < service.tabs.length; i++) {
       _tabKeys.add(GlobalKey<_CommentTabState>());
       _totals.add(null);
     }
@@ -72,18 +137,28 @@ class _CommentPageState extends State<CommentPage> {
 
   @override
   void dispose() {
-    _service.dispose();
+    _service?.dispose();
     super.dispose();
   }
 
-  MusicCommentService _createService(Song song) {
-    return switch (song.source) {
-      SongSource.netease => NeteaseCommentService(),
-      _ => KugouCommentService(),
-    };
+  MusicCommentService _createService() {
+    final subject = widget.subject;
+    if (subject.isSong) {
+      return switch (subject.song!.source) {
+        SongSource.netease => NeteaseCommentService(),
+        _ => KugouCommentService(),
+      };
+    }
+    return BackendCommentService(api: widget.api!);
   }
 
-  bool get _supported => supportsComments(widget.song);
+  bool get _supported {
+    final subject = widget.subject;
+    if (!subject.supported) return false;
+    if (subject.isSong) return true;
+    // 歌单 / 专辑必须有接口或注入的服务才能拉评论。
+    return widget.serviceOverride != null || widget.api != null;
+  }
 
   void _refresh() {
     for (final key in _tabKeys) {
@@ -102,11 +177,7 @@ class _CommentPageState extends State<CommentPage> {
       child: Scaffold(
         appBar: AppBar(
           centerTitle: false,
-          title: Text(
-            widget.song.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          title: Text(_appBarTitle),
           actions: [
             IconButton(
               tooltip: '刷新',
@@ -121,9 +192,12 @@ class _CommentPageState extends State<CommentPage> {
   }
 
   Widget _buildUnavailable() {
-    final label = widget.song.source == SongSource.local
+    final subject = widget.subject;
+    final label = subject.isSong && subject.song?.source == SongSource.local
         ? '本地歌曲没有评论'
-        : '这首歌暂时没有评论';
+        : subject.isSong
+        ? '这首歌暂时没有评论'
+        : '暂时无法查看评论';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -139,19 +213,19 @@ class _CommentPageState extends State<CommentPage> {
   }
 
   Widget _buildBody() {
-    final tabs = _service.tabs;
+    final service = _service!;
+    final tabs = service.tabs;
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
           child: AppPageTitle(
-            eyebrow: '听友评论',
-            title: '评论',
-            subtitle:
-                '${widget.song.artist} · ${widget.song.source == SongSource.netease ? '网易云' : '酷狗'}',
+            title: widget.subject.title,
+            subtitle: _subtitle(),
           ),
         ),
-        _buildTabBar(tabs),
+        // 只有一个页签时（歌单 / 专辑）不显示分段控件，避免单选项的奇怪观感。
+        if (tabs.length > 1) _buildTabBar(tabs),
         const SizedBox(height: 12),
         Expanded(
           // 只构建当前页签：网易云图片 CDN 并发稍高就会限流拒掉部分请求，
@@ -162,8 +236,8 @@ class _CommentPageState extends State<CommentPage> {
               final tabIndex = _tabIndex;
               return _CommentTab(
                 key: _tabKeys[tabIndex],
-                service: _service,
-                song: widget.song,
+                service: service,
+                subject: widget.subject,
                 kind: tabs[tabIndex].kind,
                 errorLabel: '${tabs[tabIndex].label}评论加载失败，点击重试',
                 onTotalChanged: (total) {
@@ -176,6 +250,25 @@ class _CommentPageState extends State<CommentPage> {
         ),
       ],
     );
+  }
+
+  /// 顶部标题固定标明评论对象类型，页头大标题显示具体的歌曲 / 歌单 / 专辑名。
+  String get _appBarTitle => switch (widget.subject.kind) {
+    CommentSubjectKind.song => '歌曲评论',
+    CommentSubjectKind.playlist => '歌单评论',
+    CommentSubjectKind.album => '专辑评论',
+  };
+
+  /// 歌曲只显示歌手；歌单 / 专辑用传入的创建者等信息，没有则不显示副标题。
+  String? _subtitle() {
+    final subject = widget.subject;
+    final song = subject.song;
+    if (subject.isSong && song != null) {
+      final artist = song.artist.trim();
+      return artist.isEmpty ? null : artist;
+    }
+    final subtitle = subject.subtitle?.trim();
+    return subtitle == null || subtitle.isEmpty ? null : subtitle;
   }
 
   Widget _buildTabBar(List<CommentTab> tabs) {
@@ -204,14 +297,14 @@ class _CommentTab extends StatefulWidget {
   const _CommentTab({
     super.key,
     required this.service,
-    required this.song,
+    required this.subject,
     required this.kind,
     required this.errorLabel,
     required this.onTotalChanged,
   });
 
   final MusicCommentService service;
-  final Song song;
+  final CommentSubject subject;
   final CommentKind kind;
   final String errorLabel;
   final ValueChanged<int> onTotalChanged;
@@ -261,7 +354,7 @@ class _CommentTabState extends State<_CommentTab> {
 
     try {
       final data = await widget.service.fetchComments(
-        song: widget.song,
+        subject: widget.subject,
         kind: widget.kind,
         page: page,
         pageSize: _pageSize,
@@ -361,7 +454,7 @@ class _CommentTabState extends State<_CommentTab> {
             _CommentTile(
               comment: comment,
               service: widget.service,
-              song: widget.song,
+              subject: widget.subject,
             ),
             const Divider(height: 1, thickness: .4, indent: 14, endIndent: 14),
           ],
@@ -450,12 +543,12 @@ class _CommentTile extends StatelessWidget {
   const _CommentTile({
     required this.comment,
     required this.service,
-    required this.song,
+    required this.subject,
   });
 
   final CommentItem comment;
   final MusicCommentService service;
-  final Song song;
+  final CommentSubject subject;
 
   @override
   Widget build(BuildContext context) {
@@ -564,7 +657,7 @@ class _CommentTile extends StatelessWidget {
                     child: _ReplyBlock(
                       comment: comment,
                       service: service,
-                      song: song,
+                      subject: subject,
                     ),
                   ),
               ],
@@ -721,12 +814,12 @@ class _ReplyBlock extends StatelessWidget {
   const _ReplyBlock({
     required this.comment,
     required this.service,
-    required this.song,
+    required this.subject,
   });
 
   final CommentItem comment;
   final MusicCommentService service;
-  final Song song;
+  final CommentSubject subject;
 
   @override
   Widget build(BuildContext context) {
@@ -792,7 +885,7 @@ class _ReplyBlock extends StatelessWidget {
                     ? InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: () =>
-                            _openReplies(context, service, song, comment),
+                            _openReplies(context, service, subject, comment),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 4,
@@ -827,7 +920,7 @@ class _ReplyBlock extends StatelessWidget {
 Future<void> _openReplies(
   BuildContext context,
   MusicCommentService service,
-  Song song,
+  CommentSubject subject,
   CommentItem comment,
 ) {
   return showModalBottomSheet<void>(
@@ -835,7 +928,11 @@ Future<void> _openReplies(
     isScrollControlled: true,
     showDragHandle: true,
     builder: (sheetContext) {
-      return _RepliesSheet(service: service, song: song, comment: comment);
+      return _RepliesSheet(
+        service: service,
+        subject: subject,
+        comment: comment,
+      );
     },
   );
 }
@@ -844,12 +941,12 @@ Future<void> _openReplies(
 class _RepliesSheet extends StatefulWidget {
   const _RepliesSheet({
     required this.service,
-    required this.song,
+    required this.subject,
     required this.comment,
   });
 
   final MusicCommentService service;
-  final Song song;
+  final CommentSubject subject;
   final CommentItem comment;
 
   @override
@@ -899,7 +996,7 @@ class _RepliesSheetState extends State<_RepliesSheet> {
 
     try {
       final page = await widget.service.fetchReplies(
-        song: widget.song,
+        subject: widget.subject,
         comment: widget.comment,
         page: _page,
         pageSize: _pageSize,

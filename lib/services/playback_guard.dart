@@ -8,10 +8,20 @@ import 'audio_route_monitor.dart';
 /// - [userTap]：用户在 App 内/通知栏的显式操作（点击播放、选歌）。
 /// - [systemMedia]：系统媒体会话转发的播放请求（耳机按键、车机 AVRCP、
 ///   Android Auto、锁屏/通知栏由系统下发的 PLAY）。
-/// - [automatic]:应用自身的自动播放（打断结束恢复、连接设备自动播放、
-///   开机恢复上次播放列表、歌曲播完自动切下一首）。
+/// - [automatic]：应用自身的自动播放（打断结束恢复、连接设备自动播放、
+///   开机恢复上次播放列表）。
+/// - [trackTransition]：正在播放中的歌曲自然播完后连续切到下一首（含单曲循环）。
+///   当前会话已在播放且未发生断连、用户暂停或强焦点丢失，因此不受
+///   `isAmbiguous`（例如手表/车机 HFP 共存或未知输出类型）与 `ducked`
+///   （提示音/导航短暂压低音量）阻断；断连、来电、永久失焦和用户暂停仍严格拦截。
 /// - [externalLink]：外部唤起的播放（kgka:// 深链、第三方 App 调起）。
-enum PlayOrigin { userTap, systemMedia, automatic, externalLink }
+enum PlayOrigin {
+  userTap,
+  systemMedia,
+  automatic,
+  trackTransition,
+  externalLink,
+}
 
 /// 暂停的原因。
 ///
@@ -342,6 +352,11 @@ class PlaybackGuard extends ChangeNotifier {
       case InterruptionPhase.none:
         break;
       case InterruptionPhase.ducked:
+        // 降音期间当前曲本身仍在低音量播放，曲终顺播下一首应保持低音量继续，
+        // 避免曲尾恰逢通知/导航提示音时把队列永久卡死在 completed。
+        if (origin != PlayOrigin.trackTransition) {
+          return PlayDecision.defer;
+        }
       case InterruptionPhase.transient:
         return PlayDecision.defer;
       case InterruptionPhase.permanent:
@@ -359,20 +374,25 @@ class PlaybackGuard extends ChangeNotifier {
       }
     }
 
-    // 用户暂停后：automatic 不得恢复（I1 之外的最基本原则）。
-    if (_lastPause == PauseCause.user && origin == PlayOrigin.automatic) {
+    final isAutomatic =
+        origin == PlayOrigin.automatic || origin == PlayOrigin.trackTransition;
+
+    // 用户暂停后：automatic/trackTransition 不得恢复（I1 之外的最基本原则）。
+    if (_lastPause == PauseCause.user && isAutomatic) {
       return PlayDecision.defer;
     }
 
     if (route.known) {
       // 疑似外放态：通话通道占用的蓝牙（车机/耳机只连 HFP），
-      // 媒体必然走手机扬声器——非用户来源一律拒绝（B3/B5）。
-      if (route.isAmbiguous) {
+      // 媒体必然走手机扬声器——非用户发起的自动/系统起播一律拒绝（B3/B5）。
+      // 已处于活跃播放中的曲终顺播（trackTransition）不触发新的外放风险
+      // （若中途发生蓝牙媒体断连，上面的 PauseCause.disconnect 已拦截）。
+      if (route.isAmbiguous && origin != PlayOrigin.trackTransition) {
         return PlayDecision.deny;
       }
-      // I1：automatic 恢复/自动播放必须与暂停前路由一致
+      // I1：automatic/trackTransition 必须与暂停前路由一致
       // （或暂停前就没有外部输出，即用户本来就在外放听歌）。
-      if (origin == PlayOrigin.automatic && !route.hasExternalOutput) {
+      if (isAutomatic && !route.hasExternalOutput) {
         final atPause = _routeAtPause;
         if (atPause != null && atPause.known && atPause.hasExternalOutput) {
           return PlayDecision.defer;

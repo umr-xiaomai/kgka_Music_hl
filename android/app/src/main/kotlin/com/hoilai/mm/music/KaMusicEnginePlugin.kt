@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
@@ -450,12 +451,14 @@ internal class KaMusicEnginePlugin :
             }
         }
 
-        // 设备信息：isAutomotive 判别车机，sdkInt 供存储权限按 Android API 分流。
+        // 设备信息：isAutomotive 判别车机，sdkInt 供存储权限按 Android API 分流，
+        // getAudioOutputDeviceTypes 补齐 audio_session 未覆盖的 Android 12/13+ LE Audio 类型。
         deviceChannel = MethodChannel(messenger, "kgka_music_hl/device").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isAutomotive" -> result.success(isAutomotiveDevice())
                     "sdkInt" -> result.success(Build.VERSION.SDK_INT)
+                    "getAudioOutputDeviceTypes" -> result.success(getAudioOutputDeviceTypes())
                     else -> result.notImplemented()
                 }
             }
@@ -1809,6 +1812,28 @@ internal class KaMusicEnginePlugin :
     /// 会判为 false，需用户在设置→个性化手动开启车机模式。
     private fun isAutomotiveDevice(): Boolean {
         return appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+    }
+
+    /// 返回当前 Android 音频输出设备的原始 `AudioDeviceInfo.type` 映射（`id -> type`）。
+    ///
+    /// `audio_session` 0.2.4 的枚举仅定义到 25（`TYPE_REMOTE_SUBMIX`），会把 Android 12/13+
+    /// 的 LE Audio 蓝牙设备（`TYPE_BLE_HEADSET=26`、`TYPE_BLE_SPEAKER=27`、
+    /// `TYPE_BLE_BROADCAST=30`）解码为 `unknown`，导致路由监视器误判为无外部输出。
+    private fun getAudioOutputDeviceTypes(): Map<String, Int> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return emptyMap()
+        }
+        return runCatching {
+            val audioManager =
+                appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    ?: return emptyMap()
+            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val result = HashMap<String, Int>(devices.size)
+            for (device in devices) {
+                result[device.id.toString()] = device.type
+            }
+            result
+        }.getOrDefault(emptyMap())
     }
 
     private fun getAlbumArtBytes(albumId: Long, targetPx: Int = 512): ByteArray? {

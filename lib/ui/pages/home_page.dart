@@ -10,6 +10,7 @@ import '../widgets/scroll_to_top_button.dart';
 import '../design_tokens.dart';
 
 import '../../config/app_config.dart';
+import '../../core/playback_queue.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/app_version.dart';
@@ -27,7 +28,10 @@ import '../widgets/toast.dart';
 import 'app_shell.dart';
 import 'artist_detail_page.dart';
 import 'playlist_detail_page.dart';
+import 'playlist_plaza_page.dart';
+import 'scene_music_page.dart';
 import 'search_page.dart';
+import 'singer_list_page.dart';
 import 'song_recognition_page.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/download_controller.dart';
@@ -103,6 +107,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   var _isLoadingShortVideoFmPreview = false;
   var _hasRequestedShortVideoFmPreview = false;
   List<Song> _shortVideoFmPreviewSongs = const [];
+  List<SceneModule> _sceneModules = const [];
+  var _isLoadingSceneModules = false;
 
   @override
   void initState() {
@@ -111,7 +117,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _updateService = AppUpdateService(widget.api);
     if (!widget.auth.isRestoring || widget.auth.isLoggedIn) _startHome();
     widget.auth.addListener(_handleAuthChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadFmPreviews());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadFmPreviews();
+      unawaited(_loadSceneModules());
+    });
     if (AppUpdateService.isSupportedPlatform) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdates());
     }
@@ -482,7 +491,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? _loadPersonalFmPreview(force: true)
         : Future<void>.value();
     final shortVideoFuture = _loadShortVideoFmPreview(force: true);
-    await Future.wait([future, fmFuture, shortVideoFuture]);
+    final sceneFuture = _loadSceneModules();
+    await Future.wait([future, fmFuture, shortVideoFuture, sceneFuture]);
+  }
+
+  /// 首页「场景音乐」海报区的模块数据。
+  ///
+  /// 属于附加发现内容：接口失败时保持隐藏，不影响推荐加载与错误态；不写入
+  /// 推荐缓存，每次进入首页或下拉刷新时重新拉取。
+  Future<void> _loadSceneModules() async {
+    if (_isLoadingSceneModules) return;
+    _isLoadingSceneModules = true;
+    try {
+      final modules = await widget.api.sceneModules();
+      if (!mounted) return;
+      setState(() => _sceneModules = modules);
+    } catch (_) {
+      // 静默忽略：拿不到场景模块就不显示该区块
+    } finally {
+      _isLoadingSceneModules = false;
+    }
   }
 
   Future<void> _checkForUpdates() async {
@@ -535,6 +563,69 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           auth: widget.auth,
           player: widget.player,
           playlist: playlist,
+        ),
+      ),
+    );
+  }
+
+  void _openPlaylistPlaza() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PlaylistPlazaPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  void _openSceneMusic() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SceneMusicPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  void _openSceneModule(SceneModule module) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SceneMusicPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          initialModuleId: module.id,
+        ),
+      ),
+    );
+  }
+
+  void _openFeaturedArtist(ArtistRef artist) {
+    if (artist.name.trim().isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ArtistDetailPage(
+          api: widget.api,
+          auth: widget.auth,
+          artist: artist,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  void _openSingerList() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SingerListPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
         ),
       ),
     );
@@ -922,6 +1013,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         onOpenTopAlbum: _openTopAlbum,
                         onOpenRecommendedSongCard: _openRecommendedSongCard,
                         onOpenDailyAll: _openDailyAll,
+                        sceneModules: _sceneModules,
+                        onOpenPlaylistPlaza: _openPlaylistPlaza,
+                        onOpenSceneMusic: _openSceneMusic,
+                        onOpenSceneModule: _openSceneModule,
+                        onOpenFeaturedArtist: _openFeaturedArtist,
+                        onOpenSingerList: _openSingerList,
                         onPersonalFmPlay: _startPersonalFm,
                         isPersonalFmLoading:
                             _isStartingPersonalFm ||
@@ -1513,6 +1610,12 @@ class _RecommendContentView extends StatelessWidget {
     required this.onOpenTopAlbum,
     required this.onOpenRecommendedSongCard,
     required this.onOpenDailyAll,
+    required this.sceneModules,
+    required this.onOpenPlaylistPlaza,
+    required this.onOpenSceneMusic,
+    required this.onOpenSceneModule,
+    required this.onOpenFeaturedArtist,
+    required this.onOpenSingerList,
     required this.onPersonalFmPlay,
     required this.isPersonalFmLoading,
     required this.personalFmPreviewSong,
@@ -1530,6 +1633,12 @@ class _RecommendContentView extends StatelessWidget {
   final ValueChanged<TopAlbumItem> onOpenTopAlbum;
   final ValueChanged<RecommendedSongCard> onOpenRecommendedSongCard;
   final ValueChanged<List<Song>> onOpenDailyAll;
+  final List<SceneModule> sceneModules;
+  final VoidCallback onOpenPlaylistPlaza;
+  final VoidCallback onOpenSceneMusic;
+  final ValueChanged<SceneModule> onOpenSceneModule;
+  final ValueChanged<ArtistRef> onOpenFeaturedArtist;
+  final VoidCallback onOpenSingerList;
   final VoidCallback onPersonalFmPlay;
   final bool isPersonalFmLoading;
   final Song? personalFmPreviewSong;
@@ -1555,6 +1664,14 @@ class _RecommendContentView extends StatelessWidget {
           isPersonalFmLoading: isPersonalFmLoading,
           personalFmPreviewSong: personalFmPreviewSong,
           onPlay: onPlay,
+        ),
+        const SizedBox(height: AppSpacing.xxl),
+      ],
+      if (sceneModules.isNotEmpty) ...[
+        _SceneRail(
+          modules: sceneModules,
+          onTap: onOpenSceneModule,
+          onOpenAll: onOpenSceneMusic,
         ),
         const SizedBox(height: AppSpacing.xxl),
       ],
@@ -1589,28 +1706,35 @@ class _RecommendContentView extends StatelessWidget {
       ],
     ];
 
-    final leftChildren = <Widget>[
+    final featuredArtists = _featuredArtistsIn(data.topSongs);
+    final leftChildren = _withRailSpacing([
       if (data.playlists.isNotEmpty)
-        _PlaylistRail(playlists: data.playlists, onTap: onOpenPlaylist),
-      if (data.playlists.isNotEmpty && data.topSongs.isNotEmpty)
-        const SizedBox(height: AppSpacing.xxl),
+        _PlaylistRail(
+          playlists: data.playlists,
+          onTap: onOpenPlaylist,
+          onOpenPlaza: onOpenPlaylistPlaza,
+        ),
       if (data.topSongs.isNotEmpty)
         _TopSongRail(
           songs: data.topSongs,
           onPlay: (song) => onPlay(song, data.topSongs),
         ),
-    ];
-    final rightChildren = <Widget>[
+    ]);
+    final rightChildren = _withRailSpacing([
+      if (featuredArtists.isNotEmpty)
+        _SingerRail(
+          artists: featuredArtists,
+          onTap: onOpenFeaturedArtist,
+          onOpenAll: onOpenSingerList,
+        ),
       if (data.topAlbums.isNotEmpty)
         _TopAlbumRail(albums: data.topAlbums, onTap: onOpenTopAlbum),
-      if (data.topAlbums.isNotEmpty && data.recommendedSongCards.isNotEmpty)
-        const SizedBox(height: AppSpacing.xxl),
       if (data.recommendedSongCards.isNotEmpty)
         _RecommendedSongCardRail(
           cards: data.recommendedSongCards,
           onTap: onOpenRecommendedSongCard,
         ),
-    ];
+    ]);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1697,43 +1821,45 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
 
   @override
   Widget build(BuildContext context) {
-    final carousel = Positioned(
-      left: 178 - 75,
-      right: 0,
-      top: 0,
-      bottom: 0,
-      child: _SongCoverCarousel(
-        songs: widget.songs,
-        onSelected: (index) {
-          if (index != _selectedIndex) {
-            setState(() => _selectedIndex = index);
-          }
-        },
-        onPlay: widget.onPlay,
-      ),
-    );
     return ListenableSelector<
-      ({bool fmActive, String? fmSongKey, bool fmLoading, bool fmPlaying})
+      ({
+        bool fmActive,
+        String? fmSongKey,
+        String? currentKey,
+        bool fmLoading,
+        bool fmPlaying,
+      })
     >(
       listenable: widget.player,
       selector: () {
         final fmActive = widget.player.isPersonalFmActive;
         final song = fmActive ? widget.player.currentSong : null;
+        final current = widget.player.currentSong;
         return (
           fmActive: fmActive,
           fmSongKey: song == null
               ? null
               : '${song.hash}|${song.title}|${song.artist}|${song.coverUrl}',
+          currentKey: current == null ? null : trackKey(current),
           fmLoading: widget.player.isLoadingPersonalFm,
           fmPlaying: fmActive && widget.player.isPlaying,
         );
       },
-      child: carousel,
-      builder: (context, state, cachedCarousel) {
+      builder: (context, state, _) {
         final currentFmSong = state.fmActive ? widget.player.currentSong : null;
-        final selectedSong = widget.songs.isEmpty
+        // 红心 Radio 播放时使用 FM 会话的实时队列（续杯后会继续增长），
+        // 其它情况沿用首页传入的预览/每日歌曲列表。
+        final fmQueue = state.fmActive ? widget.player.queue : const <Song>[];
+        final songs = fmQueue.isNotEmpty ? fmQueue : widget.songs;
+        final currentSong = widget.player.currentSong;
+        final followIndex = currentSong == null
+            ? -1
+            : songs.indexWhere(
+                (song) => song.matchesPlaybackTrack(currentSong),
+              );
+        final selectedSong = songs.isEmpty
             ? null
-            : widget.songs[_selectedIndex.clamp(0, widget.songs.length - 1)];
+            : songs[_selectedIndex.clamp(0, songs.length - 1)];
         final heroSong =
             currentFmSong ?? selectedSong ?? widget.personalFmPreviewSong;
         final fmLoading = widget.isPersonalFmLoading || state.fmLoading;
@@ -1746,7 +1872,22 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
             children: [
               // 左侧红心 Radio 卡片固定不动；右侧歌曲封面卡片可横向滑动，
               // 第一张圆形封面有一半压在卡片下方，卡片右侧磨砂透出模糊封面。
-              cachedCarousel!,
+              Positioned(
+                left: 178 - 75,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: _SongCoverCarousel(
+                  songs: songs,
+                  followIndex: followIndex >= 0 ? followIndex : null,
+                  onSelected: (index) {
+                    if (index != _selectedIndex) {
+                      setState(() => _selectedIndex = index);
+                    }
+                  },
+                  onPlay: widget.onPlay,
+                ),
+              ),
               Positioned(
                 left: 0,
                 top: 0,
@@ -1771,16 +1912,21 @@ class _DiscoveryHeroRailState extends State<_DiscoveryHeroRail> {
 }
 
 /// 横向滑动的歌曲封面卡片：松手吸附到最近的歌曲并播放。
+///
+/// [followIndex] 由播放器当前歌曲算出：曲终自动切歌（含红心 Radio 续播下一首）
+/// 时海报自动滚动到对应封面，不触发重新点播。
 class _SongCoverCarousel extends StatefulWidget {
   const _SongCoverCarousel({
     required this.songs,
     required this.onPlay,
     this.onSelected,
+    this.followIndex,
   });
 
   final List<Song> songs;
   final void Function(Song song, List<Song> queue) onPlay;
   final ValueChanged<int>? onSelected;
+  final int? followIndex;
 
   @override
   State<_SongCoverCarousel> createState() => _SongCoverCarouselState();
@@ -1793,18 +1939,83 @@ class _SongCoverCarouselState extends State<_SongCoverCarousel> {
   int _currentIndex = 0;
   int _lastPlayedIndex = 0;
 
+  /// 已经跟随过的当前曲目标识，避免同一首歌重复触发滚动。
+  String? _followedTrackKey;
+
+  /// 自动跟随滚动动画的目标下标；动画期间的滚动结束事件不触发点播。
+  int? _pendingFollowIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncFollow();
+    });
+  }
+
   @override
   void didUpdateWidget(covariant _SongCoverCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final maxIndex = widget.songs.isEmpty ? 0 : widget.songs.length - 1;
     _currentIndex = _currentIndex.clamp(0, maxIndex);
     _lastPlayedIndex = _lastPlayedIndex.clamp(0, maxIndex);
+    if (_followKey() != _followedTrackKey) {
+      // didUpdateWidget 在父级构建期间执行，选中回调与滚动推迟到帧后。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncFollow();
+      });
+    }
   }
 
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
+  }
+
+  String? _followKey() {
+    final follow = widget.followIndex;
+    if (follow == null || follow < 0 || follow >= widget.songs.length) {
+      return null;
+    }
+    return trackKey(widget.songs[follow]);
+  }
+
+  /// 跟随播放器的当前歌曲移动到对应海报，不触发重新点播。
+  void _syncFollow() {
+    final follow = widget.followIndex;
+    if (follow == null || follow < 0 || follow >= widget.songs.length) return;
+    final key = trackKey(widget.songs[follow]);
+    if (key == _followedTrackKey) return;
+    _followedTrackKey = key;
+    final changed = follow != _currentIndex;
+    _currentIndex = follow;
+    // 自动跟随不是用户选歌：同步「最近一次点播位置」，滚动结束回调据此跳过点播。
+    _lastPlayedIndex = follow;
+    if (changed) {
+      setState(() {});
+      widget.onSelected?.call(follow);
+    }
+    _scrollToIndex(follow);
+  }
+
+  void _scrollToIndex(int index) {
+    if (widget.songs.isEmpty) return;
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToIndex(index);
+      });
+      return;
+    }
+    final position = _scrollController.position;
+    final target = (index * _itemExtent).clamp(0.0, position.maxScrollExtent);
+    if ((position.pixels - target).abs() <= 0.5) return;
+    _pendingFollowIndex = index;
+    _scrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _playIndex(int index) {
@@ -1814,8 +2025,17 @@ class _SongCoverCarouselState extends State<_SongCoverCarousel> {
     widget.onPlay(widget.songs[index], widget.songs);
   }
 
-  void _onScrollEnd() {
-    if (!_scrollController.hasClients || widget.songs.isEmpty) return;
+  void _onScrollEnd(ScrollEndNotification notification) {
+    if (!_scrollController.hasClients || widget.songs.isEmpty) {
+      _pendingFollowIndex = null;
+      return;
+    }
+    // 自动跟随动画的落点受视口宽窄与列表末尾夹取影响，不按落点重新点播或吸附。
+    if (_pendingFollowIndex != null && notification.dragDetails == null) {
+      _pendingFollowIndex = null;
+      return;
+    }
+    _pendingFollowIndex = null;
     final position = _scrollController.position;
     final maxExtent = position.maxScrollExtent;
     final offset = position.pixels.clamp(0.0, maxExtent);
@@ -1858,37 +2078,46 @@ class _SongCoverCarouselState extends State<_SongCoverCarousel> {
   @override
   Widget build(BuildContext context) {
     if (widget.songs.isEmpty) return const SizedBox.shrink();
-    return NotificationListener<ScrollEndNotification>(
+    return NotificationListener<ScrollStartNotification>(
       onNotification: (notification) {
-        if (notification.depth == 0) _onScrollEnd();
+        // 用户开始拖动时取消自动跟随标记，落点按用户选择处理。
+        if (notification.depth == 0 && notification.dragDetails != null) {
+          _pendingFollowIndex = null;
+        }
         return false;
       },
-      child: ListView.builder(
-        controller: _scrollController,
-        scrollDirection: Axis.horizontal,
-        physics: const ClampingScrollPhysics(),
-        padding: EdgeInsets.zero,
-        itemExtent: _itemExtent,
-        itemCount: widget.songs.length,
-        itemBuilder: (context, index) {
-          final song = widget.songs[index];
-          return Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: GestureDetector(
-              onTap: () => _onTapIndex(index),
-              child: Tooltip(
-                message: '${song.title} - ${song.artist}',
-                child: ClipOval(
-                  child: Artwork(
-                    url: song.coverUrl,
-                    size: 150,
-                    borderRadius: 150,
+      child: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0) _onScrollEnd(notification);
+          return false;
+        },
+        child: ListView.builder(
+          controller: _scrollController,
+          scrollDirection: Axis.horizontal,
+          physics: const ClampingScrollPhysics(),
+          padding: EdgeInsets.zero,
+          itemExtent: _itemExtent,
+          itemCount: widget.songs.length,
+          itemBuilder: (context, index) {
+            final song = widget.songs[index];
+            return Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: GestureDetector(
+                onTap: () => _onTapIndex(index),
+                child: Tooltip(
+                  message: '${song.title} - ${song.artist}',
+                  child: ClipOval(
+                    child: Artwork(
+                      url: song.coverUrl,
+                      size: 150,
+                      borderRadius: 150,
+                    ),
                   ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -2725,11 +2954,203 @@ class _RecommendedSongCardTile extends StatelessWidget {
   }
 }
 
+/// 在相邻区块之间插入统一间距；空列表不占位。
+List<Widget> _withRailSpacing(List<Widget> sections) {
+  final children = <Widget>[];
+  for (final section in sections) {
+    if (children.isNotEmpty) {
+      children.add(const SizedBox(height: AppSpacing.xxl));
+    }
+    children.add(section);
+  }
+  return children;
+}
+
+/// 从新歌速递里挑选带封面的歌手，作为首页「热门歌手」海报区的数据。
+List<ArtistRef> _featuredArtistsIn(List<Song> songs) {
+  final artists = <ArtistRef>[];
+  final seen = <String>{};
+  for (final song in songs) {
+    for (final artist in song.artists) {
+      final avatar = artist.avatarUrl;
+      if (avatar == null || avatar.isEmpty) continue;
+      if (artist.name.trim().isEmpty) continue;
+      final key = artist.id.isNotEmpty ? artist.id : artist.name;
+      if (!seen.add(key)) continue;
+      artists.add(artist);
+      if (artists.length >= 12) return artists;
+    }
+  }
+  return artists;
+}
+
+/// 场景音乐海报区：封面海报 + 场景名 + 说明，点击进入对应场景电台。
+class _SceneRail extends StatelessWidget {
+  const _SceneRail({
+    required this.modules,
+    required this.onTap,
+    required this.onOpenAll,
+  });
+
+  final List<SceneModule> modules;
+  final ValueChanged<SceneModule> onTap;
+  final VoidCallback onOpenAll;
+
+  @override
+  Widget build(BuildContext context) {
+    if (modules.isEmpty) return const SizedBox.shrink();
+    return AppHorizontalRail<SceneModule>(
+      title: '场景音乐',
+      items: modules,
+      height: 188,
+      itemWidth: 136,
+      topPadding: 0,
+      padding: EdgeInsets.zero,
+      headerPadding: EdgeInsets.zero,
+      action: TextButton(onPressed: onOpenAll, child: const Text('查看全部')),
+      itemBuilder: (context, module) =>
+          _SceneCard(module: module, onTap: () => onTap(module)),
+    );
+  }
+}
+
+class _SceneCard extends StatelessWidget {
+  const _SceneCard({required this.module, required this.onTap});
+
+  final SceneModule module;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final moduleTitle = module.title?.trim() ?? '';
+    final title = moduleTitle.isNotEmpty ? moduleTitle : module.label;
+    final subtitle = module.label.trim().isNotEmpty && module.label != title
+        ? module.label
+        : module.tags.map((tag) => tag.name).take(3).join(' · ');
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 136.0;
+        return InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: onTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Artwork(
+                url: module.pic,
+                size: size,
+                borderRadius: AppRadius.md,
+                icon: Icons.wb_twilight_rounded,
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 热门歌手海报区：圆形头像 + 歌手名，右上角进入全部歌手。
+class _SingerRail extends StatelessWidget {
+  const _SingerRail({
+    required this.artists,
+    required this.onTap,
+    required this.onOpenAll,
+  });
+
+  final List<ArtistRef> artists;
+  final ValueChanged<ArtistRef> onTap;
+  final VoidCallback onOpenAll;
+
+  @override
+  Widget build(BuildContext context) {
+    if (artists.isEmpty) return const SizedBox.shrink();
+    return AppHorizontalRail<ArtistRef>(
+      title: '热门歌手',
+      items: artists,
+      height: 162,
+      itemWidth: 120,
+      topPadding: 0,
+      padding: EdgeInsets.zero,
+      headerPadding: EdgeInsets.zero,
+      action: TextButton(onPressed: onOpenAll, child: const Text('全部歌手')),
+      itemBuilder: (context, artist) =>
+          _SingerCard(artist: artist, onTap: () => onTap(artist)),
+    );
+  }
+}
+
+class _SingerCard extends StatelessWidget {
+  const _SingerCard({required this.artist, required this.onTap});
+
+  final ArtistRef artist;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 120.0;
+        return InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: onTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Artwork(
+                url: artist.avatarUrl,
+                size: size,
+                borderRadius: size / 2,
+                icon: Icons.person_rounded,
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                artist.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _PlaylistRail extends StatefulWidget {
-  const _PlaylistRail({required this.playlists, required this.onTap});
+  const _PlaylistRail({
+    required this.playlists,
+    required this.onTap,
+    required this.onOpenPlaza,
+  });
 
   final List<PlaylistSummary> playlists;
   final ValueChanged<PlaylistSummary> onTap;
+  final VoidCallback onOpenPlaza;
 
   @override
   State<_PlaylistRail> createState() => _PlaylistRailState();
@@ -2758,8 +3179,20 @@ class _PlaylistRailState extends State<_PlaylistRail> {
       topPadding: 0,
       padding: EdgeInsets.zero,
       headerPadding: EdgeInsets.zero,
-      action: playlists.length > _collapsedCount
-          ? TextButton.icon(
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: widget.onOpenPlaza,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 36),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('歌单广场'),
+          ),
+          if (playlists.length > _collapsedCount)
+            TextButton.icon(
               onPressed: () => setState(() => _expanded = !_expanded),
               icon: Icon(
                 _expanded
@@ -2768,8 +3201,9 @@ class _PlaylistRailState extends State<_PlaylistRail> {
                 size: 18,
               ),
               label: Text(_expanded ? '收起' : '展开全部'),
-            )
-          : null,
+            ),
+        ],
+      ),
       itemBuilder: (context, playlist) => _PlaylistCard(
         playlist: playlist,
         onTap: () => widget.onTap(playlist),

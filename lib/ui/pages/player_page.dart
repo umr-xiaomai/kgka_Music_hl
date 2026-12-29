@@ -1348,7 +1348,13 @@ class _LandscapeHeader extends StatelessWidget {
             icon: Icons.info_outline_rounded,
             title: '详细信息',
             subtitle: '专辑、发行年份、时长、音源',
-            onTap: () => openSongDetailPage(context, song, api: player.api),
+            onTap: () => openSongDetailPage(
+              context,
+              song,
+              api: player.api,
+              auth: auth,
+              player: player,
+            ),
           ),
         if (!isAndroid && supportsComments(song))
           SongSheetAction(
@@ -2237,7 +2243,13 @@ class _TopBar extends StatelessWidget {
           icon: Icons.info_outline_rounded,
           title: '详细信息',
           subtitle: '专辑、发行年份、时长、音源',
-          onTap: () => openSongDetailPage(context, song, api: player.api),
+          onTap: () => openSongDetailPage(
+            context,
+            song,
+            api: player.api,
+            auth: auth,
+            player: player,
+          ),
         ),
         if (supportsComments(song))
           SongSheetAction(

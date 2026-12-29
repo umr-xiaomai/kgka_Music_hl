@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
-import '../models/music_models.dart';
 import 'comment_models.dart';
 
 /// 酷狗评论数据源。
@@ -38,12 +37,12 @@ class KugouCommentService implements MusicCommentService {
 
   @override
   Future<CommentPageData> fetchComments({
-    required Song song,
+    required CommentSubject subject,
     required CommentKind kind,
     required int page,
     required int pageSize,
   }) async {
-    final hash = song.hash.trim();
+    final hash = subject.song?.hash.trim() ?? '';
     if (hash.isEmpty) {
       throw CommentException('缺少歌曲 hash，无法加载评论');
     }
@@ -76,7 +75,7 @@ class KugouCommentService implements MusicCommentService {
   /// 楼层回复：`childrenid` 取评论里的 `special_child_id`，`tid` 取评论 id。
   @override
   Future<List<CommentItem>> fetchReplies({
-    required Song song,
+    required CommentSubject subject,
     required CommentItem comment,
     required int page,
     required int pageSize,
@@ -191,7 +190,7 @@ class KugouCommentService implements MusicCommentService {
       if (id == null || id.isEmpty || name == null) continue;
       raw = raw.replaceAll('[at=$id]', '@$name ');
     }
-    return _decodeEntities(raw);
+    return decodeCommentEntities(raw);
   }
 
   String? _locationOf(Map<String, dynamic> json) {
@@ -259,45 +258,6 @@ class KugouCommentService implements MusicCommentService {
     }
     return const [];
   }
-
-  static final _entityPattern = RegExp(r'&(#[xX]?[0-9a-fA-F]+|[a-zA-Z]+);');
-
-  String _decodeEntities(String input) {
-    if (!input.contains('&')) return input;
-    return input.replaceAllMapped(_entityPattern, (match) {
-      final entity = match.group(1) ?? '';
-      switch (entity) {
-        case 'quot':
-          return '"';
-        case 'amp':
-          return '&';
-        case 'lt':
-          return '<';
-        case 'gt':
-          return '>';
-        case 'apos':
-          return "'";
-        case 'nbsp':
-          return ' ';
-      }
-      if (entity.startsWith('#x') || entity.startsWith('#X')) {
-        final code = int.tryParse(entity.substring(2), radix: 16);
-        if (code != null && _isValidCodePoint(code)) {
-          return String.fromCharCode(code);
-        }
-      }
-      if (entity.startsWith('#')) {
-        final code = int.tryParse(entity.substring(1));
-        if (code != null && _isValidCodePoint(code)) {
-          return String.fromCharCode(code);
-        }
-      }
-      return match.group(0) ?? '';
-    });
-  }
-
-  static bool _isValidCodePoint(int code) =>
-      code >= 0 && code <= 0x10FFFF && (code < 0xD800 || code > 0xDFFF);
 
   List<dynamic> _asList(Object? value) {
     if (value is List) return value;
