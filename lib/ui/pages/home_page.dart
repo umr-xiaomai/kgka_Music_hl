@@ -23,6 +23,7 @@ import '../widgets/artwork.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/cover_palette.dart';
 import '../widgets/now_playing_badge.dart';
+import '../widgets/retryable_network_image.dart';
 import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import 'app_shell.dart';
@@ -2984,7 +2985,7 @@ List<ArtistRef> _featuredArtistsIn(List<Song> songs) {
   return artists;
 }
 
-/// 场景音乐海报区：封面海报 + 场景名 + 说明，点击进入对应场景电台。
+/// 场景音乐海报区：横版海报 + 场景名 + 说明，点击进入对应场景电台。
 class _SceneRail extends StatelessWidget {
   const _SceneRail({
     required this.modules,
@@ -3002,8 +3003,8 @@ class _SceneRail extends StatelessWidget {
     return AppHorizontalRail<SceneModule>(
       title: '场景音乐',
       items: modules,
-      height: 188,
-      itemWidth: 136,
+      height: 172,
+      itemWidth: 184,
       topPadding: 0,
       padding: EdgeInsets.zero,
       headerPadding: EdgeInsets.zero,
@@ -3017,6 +3018,9 @@ class _SceneRail extends StatelessWidget {
 class _SceneCard extends StatelessWidget {
   const _SceneCard({required this.module, required this.onTap});
 
+  static const double _defaultWidth = 184;
+  static const double _defaultHeight = 120;
+
   final SceneModule module;
   final VoidCallback onTap;
 
@@ -3028,11 +3032,43 @@ class _SceneCard extends StatelessWidget {
     final subtitle = module.label.trim().isNotEmpty && module.label != title
         ? module.label
         : module.tags.map((tag) => tag.name).take(3).join(' · ');
+    final posterUrl = module.posterUrl;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final size = constraints.maxWidth.isFinite
+        final width = constraints.maxWidth.isFinite
             ? constraints.maxWidth
-            : 136.0;
+            : _defaultWidth;
+        final imageHeight = width * _defaultHeight / _defaultWidth;
+        Widget fallback() => DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                colorScheme.primary.withValues(alpha: .88),
+                const Color(0xFF70D6FF),
+                colorScheme.secondary.withValues(alpha: .72),
+              ],
+            ),
+          ),
+          child: const Center(
+            child: Icon(
+              Icons.wb_twilight_rounded,
+              color: Colors.white,
+              size: 28,
+            ),
+          ),
+        );
+        final Widget poster = posterUrl == null || posterUrl.isEmpty
+            ? fallback()
+            : RetryableNetworkImage(
+                url: posterUrl,
+                fit: BoxFit.cover,
+                width: width,
+                height: imageHeight,
+                cacheWidth: (width * 2).round(),
+                placeholderBuilder: (_) => fallback(),
+              );
         return InkWell(
           borderRadius: BorderRadius.circular(AppRadius.md),
           onTap: onTap,
@@ -3040,11 +3076,13 @@ class _SceneCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Artwork(
-                url: module.pic,
-                size: size,
-                borderRadius: AppRadius.md,
-                icon: Icons.wb_twilight_rounded,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: SizedBox(
+                  width: width,
+                  height: imageHeight,
+                  child: poster,
+                ),
               ),
               const SizedBox(height: AppSpacing.sm),
               Text(
