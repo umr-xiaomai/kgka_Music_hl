@@ -5,11 +5,10 @@ import 'package:flutter/services.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
-import '../../controllers/local_music_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../core/playback_queue.dart';
 import '../../models/music_models.dart';
-import '../../services/macos_system_service.dart';
+import '../../services/folder_reveal_service.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
 import '../adaptive_layout.dart';
@@ -766,26 +765,8 @@ class _DownloadedSongRow extends StatelessWidget {
     );
   }
 
-  Future<void> _openContainingFolder(String filePath) async {
-    final file = File(filePath);
-    final dir = file.parent.path;
-
-    if (Platform.isWindows) {
-      await Process.run('explorer', ['/select,', filePath]);
-    } else if (Platform.isMacOS) {
-      final ok = await MacosSystemService.revealInFinder(filePath);
-      if (!ok) {
-        await Process.run('open', ['-R', filePath]);
-      }
-    } else if (Platform.isLinux) {
-      await Process.run('xdg-open', [dir]);
-    } else if (Platform.isAndroid) {
-      if (!await LocalMusicController.openAndroidFolder(dir)) {
-        await Clipboard.setData(ClipboardData(text: dir));
-        Toast.info('无法直接打开文件管理器，已复制目录路径');
-      }
-    }
-  }
+  Future<void> _openContainingFolder(String filePath) =>
+      FolderRevealService.revealFileInFolder(filePath);
 }
 
 /// 下载中行（显示进度）。

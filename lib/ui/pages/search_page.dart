@@ -56,7 +56,78 @@ enum _SearchPlatform { kugou, netease }
 /// 搜索类型。
 enum _SearchType { song, artist, album, special }
 
+typedef _SearchScopeKey = ({
+  String query,
+  _SearchType type,
+  _SearchPlatform platform,
+});
+
+class _SearchScopeState {
+  const _SearchScopeState({
+    this.songs = const [],
+    this.artists = const [],
+    this.albums = const [],
+    this.playlists = const [],
+    this.seenKeys = const {},
+    this.page = 0,
+    this.hasMore = false,
+    this.isLoading = false,
+    this.isLoadingMore = false,
+    this.error,
+    this.loadMoreError,
+  });
+
+  final List<Song> songs;
+  final List<SearchArtistItem> artists;
+  final List<ArtistAlbum> albums;
+  final List<PlaylistSummary> playlists;
+  final Set<String> seenKeys;
+  final int page;
+  final bool hasMore;
+  final bool isLoading;
+  final bool isLoadingMore;
+  final String? error;
+  final String? loadMoreError;
+
+  bool get isLoaded => page > 0 && error == null;
+
+  _SearchScopeState copyWith({
+    List<Song>? songs,
+    List<SearchArtistItem>? artists,
+    List<ArtistAlbum>? albums,
+    List<PlaylistSummary>? playlists,
+    Set<String>? seenKeys,
+    int? page,
+    bool? hasMore,
+    bool? isLoading,
+    bool? isLoadingMore,
+    String? error,
+    bool clearError = false,
+    String? loadMoreError,
+    bool clearLoadMoreError = false,
+  }) {
+    return _SearchScopeState(
+      songs: songs ?? this.songs,
+      artists: artists ?? this.artists,
+      albums: albums ?? this.albums,
+      playlists: playlists ?? this.playlists,
+      seenKeys: seenKeys ?? this.seenKeys,
+      page: page ?? this.page,
+      hasMore: hasMore ?? this.hasMore,
+      isLoading: isLoading ?? this.isLoading,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      error: clearError ? null : (error ?? this.error),
+      loadMoreError: clearLoadMoreError
+          ? null
+          : (loadMoreError ?? this.loadMoreError),
+    );
+  }
+}
+
 class _SearchPageState extends State<SearchPage> {
+  static const _pageSize = 30;
+  static const _loadMoreThresholdPx = 400.0;
+
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
   final _resultsScrollController = ScrollController();
@@ -66,13 +137,8 @@ class _SearchPageState extends State<SearchPage> {
   var _hotLoading = false;
   List<String> _suggestions = const [];
   bool _suggestLoading = false;
-  List<Song> _results = const [];
-  List<ArtistAlbum> _albums = const [];
-  List<SearchArtistItem> _artists = const [];
-  List<PlaylistSummary> _playlists = const [];
-  bool _loading = false;
+  final Map<_SearchScopeKey, _SearchScopeState> _scopeStates = {};
   bool _searched = false;
-  String? _searchError;
 
   /// 最近一次真正发起搜索的关键词。
   ///
@@ -89,6 +155,22 @@ class _SearchPageState extends State<SearchPage> {
   _SearchPlatform _platform = _SearchPlatform.kugou;
   _SearchType _type = _SearchType.song;
 
+  _SearchPlatform _effectivePlatform(
+    _SearchType type,
+    _SearchPlatform platform,
+  ) => type == _SearchType.song ? platform : _SearchPlatform.kugou;
+
+  _SearchScopeKey _scopeKey(
+    String query,
+    _SearchType type,
+    _SearchPlatform platform,
+  ) => (query: query, type: type, platform: _effectivePlatform(type, platform));
+
+  _SearchScopeState? get _currentScopeState {
+    if (!_searched || _lastSearchedKeyword.isEmpty) return null;
+    return _scopeStates[_scopeKey(_lastSearchedKeyword, _type, _platform)];
+  }
+
   // 搜索历史
   final _historyService = SearchHistoryService();
   final _searchUi = SearchUiSettings.instance;
@@ -102,6 +184,7 @@ class _SearchPageState extends State<SearchPage> {
     super.initState();
     if (widget.initialKeyword.isEmpty) _focusNode.requestFocus();
     _focusNode.addListener(_onFocusChanged);
+    _resultsScrollController.addListener(_maybeLoadMore);
     _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
     _loadHotKeywords();
     _loadSearchHistory();
@@ -126,6 +209,7 @@ class _SearchPageState extends State<SearchPage> {
   void dispose() {
     _debounce?.cancel();
     _focusNode.removeListener(_onFocusChanged);
+    _resultsScrollController.removeListener(_maybeLoadMore);
     _searchUi.showHotSearch.removeListener(_onShowHotSearchChanged);
     _controller.dispose();
     _focusNode.dispose();
@@ -171,14 +255,9 @@ class _SearchPageState extends State<SearchPage> {
       setState(() {
         _suggestions = const [];
         _suggestLoading = false;
-        _results = const [];
-        _albums = const [];
-        _artists = const [];
-        _playlists = const [];
+        _scopeStates.clear();
         _searched = false;
-        _loading = false;
         _lastSearchedKeyword = '';
-        _searchError = null;
       });
       if (text.isEmpty) return;
     } else {
@@ -210,88 +289,127 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  Future<void> _search(String keywords) async {
+  String _formatSearchError(Object error) {
+    return switch (error) {
+      http.ClientException() => '无法连接，请检查网络',
+      TimeoutException() => '请求超时，请检查网络后重试',
+      ApiException(statusCode: 401 || 403) => '搜索请求被拒绝',
+      // 只有本地超时和会话切换等提示没有 HTTP 状态码，不能显示服务端原文。
+      ApiException(statusCode: null, :final message) => message,
+      _ => '搜索服务暂时不可用',
+    };
+  }
+
+  Future<void> _search(String keywords, {bool forceRefresh = true}) async {
     if (keywords.isEmpty) return;
     _focusNode.unfocus();
     _debounce?.cancel();
     if (_resultsScrollController.hasClients) {
       _resultsScrollController.jumpTo(0.0);
     }
-    final serial = ++_searchSerial;
     final type = _type;
     final platform = _platform;
+    final key = _scopeKey(keywords, type, platform);
+
+    if (keywords != _lastSearchedKeyword) {
+      _scopeStates.clear();
+    }
+
+    if (!forceRefresh) {
+      final cached = _scopeStates[key];
+      if (cached != null && cached.isLoaded) {
+        _searchSerial++;
+        setState(() {
+          if (cached.isLoadingMore) {
+            _scopeStates[key] = cached.copyWith(isLoadingMore: false);
+          }
+          _suggestions = const [];
+          _suggestLoading = false;
+          _searched = true;
+          _lastSearchedKeyword = keywords;
+        });
+        return;
+      }
+    }
+
+    final serial = ++_searchSerial;
     setState(() {
-      _loading = true;
-      _searchError = null;
+      _scopeStates[key] = const _SearchScopeState(isLoading: true);
       _suggestions = const [];
       _suggestLoading = false;
       _searched = true;
       _lastSearchedKeyword = keywords;
     });
+
     try {
       switch (type) {
         case _SearchType.artist:
           // 歌手搜索仅酷狗源支持，不受平台切换影响。
-          final artists = await widget.api.searchArtists(keywords);
+          final artists = await widget.api.searchArtists(keywords, page: 1);
           if (!_isCurrentSearch(serial, keywords, type, platform)) return;
           setState(() {
-            _artists = artists;
-            _results = const [];
-            _albums = const [];
-            _playlists = const [];
+            _scopeStates[key] = _SearchScopeState(
+              artists: List<SearchArtistItem>.of(artists),
+              seenKeys: {for (final a in artists) a.id},
+              page: 1,
+              hasMore: artists.isNotEmpty,
+            );
           });
         case _SearchType.special:
           // 歌单搜索仅酷狗源支持，不受平台切换影响。
-          final playlists = await widget.api.searchPlaylists(keywords);
+          final playlists = await widget.api.searchPlaylists(keywords, page: 1);
           if (!_isCurrentSearch(serial, keywords, type, platform)) return;
           setState(() {
-            _playlists = playlists;
-            _results = const [];
-            _albums = const [];
-            _artists = const [];
+            _scopeStates[key] = _SearchScopeState(
+              playlists: List<PlaylistSummary>.of(playlists),
+              seenKeys: {for (final p in playlists) p.id},
+              page: 1,
+              hasMore: playlists.isNotEmpty,
+            );
           });
         case _SearchType.album:
-          final albums = await widget.api.searchAlbums(keywords);
+          final albums = await widget.api.searchAlbums(
+            keywords,
+            page: 1,
+            pageSize: _pageSize,
+          );
           if (!_isCurrentSearch(serial, keywords, type, platform)) return;
           setState(() {
-            _albums = albums;
-            _results = const [];
-            _artists = const [];
-            _playlists = const [];
+            _scopeStates[key] = _SearchScopeState(
+              albums: List<ArtistAlbum>.of(albums),
+              seenKeys: {for (final a in albums) a.id},
+              page: 1,
+              hasMore: albums.length >= _pageSize,
+            );
           });
         case _SearchType.song:
           final songs = platform == _SearchPlatform.netease
-              ? await widget.api.searchNetEaseSongs(keywords)
-              : await widget.api.searchSongs(keywords);
+              ? await widget.api.searchNetEaseSongs(
+                  keywords,
+                  limit: _pageSize,
+                  offset: 0,
+                )
+              : await widget.api.searchSongs(
+                  keywords,
+                  page: 1,
+                  pageSize: _pageSize,
+                );
           if (!_isCurrentSearch(serial, keywords, type, platform)) return;
           setState(() {
-            _results = songs;
-            _albums = const [];
-            _artists = const [];
-            _playlists = const [];
+            _scopeStates[key] = _SearchScopeState(
+              songs: List<Song>.of(songs),
+              seenKeys: {for (final s in songs) s.hash},
+              page: 1,
+              hasMore: songs.length >= _pageSize,
+            );
           });
       }
     } catch (error) {
       if (!_isCurrentSearch(serial, keywords, type, platform)) return;
       setState(() {
-        _results = const [];
-        _albums = const [];
-        _artists = const [];
-        _playlists = const [];
-        _searchError = switch (error) {
-          http.ClientException() => '无法连接，请检查网络',
-          TimeoutException() => '请求超时，请检查网络后重试',
-          ApiException(statusCode: 401 || 403) => '搜索请求被拒绝',
-          // 只有本地超时和会话切换等提示没有 HTTP 状态码，不能显示服务端原文。
-          ApiException(statusCode: null, :final message) => message,
-          _ => '搜索服务暂时不可用',
-        };
+        _scopeStates[key] = _SearchScopeState(error: _formatSearchError(error));
       });
       return;
-    } finally {
-      if (_isCurrentSearch(serial, keywords, type, platform)) {
-        setState(() => _loading = false);
-      }
     }
 
     // 历史写入独立于搜索结果，本机存储异常不能让已取得的列表消失。
@@ -302,6 +420,155 @@ class _SearchPageState extends State<SearchPage> {
       }
     } catch (_) {
       debugPrint('[KA Music][search] 无法更新搜索历史');
+    }
+  }
+
+  void _maybeLoadMore() {
+    if (!_resultsScrollController.hasClients) return;
+    final state = _currentScopeState;
+    if (state == null ||
+        !state.isLoaded ||
+        !state.hasMore ||
+        state.isLoading ||
+        state.isLoadingMore ||
+        state.loadMoreError != null) {
+      return;
+    }
+    final position = _resultsScrollController.position;
+    if (position.maxScrollExtent <= 0) return;
+    if (position.extentAfter < _loadMoreThresholdPx) {
+      _loadMore();
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final keywords = _lastSearchedKeyword;
+    if (!_searched || keywords.isEmpty) return;
+    final type = _type;
+    final platform = _platform;
+    final key = _scopeKey(keywords, type, platform);
+    final current = _scopeStates[key];
+    if (current == null ||
+        !current.isLoaded ||
+        !current.hasMore ||
+        current.isLoading ||
+        current.isLoadingMore) {
+      return;
+    }
+
+    final nextPage = current.page + 1;
+    final serial = ++_searchSerial;
+    setState(() {
+      _scopeStates[key] = current.copyWith(
+        isLoadingMore: true,
+        clearLoadMoreError: true,
+      );
+    });
+
+    try {
+      switch (type) {
+        case _SearchType.artist:
+          final incoming = await widget.api.searchArtists(
+            keywords,
+            page: nextPage,
+          );
+          if (!_isCurrentSearch(serial, keywords, type, platform)) return;
+          final latest = _scopeStates[key] ?? current;
+          final seen = Set<String>.of(latest.seenKeys);
+          final added = <SearchArtistItem>[
+            for (final item in incoming)
+              if (seen.add(item.id)) item,
+          ];
+          setState(() {
+            _scopeStates[key] = latest.copyWith(
+              artists: [...latest.artists, ...added],
+              seenKeys: seen,
+              page: nextPage,
+              hasMore: incoming.isNotEmpty && added.isNotEmpty,
+              isLoadingMore: false,
+            );
+          });
+        case _SearchType.special:
+          final incoming = await widget.api.searchPlaylists(
+            keywords,
+            page: nextPage,
+          );
+          if (!_isCurrentSearch(serial, keywords, type, platform)) return;
+          final latest = _scopeStates[key] ?? current;
+          final seen = Set<String>.of(latest.seenKeys);
+          final added = <PlaylistSummary>[
+            for (final item in incoming)
+              if (seen.add(item.id)) item,
+          ];
+          setState(() {
+            _scopeStates[key] = latest.copyWith(
+              playlists: [...latest.playlists, ...added],
+              seenKeys: seen,
+              page: nextPage,
+              hasMore: incoming.isNotEmpty && added.isNotEmpty,
+              isLoadingMore: false,
+            );
+          });
+        case _SearchType.album:
+          final incoming = await widget.api.searchAlbums(
+            keywords,
+            page: nextPage,
+            pageSize: _pageSize,
+          );
+          if (!_isCurrentSearch(serial, keywords, type, platform)) return;
+          final latest = _scopeStates[key] ?? current;
+          final seen = Set<String>.of(latest.seenKeys);
+          final added = <ArtistAlbum>[
+            for (final item in incoming)
+              if (seen.add(item.id)) item,
+          ];
+          setState(() {
+            _scopeStates[key] = latest.copyWith(
+              albums: [...latest.albums, ...added],
+              seenKeys: seen,
+              page: nextPage,
+              hasMore: incoming.length >= _pageSize && added.isNotEmpty,
+              isLoadingMore: false,
+            );
+          });
+        case _SearchType.song:
+          final incoming = platform == _SearchPlatform.netease
+              ? await widget.api.searchNetEaseSongs(
+                  keywords,
+                  limit: _pageSize,
+                  offset: (nextPage - 1) * _pageSize,
+                )
+              : await widget.api.searchSongs(
+                  keywords,
+                  page: nextPage,
+                  pageSize: _pageSize,
+                );
+          if (!_isCurrentSearch(serial, keywords, type, platform)) return;
+          final latest = _scopeStates[key] ?? current;
+          final seen = Set<String>.of(latest.seenKeys);
+          final added = <Song>[
+            for (final item in incoming)
+              if (seen.add(item.hash)) item,
+          ];
+          setState(() {
+            _scopeStates[key] = latest.copyWith(
+              songs: [...latest.songs, ...added],
+              seenKeys: seen,
+              page: nextPage,
+              hasMore: incoming.length >= _pageSize && added.isNotEmpty,
+              isLoadingMore: false,
+            );
+          });
+      }
+    } catch (error) {
+      if (!_isCurrentSearch(serial, keywords, type, platform)) return;
+      final latest = _scopeStates[key] ?? current;
+      setState(() {
+        _scopeStates[key] = latest.copyWith(
+          isLoadingMore: false,
+          loadMoreError: _formatSearchError(error),
+        );
+      });
     }
   }
 
@@ -363,27 +630,20 @@ class _SearchPageState extends State<SearchPage> {
   void _switchPlatform(_SearchPlatform platform) {
     if (_platform == platform) return;
     setState(() => _platform = platform);
-    // 如果已有搜索关键词，切换平台后自动重新搜索
+    // 如果已有搜索关键词，切换平台后恢复该源的分页状态或发起首次搜索
     final text = _controller.text.trim();
     if (text.isNotEmpty && _searched) {
-      _search(text);
+      _search(text, forceRefresh: false);
     }
   }
 
   void _switchType(_SearchType type) {
     if (_type == type) return;
-    // 旧类型的结果不再属于当前 Tab，切换时先清空，避免闪出上一类列表。
-    setState(() {
-      _type = type;
-      _results = const [];
-      _albums = const [];
-      _artists = const [];
-      _playlists = const [];
-    });
-    // 已有搜索关键词时切换类型后自动重新搜索
+    setState(() => _type = type);
+    // 已有搜索关键词时切换类型后恢复该 Tab 的独立分页状态或发起首次搜索
     final text = _controller.text.trim();
     if (text.isNotEmpty && _searched) {
-      _search(text);
+      _search(text, forceRefresh: false);
     }
   }
 
@@ -430,7 +690,8 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _playSong(Song song) {
-    widget.player.playSong(song, queue: _results);
+    final songs = _currentScopeState?.songs ?? const <Song>[];
+    widget.player.playSong(song, queue: songs);
   }
 
   void _openArtist(Song song) {
@@ -762,7 +1023,8 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _buildContent(BuildContext context, String text) {
-    if (_loading) {
+    final scope = _currentScopeState;
+    if (scope != null && scope.isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
 
@@ -771,40 +1033,52 @@ class _SearchPageState extends State<SearchPage> {
     final showResults =
         _searched && text.isNotEmpty && text == _lastSearchedKeyword;
 
-    if (showResults) {
-      if (_searchError case final error?) {
+    if (showResults && scope != null) {
+      if (scope.error case final error?) {
         return _SearchFeedback(title: error, onRetry: _onSubmit);
       }
       switch (_type) {
         case _SearchType.artist:
-          return _artists.isEmpty
+          return scope.artists.isEmpty
               ? _SearchFeedback(title: '没有找到「$text」相关歌手')
               : _ArtistResults(
-                  artists: _artists,
+                  artists: scope.artists,
                   onTap: _openArtistItem,
                   controller: _resultsScrollController,
+                  hasMore: scope.hasMore,
+                  isLoadingMore: scope.isLoadingMore,
+                  loadMoreError: scope.loadMoreError,
+                  onRetryLoadMore: _loadMore,
                 );
         case _SearchType.special:
-          return _playlists.isEmpty
+          return scope.playlists.isEmpty
               ? _SearchFeedback(title: '没有找到「$text」相关歌单')
               : _PlaylistResults(
-                  playlists: _playlists,
+                  playlists: scope.playlists,
                   onTap: _openPlaylist,
                   controller: _resultsScrollController,
+                  hasMore: scope.hasMore,
+                  isLoadingMore: scope.isLoadingMore,
+                  loadMoreError: scope.loadMoreError,
+                  onRetryLoadMore: _loadMore,
                 );
         case _SearchType.album:
-          return _albums.isEmpty
+          return scope.albums.isEmpty
               ? _SearchFeedback(title: '没有找到「$text」相关专辑')
               : _AlbumResults(
-                  albums: _albums,
+                  albums: scope.albums,
                   onTap: _openAlbum,
                   controller: _resultsScrollController,
+                  hasMore: scope.hasMore,
+                  isLoadingMore: scope.isLoadingMore,
+                  loadMoreError: scope.loadMoreError,
+                  onRetryLoadMore: _loadMore,
                 );
         case _SearchType.song:
-          return _results.isEmpty
+          return scope.songs.isEmpty
               ? _SearchFeedback(title: '没有找到「$text」相关歌曲')
               : _SearchResults(
-                  songs: _results,
+                  songs: scope.songs,
                   onPlay: _playSong,
                   isLiked: (song) => widget.auth.isLiked(song),
                   onLikeTap: (song) =>
@@ -813,6 +1087,10 @@ class _SearchPageState extends State<SearchPage> {
                   player: widget.player,
                   onViewArtist: _openArtist,
                   controller: _resultsScrollController,
+                  hasMore: scope.hasMore,
+                  isLoadingMore: scope.isLoadingMore,
+                  loadMoreError: scope.loadMoreError,
+                  onRetryLoadMore: _loadMore,
                 );
       }
     }
@@ -1489,16 +1767,82 @@ String _playlistMetaText(PlaylistSummary playlist) {
   ].join(' · ');
 }
 
+/// 搜索分页底部状态栏（加载中 / 失败重试 / 到底提示）。
+class _SearchLoadMoreFooter extends StatelessWidget {
+  const _SearchLoadMoreFooter({
+    required this.hasMore,
+    required this.isLoading,
+    required this.errorMessage,
+    required this.onRetry,
+  });
+
+  final bool hasMore;
+  final bool isLoading;
+  final String? errorMessage;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    if (errorMessage != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
+        child: Center(
+          child: TextButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('加载失败，点击重试'),
+          ),
+        ),
+      );
+    }
+
+    if (isLoading) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(18, 16, 18, 24),
+        child: Center(
+          child: SizedBox.square(
+            dimension: 22,
+            child: CircularProgressIndicator(strokeWidth: 2.4),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+      child: Center(
+        child: Text(
+          hasMore ? '继续下滑加载更多' : '已加载全部',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 歌手搜索结果列表。
 class _ArtistResults extends StatelessWidget {
   const _ArtistResults({
     required this.artists,
     required this.onTap,
+    required this.hasMore,
+    required this.isLoadingMore,
+    required this.loadMoreError,
+    required this.onRetryLoadMore,
     this.controller,
   });
 
   final List<SearchArtistItem> artists;
   final ValueChanged<SearchArtistItem> onTap;
+  final bool hasMore;
+  final bool isLoadingMore;
+  final String? loadMoreError;
+  final VoidCallback onRetryLoadMore;
   final ScrollController? controller;
 
   @override
@@ -1507,9 +1851,17 @@ class _ArtistResults extends StatelessWidget {
     return ListView.separated(
       controller: controller,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-      itemCount: artists.length,
+      itemCount: artists.length + 1,
       separatorBuilder: (_, _) => const SizedBox(height: 2),
       itemBuilder: (context, index) {
+        if (index == artists.length) {
+          return _SearchLoadMoreFooter(
+            hasMore: hasMore,
+            isLoading: isLoadingMore,
+            errorMessage: loadMoreError,
+            onRetry: onRetryLoadMore,
+          );
+        }
         final artist = artists[index];
         final subtitle = _artistStatsText(artist);
         return InkWell(
@@ -1572,11 +1924,19 @@ class _PlaylistResults extends StatelessWidget {
   const _PlaylistResults({
     required this.playlists,
     required this.onTap,
+    required this.hasMore,
+    required this.isLoadingMore,
+    required this.loadMoreError,
+    required this.onRetryLoadMore,
     this.controller,
   });
 
   final List<PlaylistSummary> playlists;
   final ValueChanged<PlaylistSummary> onTap;
+  final bool hasMore;
+  final bool isLoadingMore;
+  final String? loadMoreError;
+  final VoidCallback onRetryLoadMore;
   final ScrollController? controller;
 
   @override
@@ -1585,9 +1945,17 @@ class _PlaylistResults extends StatelessWidget {
     return ListView.separated(
       controller: controller,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-      itemCount: playlists.length,
+      itemCount: playlists.length + 1,
       separatorBuilder: (_, _) => const SizedBox(height: 2),
       itemBuilder: (context, index) {
+        if (index == playlists.length) {
+          return _SearchLoadMoreFooter(
+            hasMore: hasMore,
+            isLoading: isLoadingMore,
+            errorMessage: loadMoreError,
+            onRetry: onRetryLoadMore,
+          );
+        }
         final playlist = playlists[index];
         final subtitle = _playlistMetaText(playlist);
         return InkWell(
@@ -1650,11 +2018,19 @@ class _AlbumResults extends StatelessWidget {
   const _AlbumResults({
     required this.albums,
     required this.onTap,
+    required this.hasMore,
+    required this.isLoadingMore,
+    required this.loadMoreError,
+    required this.onRetryLoadMore,
     this.controller,
   });
 
   final List<ArtistAlbum> albums;
   final ValueChanged<ArtistAlbum> onTap;
+  final bool hasMore;
+  final bool isLoadingMore;
+  final String? loadMoreError;
+  final VoidCallback onRetryLoadMore;
   final ScrollController? controller;
 
   @override
@@ -1663,9 +2039,17 @@ class _AlbumResults extends StatelessWidget {
     return ListView.separated(
       controller: controller,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-      itemCount: albums.length,
+      itemCount: albums.length + 1,
       separatorBuilder: (_, _) => const SizedBox(height: 2),
       itemBuilder: (context, index) {
+        if (index == albums.length) {
+          return _SearchLoadMoreFooter(
+            hasMore: hasMore,
+            isLoading: isLoadingMore,
+            errorMessage: loadMoreError,
+            onRetry: onRetryLoadMore,
+          );
+        }
         final album = albums[index];
         final subtitle = [
           if (album.authorName != null && album.authorName!.isNotEmpty)
@@ -1732,6 +2116,10 @@ class _SearchResults extends StatelessWidget {
     required this.auth,
     required this.player,
     required this.onViewArtist,
+    required this.hasMore,
+    required this.isLoadingMore,
+    required this.loadMoreError,
+    required this.onRetryLoadMore,
     this.controller,
   });
 
@@ -1742,6 +2130,10 @@ class _SearchResults extends StatelessWidget {
   final AuthController auth;
   final PlayerController player;
   final void Function(Song song) onViewArtist;
+  final bool hasMore;
+  final bool isLoadingMore;
+  final String? loadMoreError;
+  final VoidCallback onRetryLoadMore;
   final ScrollController? controller;
 
   @override
@@ -1750,9 +2142,17 @@ class _SearchResults extends StatelessWidget {
     return ListView.separated(
       controller: controller,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-      itemCount: songs.length,
+      itemCount: songs.length + 1,
       separatorBuilder: (_, _) => const SizedBox(height: 2),
       itemBuilder: (context, index) {
+        if (index == songs.length) {
+          return _SearchLoadMoreFooter(
+            hasMore: hasMore,
+            isLoading: isLoadingMore,
+            errorMessage: loadMoreError,
+            onRetry: onRetryLoadMore,
+          );
+        }
         final song = songs[index];
         // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
         final isExternal = song.source != SongSource.kugou;

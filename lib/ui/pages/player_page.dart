@@ -1301,7 +1301,7 @@ class _LandscapeHeader extends StatelessWidget {
   }
 
   void _showMoreSheet(BuildContext context) {
-    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final isCarMode = ThemeController.instance.carModeEnabled;
     final isMac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
     showSongActionSheet(
       context: context,
@@ -1324,7 +1324,7 @@ class _LandscapeHeader extends StatelessWidget {
           title: '试听高潮',
           subtitle: '播放歌曲高潮片段',
           onTap: () async {
-            if (!isAndroid && !player.isClimaxSupported) {
+            if (!player.isClimaxSupported) {
               Toast.error(
                 player.currentSong?.source == SongSource.netease
                     ? '网易云歌曲暂不支持高潮片段'
@@ -1344,7 +1344,7 @@ class _LandscapeHeader extends StatelessWidget {
             onTap: () =>
                 showAudioEffectsSheet(context: context, player: player),
           ),
-        if (!isAndroid)
+        if (!isCarMode)
           SongSheetAction(
             icon: Icons.info_outline_rounded,
             title: '详细信息',
@@ -1357,7 +1357,7 @@ class _LandscapeHeader extends StatelessWidget {
               player: player,
             ),
           ),
-        if (!isAndroid && supportsComments(song))
+        if (!isCarMode && supportsComments(song))
           SongSheetAction(
             icon: Icons.comment_outlined,
             title: '查看评论',
@@ -1374,6 +1374,14 @@ class _LandscapeHeader extends StatelessWidget {
               song: song,
             ),
           ),
+        if (player.downloadController != null &&
+            song.source != SongSource.local)
+          buildSongDownloadAction(
+            context: context,
+            song: song,
+            downloads: player.downloadController!,
+            quality: player.downloadQuality,
+          ),
         SongSheetAction(
           icon: Icons.bedtime_rounded,
           title: '定时播放',
@@ -1384,7 +1392,7 @@ class _LandscapeHeader extends StatelessWidget {
               : null,
           onTap: () => showSleepTimerSheet(context: context, player: player),
         ),
-        if (!isAndroid && player.playerGameEnabled)
+        if (!isCarMode && player.playerGameEnabled)
           SongSheetAction(
             icon: Icons.sports_esports_rounded,
             title: '进入音乐游戏',
@@ -1395,7 +1403,7 @@ class _LandscapeHeader extends StatelessWidget {
               ),
             ),
           ),
-        if (!isAndroid)
+        if (!isCarMode)
           SongSheetAction(
             icon: Icons.sports_esports_outlined,
             title: '播放页音乐游戏',
@@ -1601,12 +1609,18 @@ class _LandscapeRightPanel extends StatelessWidget {
                 compact: compact || veryTight,
               ),
             ),
-            if (defaultTargetPlatform != TargetPlatform.android &&
-                song != null &&
-                !veryTight) ...[
-              const SizedBox(height: 2),
-              _CommentEntry(player: player, song: song),
-            ],
+            if (song != null && !veryTight)
+              ListenableSelector<bool>(
+                listenable: ThemeController.instance,
+                selector: () => ThemeController.instance.carModeEnabled,
+                builder: (context, isCarMode, _) {
+                  if (isCarMode) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: _CommentEntry(player: player, song: song),
+                  );
+                },
+              ),
             SizedBox(height: veryTight ? 2 : 6),
             _Progress(player: player, bright: true, compact: true),
             SizedBox(height: veryTight ? 0 : 4),
@@ -2266,6 +2280,14 @@ class _TopBar extends StatelessWidget {
               song: song,
             ),
           ),
+        if (player.downloadController != null &&
+            song.source != SongSource.local)
+          buildSongDownloadAction(
+            context: context,
+            song: song,
+            downloads: player.downloadController!,
+            quality: player.downloadQuality,
+          ),
         SongSheetAction(
           icon: Icons.sports_esports_outlined,
           title: '播放页音乐游戏',
@@ -2362,6 +2384,15 @@ class _PosterPlayerPageState extends State<_PosterPlayerPage>
           onTap: () =>
               showSleepTimerSheet(context: context, player: widget.player),
         ),
+        if (widget.player.downloadController != null &&
+            widget.song.source != SongSource.local)
+          buildSongDownloadAction(
+            context: context,
+            song: widget.song,
+            downloads: widget.player.downloadController!,
+            quality: widget.player.downloadQuality,
+            isGrid: true,
+          ),
       ],
     );
   }

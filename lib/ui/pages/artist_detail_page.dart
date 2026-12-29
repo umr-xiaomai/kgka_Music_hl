@@ -625,131 +625,150 @@ class _ArtistSongRow extends StatelessWidget {
         final active = trackState.active;
         final activeColor = colorScheme.primary;
 
-        return InkWell(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-            decoration: BoxDecoration(
-              color: active
-                  ? activeColor.withValues(alpha: .09)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.lg),
+        List<SongSheetAction> buildSongActions() => [
+          SongSheetAction(
+            icon: Icons.queue_music_rounded,
+            title: '下一首播放',
+            onTap: () => addSongToQueueWithFeedback(
+              context: context,
+              player: player,
+              song: song,
             ),
-            child: Row(
-              children: [
-                Stack(
-                  children: [
-                    cachedArtwork!,
-                    if (active)
-                      Positioned(
-                        right: 4,
-                        bottom: 4,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colorScheme.surface.withValues(alpha: .9),
-                            borderRadius: BorderRadius.circular(AppRadius.sm),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: NowPlayingBadge(
-                              active: active,
-                              playing: trackState.playing,
-                              color: activeColor,
-                              size: 14,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          SongSheetAction(
+            icon: Icons.playlist_add_rounded,
+            title: '添加到歌单',
+            onTap: () => showAddToPlaylistSheet(
+              context: context,
+              auth: auth,
+              song: song,
+            ),
+          ),
+          if (player.downloadController != null &&
+              song.source != SongSource.local)
+            buildSongDownloadAction(
+              context: context,
+              song: song,
+              downloads: player.downloadController!,
+              quality: player.downloadQuality,
+            ),
+        ];
+
+        return GestureDetector(
+          onSecondaryTapUp: (details) => showDesktopSongContextMenu(
+            context: context,
+            globalPosition: details.globalPosition,
+            song: song,
+            actions: buildSongActions(),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+              decoration: BoxDecoration(
+                color: active
+                    ? activeColor.withValues(alpha: .09)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+              ),
+              child: Row(
+                children: [
+                  Stack(
                     children: [
-                      active
-                          ? MarqueeText(
-                              text: song.title,
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(
-                                    color: activeColor,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                            )
-                          : Text(
-                              song.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w800),
+                      cachedArtwork!,
+                      if (active)
+                        Positioned(
+                          right: 4,
+                          bottom: 4,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colorScheme.surface.withValues(alpha: .9),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
                             ),
-                      const SizedBox(height: 3),
-                      Text(
-                        [
-                          song.artist,
-                          if (song.albumName?.isNotEmpty == true)
-                            song.albumName!,
-                        ].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: active
-                              ? activeColor.withValues(alpha: .72)
-                              : colorScheme.onSurfaceVariant,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: NowPlayingBadge(
+                                active: active,
+                                playing: trackState.playing,
+                                color: activeColor,
+                                size: 14,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  formatDuration(song.duration),
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: active
-                        ? activeColor.withValues(alpha: .72)
-                        : colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                FavoriteIconButton(
-                  song: song,
-                  auth: auth,
-                  size: 38,
-                  iconSize: 19,
-                ),
-                IconButton(
-                  tooltip: '更多',
-                  onPressed: () {
-                    showSongActionSheet(
-                      context: context,
-                      song: song,
-                      actions: [
-                        SongSheetAction(
-                          icon: Icons.queue_music_rounded,
-                          title: '下一首播放',
-                          onTap: () => addSongToQueueWithFeedback(
-                            context: context,
-                            player: player,
-                            song: song,
-                          ),
-                        ),
-                        SongSheetAction(
-                          icon: Icons.playlist_add_rounded,
-                          title: '添加到歌单',
-                          onTap: () => showAddToPlaylistSheet(
-                            context: context,
-                            auth: auth,
-                            song: song,
-                          ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        active
+                            ? MarqueeText(
+                                text: song.title,
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(
+                                      color: activeColor,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                              )
+                            : Text(
+                                song.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w800),
+                              ),
+                        const SizedBox(height: 3),
+                        Text(
+                          [
+                            song.artist,
+                            if (song.albumName?.isNotEmpty == true)
+                              song.albumName!,
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: active
+                                    ? activeColor.withValues(alpha: .72)
+                                    : colorScheme.onSurfaceVariant,
+                              ),
                         ),
                       ],
-                    );
-                  },
-                  icon: const Icon(Icons.more_horiz_rounded),
-                ),
-              ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    formatDuration(song.duration),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: active
+                          ? activeColor.withValues(alpha: .72)
+                          : colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  FavoriteIconButton(
+                    song: song,
+                    auth: auth,
+                    size: 38,
+                    iconSize: 19,
+                  ),
+                  IconButton(
+                    tooltip: '更多',
+                    onPressed: () {
+                      showSongActionSheet(
+                        context: context,
+                        song: song,
+                        actions: buildSongActions(),
+                      );
+                    },
+                    icon: const Icon(Icons.more_horiz_rounded),
+                  ),
+                ],
+              ),
             ),
           ),
         );
