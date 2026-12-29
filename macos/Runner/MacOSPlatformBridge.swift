@@ -514,12 +514,6 @@ final class MacOSPlatformBridge: NSObject {
     }
   }
 
-  func notifyFullScreenChanged(_ isFullScreen: Bool) {
-    DispatchQueue.main.async { [weak self] in
-      self?.macosSystemChannel?.invokeMethod("onFullScreenChanged", arguments: isFullScreen)
-    }
-  }
-
   private func handleMacOSSystemCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "ready":
@@ -529,31 +523,7 @@ final class MacOSPlatformBridge: NSObject {
       for cmd in queued {
         macosSystemChannel?.invokeMethod("onMenuCommand", arguments: cmd)
       }
-      if let isFullScreen = window?.styleMask.contains(.fullScreen) {
-        macosSystemChannel?.invokeMethod("onFullScreenChanged", arguments: isFullScreen)
-      }
       result(nil)
-    case "setSidebarGlass":
-      let args = call.arguments as? [String: Any]
-      let visible = (args?["visible"] as? Bool) ?? false
-      let cornerRadius = (args?["cornerRadius"] as? NSNumber)?.doubleValue ?? 24.0
-      var rect: NSRect?
-      if let x = (args?["x"] as? NSNumber)?.doubleValue,
-         let y = (args?["y"] as? NSNumber)?.doubleValue,
-         let width = (args?["width"] as? NSNumber)?.doubleValue,
-         let height = (args?["height"] as? NSNumber)?.doubleValue {
-        rect = NSRect(x: x, y: y, width: width, height: height)
-      }
-      DispatchQueue.main.async { [weak self] in
-        (self?.window as? MainFlutterWindow)?.updateSidebarGlass(
-          visible: visible,
-          rect: rect,
-          cornerRadius: CGFloat(cornerRadius)
-        )
-      }
-      result(nil)
-    case "isFullScreen":
-      result(window?.styleMask.contains(.fullScreen) ?? false)
     case "revealInFinder":
       guard let args = call.arguments as? [String: Any],
             let path = args["path"] as? String,

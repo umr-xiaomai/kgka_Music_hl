@@ -81,11 +81,6 @@ class _AppShellState extends State<AppShell>
   Route<void>? _settingsRoute;
   Route<void>? _searchRoute;
   bool _desktopQueueVisible = false;
-  bool _lastMacosGlassVisible = false;
-  Rect? _lastMacosGlassRect;
-  double? _lastMacosGlassRadius;
-  ({bool visible, Rect? rect, double cornerRadius})? _pendingMacosGlassSync;
-  bool _macosGlassFlushScheduled = false;
   final FocusScopeNode _playerFocusScope = FocusScopeNode(
     debugLabel: 'playerOverlay',
   );
@@ -157,56 +152,6 @@ class _AppShellState extends State<AppShell>
     // 冷启动深链（如小部件点击或外部链接）可能早于本组件挂载：统一等待会话与队列恢复。
     widget.auth.addListener(_onOpenPlayerRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onOpenPlayerRequest());
-    if (MacosSystemService.isMacOS) {
-      unawaited(MacosSystemService.syncFullScreenState());
-    }
-  }
-
-  void _scheduleMacosSidebarGlassSync({
-    required bool visible,
-    Rect? rect,
-    double cornerRadius = AppRadius.xxl,
-  }) {
-    if (!MacosSystemService.isMacOS) return;
-    final normalizedRect = visible ? rect : null;
-    if (!visible && !_lastMacosGlassVisible && _pendingMacosGlassSync == null) {
-      return;
-    }
-    if (visible == _lastMacosGlassVisible &&
-        normalizedRect == _lastMacosGlassRect &&
-        cornerRadius == _lastMacosGlassRadius &&
-        _pendingMacosGlassSync == null) {
-      return;
-    }
-    _pendingMacosGlassSync = (
-      visible: visible,
-      rect: normalizedRect,
-      cornerRadius: cornerRadius,
-    );
-    if (_macosGlassFlushScheduled) return;
-    _macosGlassFlushScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _macosGlassFlushScheduled = false;
-      final pending = _pendingMacosGlassSync;
-      _pendingMacosGlassSync = null;
-      if (!mounted || pending == null) return;
-      if (!pending.visible && !_lastMacosGlassVisible) return;
-      if (pending.visible == _lastMacosGlassVisible &&
-          pending.rect == _lastMacosGlassRect &&
-          pending.cornerRadius == _lastMacosGlassRadius) {
-        return;
-      }
-      _lastMacosGlassVisible = pending.visible;
-      _lastMacosGlassRect = pending.rect;
-      _lastMacosGlassRadius = pending.cornerRadius;
-      unawaited(
-        MacosSystemService.setSidebarGlass(
-          visible: pending.visible,
-          rect: pending.rect,
-          cornerRadius: pending.cornerRadius,
-        ),
-      );
-    });
   }
 
   NavigatorState _activeNavigator(BuildContext context) {
@@ -338,13 +283,6 @@ class _AppShellState extends State<AppShell>
     _playerTransitionActive.dispose();
     _playerFocusScope.dispose();
     _playerOverlayState.dispose();
-    _pendingMacosGlassSync = null;
-    if (_lastMacosGlassVisible) {
-      _lastMacosGlassVisible = false;
-      _lastMacosGlassRect = null;
-      _lastMacosGlassRadius = null;
-      unawaited(MacosSystemService.setSidebarGlass(visible: false));
-    }
     super.dispose();
   }
 
@@ -641,7 +579,6 @@ class _AppShellState extends State<AppShell>
     // 关闭时回到普通布局（宽屏用 NavigationRail），与原项目行为一致；
     // 平板横屏适配留给上游后续开发。
     if (isLandscape && widget.theme.carModeEnabled) {
-      _scheduleMacosSidebarGlassSync(visible: false);
       // 车机模式下文字相对放大（保留系统无障碍设置）。
       final baseTextScaler = MediaQuery.textScalerOf(context);
       final scaledTextScaler = _RelativeTextScaler(
@@ -811,10 +748,6 @@ class _AppShellState extends State<AppShell>
       ],
     );
 
-    if (!useNavRail) {
-      _scheduleMacosSidebarGlassSync(visible: false);
-    }
-
     return _wrapPlayerOverlay(
       // 底层 Scaffold 会被缓存，返回拦截仍须随浮层开关同步更新。
       ValueListenableBuilder<({bool visible, bool occluded})>(
@@ -830,11 +763,7 @@ class _AppShellState extends State<AppShell>
           extendBody: true,
           backgroundColor: Colors.transparent,
           body: ListenableBuilder(
-            listenable: Listenable.merge([
-              widget.theme,
-              MacosSystemService.isFullScreen,
-              _playerOverlayState,
-            ]),
+            listenable: widget.theme,
             builder: (context, _) {
               if (!useNavRail) {
                 return LiquidGlassBackground(
@@ -859,28 +788,7 @@ class _AppShellState extends State<AppShell>
                         0.0,
                         double.infinity,
                       );
-                  final dockRect = Rect.fromLTWH(
-                    AppLayout.desktopDockMarginLeft,
-                    dockTop,
-                    AppLayout.desktopDockWidth,
-                    dockHeight,
-                  );
                   final isLiquid = widget.theme.liquidGlassEnabled;
-                  final nativeGlassActive =
-                      isMac &&
-                      useDesktopBar &&
-                      isLiquid &&
-                      !widget.theme.backgroundEnabled &&
-                      !MacosSystemService.isFullScreen.value &&
-                      !_playerOverlayState.value.visible &&
-                      dockRect.width > 0 &&
-                      dockRect.height > 0;
-
-                  _scheduleMacosSidebarGlassSync(
-                    visible: nativeGlassActive,
-                    rect: dockRect,
-                    cornerRadius: AppRadius.xxl,
-                  );
 
                   final railAndContent = Stack(
                     children: [
@@ -901,7 +809,6 @@ class _AppShellState extends State<AppShell>
                             onSettings: () => _openSettings(context),
                             transitionActive: _playerTransitionActive,
                             liquidGlassEnabled: isLiquid,
-                            nativeGlassActive: nativeGlassActive,
                           ),
                         ),
                     ],
@@ -926,12 +833,6 @@ class _AppShellState extends State<AppShell>
                       : railAndContent;
 
                   return LiquidGlassBackground(
-                    transparentCutout: nativeGlassActive
-                        ? RRect.fromRectAndRadius(
-                            dockRect,
-                            const Radius.circular(AppRadius.xxl),
-                          )
-                        : null,
                     child: AdaptiveContentPadding(child: mainContent),
                   );
                 },
@@ -1440,12 +1341,12 @@ class _OpenSettingsIntent extends Intent {
   const _OpenSettingsIntent();
 }
 
-/// 桌面主导航：三端统一的悬浮圆角胶囊 Dock。
+/// 桌面主导航：macOS / Windows / Linux 三端统一的悬浮圆角胶囊 Dock。
 ///
-/// - Windows / Linux 及 macOS 回退场景（全屏、自定义背景等）：`RepaintBoundary` +
-///   `BackdropFilter` 模糊，并在播放页过场动画期间按 [transitionActive] 冻结模糊；
-/// - macOS 原生模式：由底层 `NSVisualEffectView(.behindWindow)` 提供系统级毛玻璃，
-///   此处跳过 Flutter `BackdropFilter` 并保留轻透润色与柔光描边。
+/// 统一采用 Flutter 应用内毛玻璃（`RepaintBoundary` + `ClipRRect` +
+/// `BackdropFilter(sigma: 24)`），采样应用自身 `LiquidGlassBackground`（中性背景
+/// 与顶部微弱主题色晕染，或用户自定义背景图），并在播放页过场动画期间按
+/// [transitionActive] 冻结模糊以保持流畅帧率。
 class _KaNavigationRail extends StatelessWidget {
   const _KaNavigationRail({
     required this.currentIndex,
@@ -1454,11 +1355,30 @@ class _KaNavigationRail extends StatelessWidget {
     required this.onSettings,
     required this.transitionActive,
     required this.liquidGlassEnabled,
-    required this.nativeGlassActive,
     this.onSearch,
   });
 
   static const dockKey = ValueKey<String>('desktop_floating_dock');
+
+  static const List<BoxShadow> _lightShadow = [
+    BoxShadow(
+      color: Color(0x16000000),
+      blurRadius: 28,
+      spreadRadius: -6,
+      offset: Offset(0, 12),
+    ),
+    BoxShadow(color: Color(0x0A000000), blurRadius: 8, offset: Offset(0, 2)),
+  ];
+
+  static const List<BoxShadow> _darkShadow = [
+    BoxShadow(
+      color: Color(0x4D000000),
+      blurRadius: 36,
+      spreadRadius: -8,
+      offset: Offset(0, 16),
+    ),
+    BoxShadow(color: Color(0x26000000), blurRadius: 12, offset: Offset(0, 3)),
+  ];
 
   final int currentIndex;
   final AuthController auth;
@@ -1466,7 +1386,6 @@ class _KaNavigationRail extends StatelessWidget {
   final VoidCallback onSettings;
   final ValueListenable<bool> transitionActive;
   final bool liquidGlassEnabled;
-  final bool nativeGlassActive;
   final VoidCallback? onSearch;
 
   @override
@@ -1480,8 +1399,9 @@ class _KaNavigationRail extends StatelessWidget {
     final borderColor = liquidGlassEnabled
         ? (isDark
               ? Colors.white.withValues(alpha: .14)
-              : Colors.white.withValues(alpha: .68))
+              : colorScheme.outlineVariant.withValues(alpha: .85))
         : colorScheme.outlineVariant;
+    final dockShadow = isDark ? _darkShadow : _lightShadow;
 
     final innerContent = Column(
       children: [
@@ -1574,22 +1494,23 @@ class _KaNavigationRail extends StatelessWidget {
     return RepaintBoundary(
       key: dockKey,
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          boxShadow: AppShadow.floating,
-        ),
+        decoration: BoxDecoration(borderRadius: radius, boxShadow: dockShadow),
         child: ClipRRect(
           borderRadius: radius,
           child: ValueListenableBuilder<bool>(
             valueListenable: transitionActive,
             builder: (context, freezeEffects, _) {
-              final surfaceColor = nativeGlassActive
-                  ? colorScheme.surface.withValues(alpha: isDark ? .14 : .22)
-                  : (liquidGlassEnabled
-                        ? colorScheme.surface.withValues(
-                            alpha: freezeEffects ? .90 : (isDark ? .72 : .76),
+              final surfaceColor = liquidGlassEnabled
+                  ? (isDark
+                        ? colorScheme.surfaceContainerHigh.withValues(
+                            alpha: freezeEffects ? .92 : .72,
                           )
-                        : colorScheme.surfaceContainerLowest);
+                        : colorScheme.surface.withValues(
+                            alpha: freezeEffects ? .94 : .78,
+                          ))
+                  : (isDark
+                        ? colorScheme.surfaceContainerLow
+                        : colorScheme.surface);
 
               final body = DecoratedBox(
                 decoration: BoxDecoration(
@@ -1600,7 +1521,7 @@ class _KaNavigationRail extends StatelessWidget {
                 child: innerContent,
               );
 
-              if (liquidGlassEnabled && !nativeGlassActive && !freezeEffects) {
+              if (liquidGlassEnabled && !freezeEffects) {
                 return BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
                   child: body,

@@ -15,85 +15,26 @@ class MacosSystemService {
   static MacosMenuCommandHandler? _menuCommandHandler;
   static bool _attached = false;
 
-  /// macOS 主窗口当前是否处于原生全屏状态。
-  ///
-  /// 全屏模式下窗口位于独立黑色 Space，behindWindow 毛玻璃无桌面壁纸可透出，
-  /// 悬浮 Dock 自动回退至 Flutter BackdropFilter 模糊。
-  static final ValueNotifier<bool> isFullScreen = ValueNotifier<bool>(false);
-
   static bool get isMacOS =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
-
-  static void _ensureChannelHandlerAttached() {
-    if (!isMacOS || _attached) return;
-    _attached = true;
-    _channel.setMethodCallHandler((call) async {
-      switch (call.method) {
-        case 'onMenuCommand':
-          final command = call.arguments as String?;
-          if (command != null && command.isNotEmpty) {
-            _menuCommandHandler?.call(command);
-          }
-        case 'onFullScreenChanged':
-          final fullScreen = call.arguments as bool?;
-          if (fullScreen != null && isFullScreen.value != fullScreen) {
-            isFullScreen.value = fullScreen;
-          }
-      }
-    });
-  }
 
   /// 注册来自 macOS 顶部主菜单（如 `Cmd+,`、`Cmd+F`、控制菜单）及状态栏菜单的指令回调。
   static void setMenuCommandHandler(MacosMenuCommandHandler? handler) {
     _menuCommandHandler = handler;
     if (!isMacOS) return;
-    _ensureChannelHandlerAttached();
+    if (!_attached) {
+      _attached = true;
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onMenuCommand') {
+          final command = call.arguments as String?;
+          if (command != null && command.isNotEmpty) {
+            _menuCommandHandler?.call(command);
+          }
+        }
+      });
+    }
     if (handler != null) {
       unawaited(_channel.invokeMethod<void>('ready').catchError((_) {}));
-    }
-  }
-
-  /// 同步原生侧边栏 `NSVisualEffectView` 的可见性、窗口坐标区域与圆角半径。
-  static Future<void> setSidebarGlass({
-    required bool visible,
-    Rect? rect,
-    double cornerRadius = 24.0,
-  }) async {
-    if (!isMacOS) return;
-    _ensureChannelHandlerAttached();
-    try {
-      await _channel.invokeMethod<void>('setSidebarGlass', {
-        'visible': visible,
-        if (rect != null) ...{
-          'x': rect.left,
-          'y': rect.top,
-          'width': rect.width,
-          'height': rect.height,
-        },
-        'cornerRadius': cornerRadius,
-      });
-    } on MissingPluginException {
-      // ignore in tests / non-macOS hosts
-    } on PlatformException {
-      // ignore
-    }
-  }
-
-  /// 查询主窗口当前是否处于原生全屏状态并同步到 [isFullScreen]。
-  static Future<bool> syncFullScreenState() async {
-    if (!isMacOS) return false;
-    _ensureChannelHandlerAttached();
-    try {
-      final fullScreen =
-          await _channel.invokeMethod<bool>('isFullScreen') ?? false;
-      if (isFullScreen.value != fullScreen) {
-        isFullScreen.value = fullScreen;
-      }
-      return fullScreen;
-    } on MissingPluginException {
-      return isFullScreen.value;
-    } on PlatformException {
-      return isFullScreen.value;
     }
   }
 
