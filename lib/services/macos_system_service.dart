@@ -15,7 +15,8 @@ class MacosSystemService {
   static const _windowResizeFallbackDuration = Duration(milliseconds: 650);
   static MacosMenuCommandHandler? _menuCommandHandler;
   static bool _attached = false;
-  static final ValueNotifier<bool> _windowResizing = ValueNotifier<bool>(false);
+  static final _WindowResizingNotifier _windowResizing =
+      _WindowResizingNotifier()..onAllListenersRemoved = _clearWindowResizing;
   static Timer? _windowResizeFallbackTimer;
 
   static bool get isMacOS =>
@@ -57,6 +58,7 @@ class MacosSystemService {
   }
 
   static void _markWindowZoomStarted() {
+    if (!_windowResizing.hasActiveListeners) return;
     if (!_windowResizing.value) {
       _windowResizing.value = true;
     }
@@ -168,5 +170,21 @@ class MacosSystemService {
     });
     if (path == null || path.trim().isEmpty) return null;
     return path;
+  }
+}
+
+class _WindowResizingNotifier extends ValueNotifier<bool> {
+  _WindowResizingNotifier() : super(false);
+
+  VoidCallback? onAllListenersRemoved;
+
+  bool get hasActiveListeners => hasListeners;
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      onAllListenersRemoved?.call();
+    }
   }
 }

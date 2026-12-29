@@ -562,6 +562,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(MacosSystemService.windowResizingNotifier.value, isFalse);
       expect(dockBlurFinder, findsOneWidget);
+
+      // Disposing AppShell while fallback timer is active cancels it cleanly.
+      await MacosSystemService.toggleWindowZoom();
+      expect(MacosSystemService.windowResizingNotifier.value, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(MacosSystemService.windowResizingNotifier.value, isFalse);
     },
     variant: const TargetPlatformVariant({TargetPlatform.macOS}),
   );
