@@ -6,15 +6,20 @@ import '../design_tokens.dart';
 import '../../controllers/theme_controller.dart';
 
 /// 全局中性背景。液态玻璃开启时只增加一层极轻的主题色顶部渐隐。
+///
+/// 当 macOS 原生 `NSVisualEffectView` 激活时，可通过 [transparentCutout] 在背景层
+/// 镂空悬浮 Dock 对应的圆角区域，避免不透明底色遮挡底层原生毛玻璃。
 class LiquidGlassBackground extends StatelessWidget {
   const LiquidGlassBackground({
     super.key,
     required this.child,
     this.showOrbs = true,
+    this.transparentCutout,
   });
 
   final Widget child;
   final bool showOrbs;
+  final RRect? transparentCutout;
 
   @override
   Widget build(BuildContext context) {
@@ -29,32 +34,60 @@ class LiquidGlassBackground extends StatelessWidget {
     final primaryWash = colorScheme.primary.withValues(
       alpha: isDark ? .09 : .045,
     );
+    final cutout = hasCustomBackground ? null : transparentCutout;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: hasCustomBackground ? Colors.transparent : baseBgColor,
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (showOrbs && ThemeController.instance.liquidGlassEnabled)
-            RepaintBoundary(
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: const Alignment(0, .55),
-                      colors: [primaryWash, primaryWash.withValues(alpha: 0)],
-                    ),
-                  ),
+    final backgroundLayers = Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!hasCustomBackground) ColoredBox(color: baseBgColor),
+        if (showOrbs && ThemeController.instance.liquidGlassEnabled)
+          RepaintBoundary(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: const Alignment(0, .55),
+                  colors: [primaryWash, primaryWash.withValues(alpha: 0)],
                 ),
               ),
             ),
-          child,
-        ],
-      ),
+          ),
+      ],
     );
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: cutout != null
+              ? ClipPath(
+                  clipper: _CutoutBackgroundClipper(cutout),
+                  child: backgroundLayers,
+                )
+              : backgroundLayers,
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+class _CutoutBackgroundClipper extends CustomClipper<Path> {
+  const _CutoutBackgroundClipper(this.cutout);
+
+  final RRect cutout;
+
+  @override
+  Path getClip(Size size) {
+    return Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addRRect(cutout);
+  }
+
+  @override
+  bool shouldReclip(covariant _CutoutBackgroundClipper oldClipper) {
+    return oldClipper.cutout != cutout;
   }
 }
 
