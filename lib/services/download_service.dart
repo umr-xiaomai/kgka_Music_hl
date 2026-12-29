@@ -89,31 +89,22 @@ class DownloadService {
   static String _pathKey(String path) =>
       _caseInsensitivePaths ? path.toLowerCase() : path;
 
-  static FileSystemEntityType _typeWithoutFollowingLinks(String path) {
-    return FileSystemEntity.typeSync(path, followLinks: false);
+  static Future<FileSystemEntityType> _typeWithoutFollowingLinks(String path) {
+    return FileSystemEntity.type(path, followLinks: false);
   }
 
-  static bool _isLinkPath(String path) {
-    return FileSystemEntity.isLinkSync(path) ||
-        _typeWithoutFollowingLinks(path) == FileSystemEntityType.link;
+  static Future<bool> _isRegularFilePath(String path) async {
+    return await _typeWithoutFollowingLinks(path) == FileSystemEntityType.file;
   }
 
-  static bool _isRegularFilePath(String path) {
-    return !_isLinkPath(path) &&
-        _typeWithoutFollowingLinks(path) == FileSystemEntityType.file;
-  }
-
-  static bool _isMissingPath(String path) {
-    return !_isLinkPath(path) &&
-        _typeWithoutFollowingLinks(path) == FileSystemEntityType.notFound;
-  }
-
-  static bool _isRegularOrMissingPath(String path) {
-    return _isRegularFilePath(path) || _isMissingPath(path);
+  static Future<bool> _isRegularOrMissingPath(String path) async {
+    final type = await _typeWithoutFollowingLinks(path);
+    return type == FileSystemEntityType.file ||
+        type == FileSystemEntityType.notFound;
   }
 
   Future<_ResumePathState> _resumePathState(String path) async {
-    final type = _typeWithoutFollowingLinks(path);
+    final type = await _typeWithoutFollowingLinks(path);
     if (type != FileSystemEntityType.file) {
       return (type: type, size: 0, modified: 0, changed: 0);
     }
@@ -135,7 +126,7 @@ class DownloadService {
   }
 
   Future<void> _deleteSafeFile(String path) async {
-    if (!_isRegularFilePath(path)) return;
+    if (!await _isRegularFilePath(path)) return;
     try {
       await File(path).delete();
     } on PathNotFoundException {
@@ -354,7 +345,7 @@ class DownloadService {
       final customPath = await getCustomDownloadDir();
       if (customPath != null && customPath.trim().isNotEmpty) {
         final customDir = Directory(customPath.trim());
-        if (!customDir.existsSync()) {
+        if (!await customDir.exists()) {
           await customDir.create(recursive: true);
         }
         return customDir;
@@ -370,7 +361,7 @@ class DownloadService {
         final hasPermission = await _requestStoragePermission();
         if (hasPermission) {
           final dir = Directory(_publicRoot);
-          if (!dir.existsSync()) {
+          if (!await dir.exists()) {
             await dir.create(recursive: true);
           }
           return dir;
@@ -386,7 +377,7 @@ class DownloadService {
           final dir = Directory(
             _joinPath(downloads.path, AppConfig.downloadDirName),
           );
-          if (!dir.existsSync()) {
+          if (!await dir.exists()) {
             await dir.create(recursive: true);
           }
           return dir;
@@ -397,7 +388,7 @@ class DownloadService {
     }
     final base = await getApplicationDocumentsDirectory();
     final dir = Directory(_joinPath(base.path, AppConfig.downloadDirName));
-    if (!dir.existsSync()) {
+    if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
@@ -441,7 +432,7 @@ class DownloadService {
   Future<Directory> playCacheDir() async {
     final base = await getTemporaryDirectory();
     final dir = Directory(_joinPath(base.path, AppConfig.playCacheDirName));
-    if (!dir.existsSync()) {
+    if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
@@ -611,8 +602,8 @@ class DownloadService {
     final dir = task.kind == DownloadTaskKind.download
         ? await downloadDir()
         : await playCacheDir();
-    final dirType = _typeWithoutFollowingLinks(dir.path);
-    if (dirType != FileSystemEntityType.directory || _isLinkPath(dir.path)) {
+    final dirType = await _typeWithoutFollowingLinks(dir.path);
+    if (dirType != FileSystemEntityType.directory) {
       throw StateError('下载目录不能是符号链接或非目录');
     }
     if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
@@ -622,24 +613,24 @@ class DownloadService {
         ? File('$target.part')
         : await capture.completed;
     if (part == null) throw StateError('顺播未完整接收');
-    if (!_isRegularOrMissingPath(part.path)) {
+    if (!await _isRegularOrMissingPath(part.path)) {
       throw StateError('临时下载路径不能是符号链接或目录');
     }
     final writingKey = _pathKey(part.path);
     if (!_writing.add(writingKey)) throw StateError('同名文件正在下载');
     final validator = File('${part.path}.etag');
-    if (!_isRegularOrMissingPath(validator.path)) {
+    if (!await _isRegularOrMissingPath(validator.path)) {
       _writing.remove(writingKey);
       throw StateError('断点标识路径不能是符号链接或目录');
     }
     try {
       if (capture == null) {
         await _receive(task, part, validator);
-      } else if (!_isRegularFilePath(part.path) ||
+      } else if (!await _isRegularFilePath(part.path) ||
           await part.length() != capture.length) {
         throw const FormatException('播放副本长度不符');
       }
-      if (!_isRegularFilePath(part.path)) {
+      if (!await _isRegularFilePath(part.path)) {
         throw StateError('临时下载路径已变为符号链接或非普通文件');
       }
       final ext = await audioExtension(part);
@@ -661,8 +652,8 @@ class DownloadService {
       for (var i = 0; ; i++) {
         final name = i == 0 ? stem : '$stem ($i)';
         final file = File('$name.$ext');
-        final fileType = _typeWithoutFollowingLinks(file.path);
-        if (_isLinkPath(file.path)) {
+        final fileType = await _typeWithoutFollowingLinks(file.path);
+        if (fileType == FileSystemEntityType.link) {
           throw StateError('成品路径不能是符号链接');
         }
         if (fileType == FileSystemEntityType.directory) {
@@ -682,8 +673,8 @@ class DownloadService {
         }
         try {
           if (task.cancelToken.isCancelled) throw task.cancelToken.cancelError!;
-          if (!_isRegularFilePath(part.path) ||
-              !_isRegularFilePath(file.path)) {
+          if (!await _isRegularFilePath(part.path) ||
+              !await _isRegularFilePath(file.path)) {
             throw StateError('发布路径已变为符号链接或非普通文件');
           }
           await part.rename(file.path);
@@ -698,7 +689,7 @@ class DownloadService {
       try {
         if (task.cancelToken.isCancelled) {
           await _clearResumeFiles(part, validator);
-        } else if (!_isRegularFilePath(part.path)) {
+        } else if (!await _isRegularFilePath(part.path)) {
           await _deleteSafeFile(validator.path);
         }
       } on FileSystemException catch (error) {
@@ -785,9 +776,7 @@ class DownloadService {
     }
 
     Future<void> assertResumeState() async {
-      if (!_isRegularOrMissingPath(part.path) ||
-          !_isRegularOrMissingPath(validator.path) ||
-          !await _sameResumePathState(part.path, partState) ||
+      if (!await _sameResumePathState(part.path, partState) ||
           !await _sameResumePathState(validator.path, validatorState)) {
         throw _ResumeStateChangedException('断点文件已被其他任务替换');
       }
@@ -927,7 +916,7 @@ class DownloadService {
     final output = await part.open(
       mode: offset > 0 ? FileMode.append : FileMode.write,
     );
-    if (!_isRegularFilePath(part.path)) {
+    if (!await _isRegularFilePath(part.path)) {
       await output.close();
       throw StateError('临时下载路径已变为符号链接或非普通文件');
     }
@@ -948,7 +937,6 @@ class DownloadService {
       }
 
       Future<void> writeChunk(List<int> chunk) async {
-        await assertResumeState();
         if (chunk.length >= writeBufferSize) {
           await flushWriteBuffer();
           await assertResumeState();
@@ -1110,7 +1098,7 @@ class DownloadService {
 
   /// 只用作变更线索，不证明文件归属。读取不会改变这三个值。
   Future<String?> downloadStamp(String path) async {
-    if (!_isRegularFilePath(path)) return null;
+    if (!await _isRegularFilePath(path)) return null;
     final stat = await File(path).stat();
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
     return '${stat.size}:${stat.modified.microsecondsSinceEpoch}:'
@@ -1119,7 +1107,7 @@ class DownloadService {
 
   /// 获取文件大小（字节），不存在返回 0。
   Future<int> fileSize(String path) async {
-    if (!_isRegularFilePath(path)) return 0;
+    if (!await _isRegularFilePath(path)) return 0;
     final stat = await FileStat.stat(path);
     return stat.type == FileSystemEntityType.file ? stat.size : 0;
   }
