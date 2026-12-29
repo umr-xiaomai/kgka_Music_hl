@@ -291,6 +291,7 @@ class DownloadIndex {
   );
 
   bool get hasUnavailable => _unavailable.isNotEmpty;
+  int get unavailableCount => _unavailable.length;
   Map<String, DownloadEntry> get scanEntries => {...downloads, ..._unavailable};
   String? stampFor(String key) => _playbackStamps[key];
 
@@ -436,6 +437,21 @@ class DownloadIndex {
       _invalidateProtectedIndex();
       _filesRevision++;
     }
+  }
+
+  /// 清理全部已缺失/失效的下载索引记录，不涉及磁盘文件操作。
+  int clearUnavailable() {
+    if (_unavailable.isEmpty) return 0;
+    final count = _unavailable.length;
+    for (final key in _unavailable.keys) {
+      if (!downloads.containsKey(key)) {
+        _playbackStamps.remove(key);
+      }
+    }
+    _unavailable.clear();
+    _invalidateProtectedIndex();
+    _filesRevision++;
+    return count;
   }
 
   Future<void> restore(SharedPreferences prefs) async {

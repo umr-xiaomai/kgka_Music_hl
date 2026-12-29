@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
-import 'package:kgka_music_hl/models/download_models.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/download_index.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';

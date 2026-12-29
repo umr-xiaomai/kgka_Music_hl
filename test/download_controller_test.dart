@@ -429,4 +429,217 @@ void main() {
     expect(await controller.deleteDownload(songA), isFalse);
     expect(await audio.exists(), isTrue);
   });
+
+  test('downloadStamp 不含 ctime 并兼容旧 3 段索引，外部替换后暂停线上关联且不误删', () async {
+    final root = await Directory.systemTemp.createTemp('ka_stamp_refresh_');
+    addTearDown(() => root.delete(recursive: true));
+    final file = await _fixture('${root.path}/a.mp3');
+    final fixedMtime = DateTime.utc(2026, 6, 1, 12);
+    await file.setLastModified(fixedMtime);
+    final originalBytes = await file.readAsBytes();
+    final service = _ScanningRootService(root);
+    addTearDown(service.dispose);
+
+    final stamp = await service.downloadStamp(file.path);
+    expect(stamp, isNotNull);
+    expect(stamp!.split(':'), hasLength(2));
+
+    // 模拟旧版 3 段式 stamp（含变化的 ctime），初始化重扫后平滑写回 2 段式。
+    final legacyStamp = '$stamp:999999999';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'ka_music_downloads_index',
+      jsonEncode([
+        {..._downloadRow(_a, file.path), 'playbackStamp': legacyStamp},
+      ]),
+    );
+
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(controller.partialScan, isFalse);
+    expect(controller.hasMissingDownloads, isFalse);
+    expect(controller.isDownloaded(_a), isTrue);
+    expect(controller.entryFor(_a)?.discovered, isFalse);
+    expect(await controller.localPathFor(_a, _quality), file.path);
+
+    final savedAfterInit =
+        jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]') as List;
+    expect(
+      (savedAfterInit.single as Map<String, dynamic>)['playbackStamp'],
+      stamp,
+    );
+
+    // 外部替换或修改文件后，点播与重扫均暂停线上关联并转只读发现，单删或清空不得误删该文件。
+    final updatedBytes = [...originalBytes, 0, 0];
+    await file.writeAsBytes(updatedBytes);
+    expect(await controller.localPathFor(_a, _quality), isNull);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.partialScan, isFalse);
+
+    await controller.rescanDownloads();
+    expect(controller.partialScan, isFalse);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.hasReplacedDownloads, isTrue);
+    expect(controller.isDownloaded(_a), isFalse);
+    expect(controller.downloadEntries.single.discovered, isTrue);
+    expect(await controller.deleteDownload(_a), isFalse);
+    expect(await controller.clearAllDownloads(), 0);
+    expect(await file.readAsBytes(), updatedBytes);
+
+    // 恢复原文件与修改时间后重扫，可恢复原线上关联。
+    await file.writeAsBytes(originalBytes);
+    await file.setLastModified(fixedMtime);
+    await controller.rescanDownloads();
+    expect(controller.hasMissingDownloads, isFalse);
+    expect(controller.isDownloaded(_a), isTrue);
+    expect(await controller.localPathFor(_a, _quality), file.path);
+  });
+
+  test('外部删除的下载文件单独计为缺失而非读取异常，清空下载保留暂不可用记录，独立清理仅移除索引', () async {
+    final root = await Directory.systemTemp.createTemp('ka_missing_prune_');
+    addTearDown(() => root.delete(recursive: true));
+    final keep = await _fixture('${root.path}/keep.mp3');
+    final gone = await _fixture('${root.path}/gone.mp3');
+    final unrelated = await File(
+      '${root.path}/note.txt',
+    ).writeAsString('keep-me');
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        _downloadRow(_a, keep.path),
+        _downloadRow(_b, gone.path),
+      ]),
+    });
+    await gone.delete();
+
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(controller.partialScan, isFalse);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.missingDownloadCount, 1);
+    expect(controller.isDownloaded(_a), isTrue);
+    expect(controller.isDownloaded(_b), isFalse);
+
+    // 按 ADR 0001，清空下载只处理已完成记录，保留暂不可用记录供恢复重查或单独清理。
+    expect(await controller.clearAllDownloads(), 0);
+    expect(await keep.exists(), isFalse);
+    expect(controller.isDownloaded(_a), isFalse);
+    expect(controller.hasMissingDownloads, isTrue);
+    expect(controller.missingDownloadCount, 1);
+
+    final removed = await controller.pruneUnavailableDownloads();
+    expect(removed, 1);
+    expect(controller.hasMissingDownloads, isFalse);
+    expect(controller.missingDownloadCount, 0);
+    expect(await unrelated.readAsString(), 'keep-me');
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      jsonDecode(prefs.getString('ka_music_downloads_index') ?? '[]'),
+      isEmpty,
+    );
+  });
+
+  test('点播校验维持 400ms 超时，批量重扫使用更长超时避免慢存储误报部分扫描', () async {
+    final root = await Directory.systemTemp.createTemp('ka_slow_rescan_');
+    addTearDown(() => root.delete(recursive: true));
+    final file = await _fixture('${root.path}/slow.mp3');
+    final service = _SlowStampService(
+      root,
+      delay: const Duration(milliseconds: 550),
+    );
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([_downloadRow(_a, file.path)]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(controller.partialScan, isFalse);
+    expect(controller.hasMissingDownloads, isFalse);
+    expect(controller.isDownloaded(_a), isTrue);
+
+    // 点播查询 400ms 超时应快速返回 null 回退网络，且不把文件标为缺失。
+    expect(await controller.localPathFor(_a, _quality), isNull);
+    expect(controller.isDownloaded(_a), isTrue);
+    expect(controller.hasMissingDownloads, isFalse);
+  });
+
+  test('Android 11+ 公共存储目录重扫权限检测与申请逻辑准确区分版本与目录', () async {
+    expect(
+      DownloadService.isAndroidPublicStoragePath(
+        '/storage/emulated/0/Download/KA Music',
+      ),
+      isTrue,
+    );
+    expect(DownloadService.isAndroidPublicStoragePath('/sdcard/Music'), isTrue);
+    expect(
+      DownloadService.isAndroidPublicStoragePath(
+        '/storage/emulated/0/Android/data/com.example.app/files',
+      ),
+      isFalse,
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    var requestCalls = 0;
+    var granted = false;
+
+    final android13 = DownloadService(
+      androidSdkIntProvider: () async => 33,
+      isAndroidOverride: true,
+      hasManageExternalStorageOverride: () async => granted,
+      requestManageExternalStorageOverride: () async {
+        requestCalls++;
+        granted = true;
+        return true;
+      },
+    );
+    addTearDown(android13.dispose);
+    expect(await android13.needsAllFilesAccessForRescan(), isTrue);
+    expect(await android13.requestPublicStoragePermission(), isTrue);
+    expect(requestCalls, 1);
+    expect(await android13.needsAllFilesAccessForRescan(), isFalse);
+
+    final android10 = DownloadService(
+      androidSdkIntProvider: () async => 29,
+      isAndroidOverride: true,
+      hasManageExternalStorageOverride: () async => false,
+    );
+    addTearDown(android10.dispose);
+    expect(await android10.needsAllFilesAccessForRescan(), isFalse);
+
+    final desktop = DownloadService(
+      androidSdkIntProvider: () async => 33,
+      isAndroidOverride: false,
+      hasManageExternalStorageOverride: () async => false,
+    );
+    addTearDown(desktop.dispose);
+    expect(await desktop.needsAllFilesAccessForRescan(), isFalse);
+  });
+}
+
+class _ScanningRootService extends _RootService {
+  _ScanningRootService(super.root);
+
+  @override
+  Future<DownloadScan> discover(Set<String> known) =>
+      scanDownloadFiles({root.path}, known);
+}
+
+class _SlowStampService extends _RootService {
+  _SlowStampService(super.root, {required this.delay});
+
+  final Duration delay;
+
+  @override
+  Future<String?> downloadStamp(String path) async {
+    await Future<void>.delayed(delay);
+    return super.downloadStamp(path);
+  }
 }

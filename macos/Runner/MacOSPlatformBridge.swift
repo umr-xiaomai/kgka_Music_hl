@@ -561,7 +561,7 @@ final class MacOSPlatformBridge: NSObject {
     let active = isWindowLiveResizing || isWindowZooming
     guard active != lastEmittedWindowResizing else { return }
     lastEmittedWindowResizing = active
-    let send = { [weak self] in
+    let send: () -> Void = { [weak self] in
       self?.macosSystemChannel?.invokeMethod("onWindowResizeStateChanged", arguments: active)
     }
     if Thread.isMainThread {
