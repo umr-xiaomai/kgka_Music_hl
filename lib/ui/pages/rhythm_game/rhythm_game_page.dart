@@ -24,7 +24,8 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     with SingleTickerProviderStateMixin {
   late Ticker _ticker;
   late List<BeatNode> _beats;
-  late List<Float32List> _spectrumFrames;
+  RhythmSpectrumEvaluator? _spectrumEvaluator;
+  int _nextJudgableIndex = 0;
 
   // 连贯时间轴
   double _gameTimeMs = 0.0;
@@ -102,7 +103,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     _painter = _RhythmGamePainter(
       repaint: _frameTick,
       beats: _beats,
-      spectrumFrames: _spectrumFrames,
+      spectrumEvaluator: _spectrumEvaluator,
       gameTimeMs: () => _gameTimeMs,
       speedPxPerMs: _speedPxPerMs,
       stars: _stars,
@@ -133,19 +134,35 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     final song = widget.player.currentSong;
     if (song != null) {
       _beats = RhythmBeatEngine.generateBeats(song);
-      _spectrumFrames = RhythmBeatEngine.generateAudioSpectrum(song, _beats);
+      _spectrumEvaluator = RhythmSpectrumEvaluator(song: song, beats: _beats);
 
       // 【随时中途进入核心逻辑】：静默标记在此时间之前已播放过的旧音符，确保零失误提示、零卡顿！
-      for (final node in _beats) {
+      var nextIndex = 0;
+      for (var i = 0; i < _beats.length; i++) {
+        final node = _beats[i];
         if (node.timeMs < currentAudioMs - 220) {
           node.hit = true;
           node.holdFinished = true;
+          nextIndex = i + 1;
+        } else {
+          break;
         }
       }
+      _nextJudgableIndex = nextIndex;
     } else {
       _beats = [];
-      _spectrumFrames = [];
+      _spectrumEvaluator = null;
+      _nextJudgableIndex = 0;
     }
+  }
+
+  void _reindexCursorsForTime(double timeMs) {
+    _nextJudgableIndex = RhythmBeatEngine.lowerBoundBeatTime(
+      _beats,
+      timeMs.round() - 220,
+    );
+    _painter.resetCursor();
+    _spectrumEvaluator?.resetCursor();
   }
 
   @override
@@ -167,6 +184,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
     final clampedDt = dt.clamp(0.0, 0.05);
     final realAudioMs = widget.player.position.inMilliseconds;
+    final previousTimeMs = _gameTimeMs;
 
     // 平滑时间轴更新：每帧累加，微调 2% 消除长时漂移
     if (widget.player.isPlaying) {
@@ -179,6 +197,10 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       }
     } else {
       _gameTimeMs = realAudioMs.toDouble();
+    }
+
+    if (_gameTimeMs < previousTimeMs) {
+      _reindexCursorsForTime(_gameTimeMs);
     }
 
     final currentMsInt = _gameTimeMs.round();
@@ -215,11 +237,20 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
 
     // 3. MISS 判定检测 (只针对进入游戏后滑过的未击中音符)
-    for (final node in _beats) {
-      if (!node.hit && currentMsInt - node.timeMs > 220) {
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
+    for (var i = _nextJudgableIndex; i < _beats.length; i++) {
+      final node = _beats[i];
+      if (currentMsInt - node.timeMs <= 220) break;
+      if (!node.hit) {
         node.hit = true;
         node.judgment = '失误';
         _onMiss();
+      }
+      if (i == _nextJudgableIndex) {
+        _nextJudgableIndex++;
       }
     }
 
@@ -375,7 +406,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     BeatNode? closestNode;
     int minDelta = 999999;
 
-    for (final node in _beats) {
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
+    for (var i = _nextJudgableIndex; i < _beats.length; i++) {
+      final node = _beats[i];
+      if (node.timeMs - currentMs > 220) break;
       if (!node.hit) {
         final delta = (node.timeMs - currentMs).abs();
         if (delta < minDelta) {
@@ -394,6 +431,10 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
 
     closestNode.hit = true;
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
     _totalHits++;
 
     final nodeX = MediaQuery.of(context).size.width * closestNode.xRatio;
@@ -1064,6 +1105,9 @@ class _RhythmGamePageState extends State<RhythmGamePage>
                                   _isGameOver = false;
                                   _gameTimeMs = initialMs.toDouble();
                                   _lastJudgment = null;
+                                  _nextJudgableIndex = 0;
+                                  _painter.resetCursor();
+                                  _spectrumEvaluator?.resetCursor();
                                   for (final b in _beats) {
                                     b.hit = false;
                                     b.holdFinished = false;
@@ -1096,7 +1140,7 @@ class _RhythmGamePainter extends CustomPainter {
   _RhythmGamePainter({
     required super.repaint,
     required this.beats,
-    required this.spectrumFrames,
+    required this.spectrumEvaluator,
     required double Function() gameTimeMs,
     required this.speedPxPerMs,
     required this.stars,
@@ -1107,13 +1151,43 @@ class _RhythmGamePainter extends CustomPainter {
        _isFeverActive = isFeverActive;
 
   final List<BeatNode> beats;
-  final List<Float32List> spectrumFrames;
+  final RhythmSpectrumEvaluator? spectrumEvaluator;
   final double Function() _gameTimeMs;
   final double speedPxPerMs;
   final List<_Star> stars;
   final List<_ShockwaveRing> shockwaves;
   final List<_Particle> particles;
   final bool Function() _isFeverActive;
+
+  static const List<double> _laneRatios = [0.12, 0.30, 0.50, 0.70, 0.88];
+
+  int _visibleStartIndex = 0;
+  double _lastPaintTimeMs = double.negativeInfinity;
+  double? _cachedHoldShaderHeight;
+  Shader? _cachedHoldShader;
+
+  void resetCursor() {
+    _visibleStartIndex = 0;
+    _lastPaintTimeMs = double.negativeInfinity;
+  }
+
+  Shader _holdShaderForHeight(double height) {
+    final cached = _cachedHoldShader;
+    if (cached != null && _cachedHoldShaderHeight == height) {
+      return cached;
+    }
+    _cachedHoldShaderHeight = height;
+    final shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        const Color(0xFF00FFCC).withValues(alpha: 0.8),
+        const Color(0xFF7000FF).withValues(alpha: 0.5),
+      ],
+    ).createShader(Rect.fromLTWH(0, 0, 1, height));
+    _cachedHoldShader = shader;
+    return shader;
+  }
 
   static final Paint _starPaint = Paint()..style = PaintingStyle.fill;
   static final Paint _gridPaint = Paint()
@@ -1182,8 +1256,7 @@ class _RhythmGamePainter extends CustomPainter {
         : const Color(0xFF00FFCC);
     _gridPaint.color = gridColor.withValues(alpha: 0.12);
 
-    final laneRatios = [0.12, 0.30, 0.50, 0.70, 0.88];
-    for (final r in laneRatios) {
+    for (final r in _laneRatios) {
       final bottomX = size.width * r;
       canvas.drawLine(vanishingPoint, Offset(bottomX, size.height), _gridPaint);
     }
@@ -1193,12 +1266,8 @@ class _RhythmGamePainter extends CustomPainter {
     final barWidth = size.width / barCount;
 
     final frameIndex = (gameTimeMs / 20).floor();
-    final Float32List currentSpectrum;
-    if (frameIndex >= 0 && frameIndex < spectrumFrames.length) {
-      currentSpectrum = spectrumFrames[frameIndex];
-    } else {
-      currentSpectrum = _defaultSpectrum;
-    }
+    final Float32List currentSpectrum =
+        spectrumEvaluator?.frameAt(frameIndex) ?? _defaultSpectrum;
 
     for (int i = 0; i < barCount; i++) {
       final amplitude = currentSpectrum[i];
@@ -1254,7 +1323,36 @@ class _RhythmGamePainter extends CustomPainter {
     const platformWidth = 82.0;
     const platformHeight = 18.0;
 
-    for (final node in beats) {
+    if (gameTimeMs < _lastPaintTimeMs) {
+      final minVisibleEndMs =
+          (gameTimeMs - (size.height + 60 - hitLineY) / speedPxPerMs).floor();
+      _visibleStartIndex = RhythmBeatEngine.lowerBoundBeatEndTime(
+        beats,
+        minVisibleEndMs,
+      );
+    }
+    _lastPaintTimeMs = gameTimeMs;
+
+    while (_visibleStartIndex < beats.length) {
+      final node = beats[_visibleStartIndex];
+      if (node.holdFinished ||
+          (node.hit &&
+              node.judgment == '失误' &&
+              node.noteType != NoteType.hold)) {
+        _visibleStartIndex++;
+        continue;
+      }
+      final tailMs = node.noteType == NoteType.hold ? node.endMs : node.timeMs;
+      final tailY = hitLineY - (tailMs - gameTimeMs) * speedPxPerMs;
+      if (tailY > size.height + 60) {
+        _visibleStartIndex++;
+        continue;
+      }
+      break;
+    }
+
+    for (var i = _visibleStartIndex; i < beats.length; i++) {
+      final node = beats[i];
       if (node.hit && node.judgment == '失误' && node.noteType != NoteType.hold) {
         continue;
       }
@@ -1262,6 +1360,7 @@ class _RhythmGamePainter extends CustomPainter {
 
       final startDeltaMs = node.timeMs - gameTimeMs;
       final startY = hitLineY - (startDeltaMs * speedPxPerMs);
+      if (startY < -60) break;
 
       final nodeX = size.width * node.xRatio;
 
@@ -1280,14 +1379,7 @@ class _RhythmGamePainter extends CustomPainter {
             height: beamHeight,
           );
 
-          _holdBeamPaint.shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              const Color(0xFF00FFCC).withValues(alpha: 0.8),
-              const Color(0xFF7000FF).withValues(alpha: 0.5),
-            ],
-          ).createShader(beamRect);
+          _holdBeamPaint.shader = _holdShaderForHeight(size.height);
 
           canvas.drawRRect(
             RRect.fromRectAndRadius(

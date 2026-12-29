@@ -190,4 +190,147 @@ class RhythmBeatEngine {
 
     return frames;
   }
+
+  /// Binary searches for the first beat index whose [BeatNode.timeMs] >= [targetTimeMs].
+  static int lowerBoundBeatTime(List<BeatNode> beats, int targetTimeMs) {
+    var lo = 0;
+    var hi = beats.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (beats[mid].timeMs < targetTimeMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  /// Binary searches for the first beat index whose [BeatNode.endMs] >= [targetEndMs].
+  static int lowerBoundBeatEndTime(List<BeatNode> beats, int targetEndMs) {
+    var lo = 0;
+    var hi = beats.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (beats[mid].endMs < targetEndMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+}
+
+/// Evaluates 24-band audio spectrum frames lazily on demand using a single
+/// reusable [Float32List] buffer, producing identical values to
+/// [RhythmBeatEngine.generateAudioSpectrum] without stalling `initState`.
+class RhythmSpectrumEvaluator {
+  RhythmSpectrumEvaluator({required Song song, required List<BeatNode> beats})
+    : _beats = beats,
+      totalFrames =
+          (((song.duration != null && song.duration! > Duration.zero)
+                      ? song.duration!.inSeconds
+                      : 210) *
+                  1000 /
+                  20)
+              .ceil(),
+      _melodySeed = _buildMelodySeed(song);
+
+  static Float64List _buildMelodySeed(Song song) {
+    final seed = song.hash.hashCode ^ song.title.hashCode;
+    final random = math.Random(seed);
+    final result = Float64List(24);
+    for (var i = 0; i < 24; i++) {
+      result[i] = 0.15 + random.nextDouble() * 0.45;
+    }
+    return result;
+  }
+
+  static final Float32List _emptyFrame = Float32List(24);
+
+  final List<BeatNode> _beats;
+  final int totalFrames;
+  final Float64List _melodySeed;
+  final Float32List _buffer = Float32List(24);
+  int _beatCursor = 0;
+
+  void resetCursor() {
+    _beatCursor = 0;
+  }
+
+  /// Computes and returns the 24-band spectrum for [frameIndex] (20 ms/frame).
+  ///
+  /// The returned [Float32List] is reused across calls and should be consumed
+  /// synchronously before the next [frameAt] invocation.
+  Float32List frameAt(int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= totalFrames) {
+      return _emptyFrame;
+    }
+
+    for (var b = 0; b < 24; b++) {
+      _buffer[b] = 0.0;
+    }
+
+    final minCenter = frameIndex - 9;
+    final maxCenter = frameIndex + 2;
+
+    if (_beatCursor > 0 &&
+        (_beats[_beatCursor - 1].timeMs ~/ 20) >= minCenter) {
+      var lo = 0;
+      var hi = _beatCursor;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if ((_beats[mid].timeMs ~/ 20) < minCenter) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      _beatCursor = lo;
+    }
+
+    while (_beatCursor < _beats.length &&
+        (_beats[_beatCursor].timeMs ~/ 20) < minCenter) {
+      _beatCursor++;
+    }
+
+    for (var i = _beatCursor; i < _beats.length; i++) {
+      final node = _beats[i];
+      final centerFrame = node.timeMs ~/ 20;
+      if (centerFrame > maxCenter) break;
+      if (centerFrame < 0 || centerFrame >= totalFrames) continue;
+
+      final dist = (frameIndex - centerFrame).abs();
+      final energyDecay = math.exp(-dist * 0.38);
+
+      switch (node.noteType) {
+        case NoteType.normal:
+        case NoteType.hold:
+          for (var b = 0; b <= 6; b++) {
+            _buffer[b] = (_buffer[b] + energyDecay * 0.88).clamp(0.0, 1.0);
+          }
+          break;
+        case NoteType.highPitch:
+          for (var b = 8; b <= 16; b++) {
+            _buffer[b] = (_buffer[b] + energyDecay * 0.92).clamp(0.0, 1.0);
+          }
+          break;
+        case NoteType.bonus:
+          for (var b = 0; b < 24; b++) {
+            _buffer[b] = (_buffer[b] + energyDecay * 0.96).clamp(0.0, 1.0);
+          }
+          break;
+      }
+    }
+
+    final timeSec = (frameIndex * 20) / 1000.0;
+    for (var b = 0; b < 24; b++) {
+      final baseMelody =
+          math.sin(timeSec * 2.8 + b * 0.35).abs() * _melodySeed[b] * 0.30;
+      _buffer[b] = (_buffer[b] + baseMelody).clamp(0.06, 1.0);
+    }
+
+    return _buffer;
+  }
 }

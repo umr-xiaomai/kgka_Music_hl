@@ -5,7 +5,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
+import 'package:kgka_music_hl/models/download_models.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/download_index.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
@@ -239,5 +241,59 @@ void main() {
     expect(await file.exists(), isTrue);
     expect(controller.playCacheEntries, isEmpty);
     expect(controller.isDownloaded(_song), isTrue);
+  });
+
+  test('DownloadIndex.complete 按归一化路径键移除匹配的 discovered 与 playCache', () {
+    final index = DownloadIndex();
+    final normalizedPath = '/tmp/ka_complete_test/song.mp3';
+    final unnormalizedPath = '/tmp/ka_complete_test/./song.mp3';
+    final otherPath = '/tmp/ka_complete_test/other.mp3';
+
+    index.discovered[unnormalizedPath] = DownloadEntry(
+      song: _song,
+      quality: _quality,
+      status: DownloadStatus.downloaded,
+      filePath: unnormalizedPath,
+      discovered: true,
+    );
+    index.discovered[otherPath] = DownloadEntry(
+      song: const Song(id: 'other', hash: 'other', title: '其他', artist: '歌手'),
+      quality: _quality,
+      status: DownloadStatus.downloaded,
+      filePath: otherPath,
+      discovered: true,
+    );
+    index.playCache['cache_match'] = PlayCacheEntry(
+      cacheKey: 'cache_match',
+      song: _song,
+      quality: _quality,
+      filePath: unnormalizedPath,
+      size: 123,
+      cachedAt: DateTime(2026, 12, 1),
+    );
+    index.playCache['cache_keep'] = PlayCacheEntry(
+      cacheKey: 'cache_keep',
+      song: const Song(id: 'other', hash: 'other', title: '其他', artist: '歌手'),
+      quality: _quality,
+      filePath: otherPath,
+      size: 456,
+      cachedAt: DateTime(2026, 12, 1),
+    );
+
+    index.complete(
+      DownloadIndex.keyFor(_song),
+      'stamp-1',
+      DownloadEntry(
+        song: _song,
+        quality: _quality,
+        status: DownloadStatus.downloaded,
+        filePath: normalizedPath,
+      ),
+    );
+
+    expect(index.discovered.containsKey(unnormalizedPath), isFalse);
+    expect(index.discovered.containsKey(otherPath), isTrue);
+    expect(index.playCache.containsKey('cache_match'), isFalse);
+    expect(index.playCache.containsKey('cache_keep'), isTrue);
   });
 }

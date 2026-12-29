@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -165,11 +166,18 @@ class LogService {
     r"""(?<![A-Za-z0-9._-])(/(?:Users|home)/)([^\s/\\'",;)}\]]+)""",
   );
 
+  @visibleForTesting
+  static int debugRedactCountForTesting = 0;
+
   /// 对日志与诊断文本执行幂等脱敏。
   ///
   /// 覆盖 URL 认证信息、敏感 HTTP 头、JSON/键值凭据字段、独立 11 位中国大陆手机号
   /// 及本机用户目录名，同时保留曲名、歌词、13 位毫秒时间戳与普通长 ID。
   static String redact(String text) {
+    assert(() {
+      debugRedactCountForTesting++;
+      return true;
+    }());
     if (text.isEmpty) return text;
     var result = text;
     result = result.replaceAllMapped(
@@ -308,7 +316,7 @@ class LogService {
       final safeMessage = message == null ? null : redact(message);
       originalDebugPrint(safeMessage, wrapWidth: wrapWidth);
       if (safeMessage != null && safeMessage.isNotEmpty) {
-        _handleCapturedMessage(safeMessage);
+        _handleCapturedMessage(safeMessage, alreadyRedacted: true);
       }
     };
 
@@ -328,7 +336,7 @@ class LogService {
     };
   }
 
-  void _handleCapturedMessage(String raw) {
+  void _handleCapturedMessage(String raw, {bool alreadyRedacted = false}) {
     LogLevel level = LogLevel.info;
     final lower = raw.toLowerCase();
     if (lower.contains('failed') ||
@@ -338,12 +346,21 @@ class LogService {
     } else if (lower.contains('warning') || lower.contains('timeout')) {
       level = LogLevel.warning;
     }
-    record(raw, level: level);
+    _recordInternal(raw, level: level, alreadyRedacted: alreadyRedacted);
   }
 
   /// 记录一条日志。
   void record(String message, {LogLevel level = LogLevel.info, String? tag}) {
-    final safeMessage = redact(message);
+    _recordInternal(message, level: level, tag: tag, alreadyRedacted: false);
+  }
+
+  void _recordInternal(
+    String message, {
+    LogLevel level = LogLevel.info,
+    String? tag,
+    required bool alreadyRedacted,
+  }) {
+    final safeMessage = alreadyRedacted ? message : redact(message);
     final safeTag = tag != null ? redact(tag) : null;
     final entry = LogEntry(
       timestamp: DateTime.now(),
@@ -542,23 +559,28 @@ class LogService {
     DateTime? earliest;
     DateTime? latest;
 
-    if (_logDir != null && _logDir!.existsSync()) {
+    final logDir = _logDir;
+    if (logDir != null && await logDir.exists()) {
       try {
-        final files = _logDir!
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.log'))
-            .toList();
+        final files = <File>[];
+        await for (final entity in logDir.list()) {
+          if (entity is File && entity.path.endsWith('.log')) {
+            files.add(entity);
+          }
+        }
         fileCount = files.length;
         for (final file in files) {
-          final stat = file.statSync();
-          totalBytes += stat.size;
-          if (earliest == null || stat.modified.isBefore(earliest)) {
-            earliest = stat.modified;
-          }
-          if (latest == null || stat.modified.isAfter(latest)) {
-            latest = stat.modified;
-          }
+          try {
+            final stat = await file.stat();
+            if (stat.type == FileSystemEntityType.notFound) continue;
+            totalBytes += stat.size;
+            if (earliest == null || stat.modified.isBefore(earliest)) {
+              earliest = stat.modified;
+            }
+            if (latest == null || stat.modified.isAfter(latest)) {
+              latest = stat.modified;
+            }
+          } catch (_) {}
         }
       } catch (_) {}
     }
@@ -572,6 +594,17 @@ class LogService {
     );
   }
 
+  static Future<String> _redactLinesInIsolate(List<String> lines) {
+    if (lines.isEmpty) return Future<String>.value('');
+    return Isolate.run(() {
+      final out = StringBuffer();
+      for (final line in lines) {
+        out.writeln(LogService.redact(line));
+      }
+      return out.toString();
+    });
+  }
+
   /// 生成适合排查问题的完整日志字符串。
   ///
   /// 当 [maxLines] 为 null 时导出全量日志（包含本地存储的所有历史日志文件全部内容，不设截断）；
@@ -582,15 +615,16 @@ class LogService {
     buffer.writeln(_buildSystemInfoHeader(isFull: maxLines == null));
     buffer.writeln();
 
-    if (_logDir != null && _logDir!.existsSync()) {
+    final logDir = _logDir;
+    if (logDir != null && await logDir.exists()) {
       try {
-        final files =
-            _logDir!
-                .listSync()
-                .whereType<File>()
-                .where((f) => f.path.endsWith('.log'))
-                .toList()
-              ..sort((a, b) => compareLogFileNames(a.path, b.path));
+        final files = <File>[];
+        await for (final entity in logDir.list()) {
+          if (entity is File && entity.path.endsWith('.log')) {
+            files.add(entity);
+          }
+        }
+        files.sort((a, b) => compareLogFileNames(a.path, b.path));
 
         if (maxLines != null) {
           // 仅需末尾 maxLines 行时从最新文件倒序读取，凑满即停，避免载入全部历史日志。
@@ -630,20 +664,17 @@ class LogService {
             buffer.writeln(
               '... [Earlier logs truncated for export length: showing last $maxLines lines] ...',
             );
-            for (final line in collectedLines.sublist(
+            final linesToExport = collectedLines.sublist(
               collectedLines.length - maxLines,
-            )) {
-              buffer.writeln(redact(line));
-            }
+            );
+            buffer.write(await _redactLinesInIsolate(linesToExport));
           } else {
             if (truncated) {
               buffer.writeln(
                 '... [Earlier logs truncated for export length: showing last $maxLines lines] ...',
               );
             }
-            for (final line in collectedLines) {
-              buffer.writeln(redact(line));
-            }
+            buffer.write(await _redactLinesInIsolate(collectedLines));
           }
           return buffer.toString();
         }
@@ -656,17 +687,16 @@ class LogService {
           } catch (_) {}
         }
 
-        for (final line in collectedLines) {
-          buffer.writeln(redact(line));
-        }
+        buffer.write(await _redactLinesInIsolate(collectedLines));
         return buffer.toString();
       } catch (_) {}
     }
 
     // 若本地文件读取失败，回退到内存缓存
-    for (final entry in _recentEntries) {
-      buffer.writeln(redact(entry.format()));
-    }
+    final fallbackLines = _recentEntries
+        .map((entry) => entry.format())
+        .toList(growable: false);
+    buffer.write(await _redactLinesInIsolate(fallbackLines));
     return buffer.toString();
   }
 
@@ -704,7 +734,7 @@ class LogService {
     String? customContent,
   }) async {
     final text = customContent != null
-        ? redact(customContent)
+        ? await Isolate.run(() => LogService.redact(customContent))
         : await exportLogsText(maxLines: fullLogs ? null : 2000);
     final fileName = buildExportFileName(
       fullLogs: fullLogs,
@@ -719,7 +749,7 @@ class LogService {
       targetDir = await _resolvePublicExportDirectory();
     }
 
-    if (!targetDir.existsSync()) {
+    if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
 
@@ -736,7 +766,7 @@ class LogService {
         final publicDownload = Directory(
           '/storage/emulated/0/Download/KA Music/logs',
         );
-        if (!publicDownload.existsSync()) {
+        if (!await publicDownload.exists()) {
           await publicDownload.create(recursive: true);
         }
         // 分区存储下目录可能已存在但实际不可写，落盘前先做探针校验。
@@ -751,11 +781,11 @@ class LogService {
 
     try {
       final downloadsDir = await getDownloadsDirectory();
-      if (downloadsDir != null && downloadsDir.existsSync()) {
+      if (downloadsDir != null && await downloadsDir.exists()) {
         final subDir = Directory(
           '${downloadsDir.path}${Platform.pathSeparator}KA Music Logs',
         );
-        if (!subDir.existsSync()) {
+        if (!await subDir.exists()) {
           await subDir.create(recursive: true);
         }
         return subDir;
@@ -767,7 +797,7 @@ class LogService {
       final subDir = Directory(
         '${docsDir.path}${Platform.pathSeparator}KA Music Logs',
       );
-      if (!subDir.existsSync()) {
+      if (!await subDir.exists()) {
         await subDir.create(recursive: true);
       }
       return subDir;
@@ -789,12 +819,15 @@ class LogService {
     }
     _pendingWriteBuffer.clear();
 
-    if (_logDir != null && _logDir!.existsSync()) {
+    final logDir = _logDir;
+    if (logDir != null && await logDir.exists()) {
       try {
-        final files = _logDir!.listSync().whereType<File>();
-        for (final file in files) {
+        await for (final entity in logDir.list()) {
+          if (entity is! File) continue;
           try {
-            file.deleteSync();
+            await entity.delete();
+          } on PathNotFoundException {
+            // Already deleted concurrently.
           } catch (_) {}
         }
       } catch (_) {}

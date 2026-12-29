@@ -113,7 +113,7 @@ class LocalPlaybackPath {
 
   static Future<String?> _ensureAlias(String path) async {
     final file = File(path);
-    if (!file.existsSync()) return null;
+    if (!await file.exists()) return null;
 
     final dir = await _aliasDirectory();
     // 别名目录本身必须全 ASCII：父目录含中文时别名的完整路径仍然打不开，
@@ -125,19 +125,20 @@ class LocalPlaybackPath {
 
     // 别名按「原路径 + 大小 + 修改时间」寻址：内容没变就复用，
     // 变了会得到新名字，不会读到旧的硬链接。
-    final stat = file.statSync();
+    final stat = await file.stat();
     final stamp = '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
     final digest = md5.convert(utf8.encode(stamp)).toString();
     final ext = _extensionOf(path);
 
     final target = File('${dir.path}${Platform.pathSeparator}$digest$ext');
-    if (target.existsSync() && target.lengthSync() == stat.size) {
-      return target.path;
-    }
-
-    if (target.existsSync()) {
+    final targetStat = await target.stat();
+    if (targetStat.type != FileSystemEntityType.notFound) {
+      if (targetStat.type == FileSystemEntityType.file &&
+          targetStat.size == stat.size) {
+        return target.path;
+      }
       try {
-        target.deleteSync();
+        await target.delete();
       } catch (_) {}
     }
 
@@ -145,7 +146,9 @@ class LocalPlaybackPath {
     // 需要管理员权限或开发者模式；源文件被删除/替换后链接会失效。
     try {
       await Link(target.path).create(path);
-      if (target.existsSync() && target.lengthSync() == stat.size) {
+      final linkedStat = await target.stat();
+      if (linkedStat.type == FileSystemEntityType.file &&
+          linkedStat.size == stat.size) {
         return target.path;
       }
     } catch (_) {
@@ -183,7 +186,7 @@ class LocalPlaybackPath {
       final dir = Directory(
         '${base.path}${Platform.pathSeparator}$_aliasDirName',
       );
-      if (!dir.existsSync()) {
+      if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
       return dir;
@@ -204,7 +207,7 @@ class LocalPlaybackPath {
       final dir = Directory(
         '${base.path}${Platform.pathSeparator}$_aliasDirName',
       );
-      if (!dir.existsSync()) return;
+      if (!await dir.exists()) return;
       await dir.delete(recursive: true);
     } catch (error) {
       debugPrint('[KA Music][playback] alias cache clear failed: $error');
