@@ -37,7 +37,7 @@ Android 与 macOS 共用播放、队列、下载和账号状态。平台入口�
 
 - [DownloadIndex](../../lib/services/download_index.dart) 维护下载、暂不可用记录、只读发现和缓存索引。启动恢复和手动下载占用新路径时即按文件名与目录规范化永久撤销冲突缓存记录并持久化（无文件名冲突时不做磁盘解析，不阻塞首播），即使后续下载失败或取消也不会恢复旧缓存删除权。进行中、已完成及暂不可用的下载路径在单删缓存、清空缓存、LRU 清理和迟到缓存释放时均受保护。过期播放缓存任务按落盘路径独立校验，未被新任务、缓存索引或下载占用时及时回收。只有已完成的下载记录及暂不可用的原件写回下载索引。
 - [DownloadService](../../lib/services/download_service.dart) 处理后台传输和 [PlaybackCapture](../../lib/services/playback_capture.dart) 收齐的顺播副本。确认音频格式并独占命名后，控制器再核对文件大小、任务序号和下载占用，发布缓存索引。旧缓存[启动时合并](decisions/0001-download-ownership.md#索引与目录恢复)，与新缓存共用点播、单删和清空入口。有损、无损按各自上限和缓存时间淘汰。
-- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 检查非空音频与文件头。手动下载的扫描、点播和重复下载检查共用文件大小、修改时间和状态变更时间。播放缓存还须位于缓存根目录、是直属普通文件且长度与记录一致。检查超时保留记录，异步返回后复核扫描顺序和条目身份。
+- [DownloadFileVerifier](../../lib/services/download_file_verifier.dart) 检查非空音频与文件头。手动下载的扫描、点播和重复下载检查共用文件大小和修改时间（兼容旧版含状态变更时间的三段记录，批量重扫使用独立长超时）。播放缓存还须位于缓存根目录、是直属普通文件且长度与记录一致。检查超时保留记录，异步返回后复核扫描顺序和条目身份。
 - [DownloadController](../../lib/controllers/download_controller.dart) 按索引清理托管根目录的直属普通文件。删除受管下载后，按[同目录同名规则](decisions/0001-download-ownership.md#清理与冲突)清理未共用的普通 `.lrc`，包含用户放入的同名歌词。音频已缺失时只移除记录。不同名文件、符号链接及其目标保留。清播放缓存不联删歌词。
 - [DownloadScheduler](../../lib/services/download_scheduler.dart) 管理手动下载、取消、重试与完成发布。单曲等到传输和标签完成，整批只等到入队。每批最多同时解析四个地址，标签处理最多三路。同一首歌的新任务等待旧任务完成文件清理。实际传输队列由 DownloadService 管理。
 - [PlaybackStateStore](../../lib/services/playback_state_store.dart) 读写独立的队列快照与播放进度，兼容旧首选项。快照损坏时回读旧快照和分散字段。写文件失败时，备用记录带有独立的 `fallbackId`。文件重新可用后先读备用记录，直到新文件带上同一标识。即使写文件后清理偏好前退出，也以新文件为准。无标识的旧数据沿用有效文件优先的规则。队列与进度各自清理。PlayerController 读取快照与进度后复核播放请求序号，再更新队列、当前歌曲、模式和进度。

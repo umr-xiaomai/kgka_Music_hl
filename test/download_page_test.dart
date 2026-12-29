@@ -75,6 +75,9 @@ class _Storage extends DownloadService {
   final Directory dir;
   bool partial = false;
   List<Song> found = const [];
+  bool needsAllFilesAccess = false;
+  bool grantAllFilesAccess = true;
+  int requestAllFilesCalls = 0;
 
   @override
   Future<Directory> playCacheDir() async => dir;
@@ -83,6 +86,16 @@ class _Storage extends DownloadService {
   @override
   Future<DownloadScan> discover(Set<String> known) async =>
       (songs: found, partial: partial);
+  @override
+  Future<bool> needsAllFilesAccessForRescan() async => needsAllFilesAccess;
+  @override
+  Future<bool> requestPublicStoragePermission() async {
+    requestAllFilesCalls++;
+    if (grantAllFilesAccess) {
+      needsAllFilesAccess = false;
+    }
+    return grantAllFilesAccess;
+  }
 }
 
 Future<void> _tap(WidgetTester tester, Finder target) async {
@@ -480,4 +493,91 @@ void main() {
       await _dismissToast(tester);
     });
   }
+
+  testWidgets('同时存在已下载与目录中的音乐时展示总数提示并支持一键跳转到目录中的音乐', (tester) async {
+    final many = List.generate(
+      40,
+      (i) => Song(id: '$i', hash: 'track$i', title: '歌曲$i', artist: '歌手'),
+    );
+    const extra = [
+      local,
+      Song(
+        id: '/old2.mp3',
+        hash: '/old2.mp3',
+        title: '旧歌二',
+        artist: '歌手',
+        source: SongSource.local,
+      ),
+    ];
+    service.found = extra;
+    tester.view.physicalSize = const Size(390, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await showPage(tester, songs: many);
+
+    expect(find.text('共 42 首（已下载 40 首 · 目录中 2 首）'), findsOneWidget);
+    expect(find.text('另有 2 首目录中的音乐'), findsOneWidget);
+
+    await _tap(tester, find.text('另有 2 首目录中的音乐'));
+    expect(find.text('目录中的音乐'), findsOneWidget);
+    expect(find.text(local.title).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('缺失下载文件显示独立清理横幅而非读取错误，目录暂不可读时不暴露清理入口', (tester) async {
+    await showPage(tester, songs: songs);
+    file(first).deleteSync();
+
+    // 目录/权限读取未完整时只提示重新扫描，避免误导用户清掉暂不可用记录。
+    service.partial = true;
+    await tester.runAsync(downloads.rescanDownloads);
+    await tester.pumpAndSettle();
+    expect(find.text('部分下载文件无法读取'), findsOneWidget);
+    expect(find.text('清理失效记录'), findsNothing);
+
+    service.partial = false;
+    await tester.runAsync(downloads.rescanDownloads);
+    await tester.pumpAndSettle();
+
+    expect(find.text('部分下载文件无法读取'), findsNothing);
+    expect(find.text('有 1 首下载文件已缺失'), findsOneWidget);
+    expect(find.text('清理失效记录'), findsOneWidget);
+
+    await _tap(tester, find.text('清理失效记录'));
+    await _waitFor(tester, find.textContaining('已清理 1 条失效记录'));
+    expect(find.text('有 1 首下载文件已缺失'), findsNothing);
+    expect(downloads.hasMissingDownloads, isFalse);
+    await _dismissToast(tester);
+  });
+
+  testWidgets('全部下载文件均缺失时仍展示清理失效记录入口', (tester) async {
+    await showPage(tester, songs: [first]);
+    file(first).deleteSync();
+    await tester.runAsync(downloads.rescanDownloads);
+    await tester.pumpAndSettle();
+
+    expect(find.text('还没有已下载歌曲'), findsOneWidget);
+    expect(find.text('有 1 首下载文件已缺失'), findsOneWidget);
+    await _tap(tester, find.text('清理失效记录'));
+    await _waitFor(tester, find.textContaining('已清理 1 条失效记录'));
+    expect(find.text('有 1 首下载文件已缺失'), findsNothing);
+    await _dismissToast(tester);
+  });
+
+  testWidgets('Android 11+ 重扫公共存储时主动申请所有文件访问权限并给出准确提示', (tester) async {
+    await showPage(tester, songs: [first]);
+
+    service.needsAllFilesAccess = true;
+    service.grantAllFilesAccess = false;
+    await tester.tap(find.byTooltip('重新扫描下载目录'));
+    await _waitFor(tester, find.textContaining('未授予「所有文件访问权限」'));
+    expect(service.requestAllFilesCalls, 1);
+    await _dismissToast(tester);
+
+    service.grantAllFilesAccess = true;
+    await tester.tap(find.byTooltip('重新扫描下载目录'));
+    await _waitFor(tester, find.textContaining('扫描完成，共 1 首'));
+    expect(service.requestAllFilesCalls, 2);
+    await _dismissToast(tester);
+  });
 }
