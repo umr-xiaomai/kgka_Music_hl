@@ -358,7 +358,7 @@ class FileCacheStore {
   Future<List<String>> keys() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return const <String>[];
+      if (dir == null || !await dir.exists()) return const <String>[];
       final result = <String>[];
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
@@ -382,7 +382,7 @@ class FileCacheStore {
   Future<int> removeWhere(bool Function(String key) test) async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       // 先等待所有匹配 key 的在途写操作完成，避免删完后又被并发写回。
       final awaited = <Future<void>>{};
       while (true) {
@@ -423,7 +423,7 @@ class FileCacheStore {
   Future<void> clear() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return;
+      if (dir == null || !await dir.exists()) return;
       // 先等排队的写入结束，避免删完之后又被补写回来。
       await Future.wait(_chains.values.map((f) => f.catchError((Object _) {})));
       await for (final entity in dir.list()) {
@@ -442,7 +442,7 @@ class FileCacheStore {
   Future<int> totalBytes() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       var total = 0;
       await for (final entity in dir.list()) {
         if (entity is File) {
@@ -461,7 +461,7 @@ class FileCacheStore {
   Future<int> count() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       var n = 0;
       await for (final entity in dir.list()) {
         if (entity is File && !entity.path.endsWith('.tmp')) n++;

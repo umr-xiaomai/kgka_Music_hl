@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
 import 'http_client_factory.dart';
+import 'json_codec_offload.dart';
 
 class ApiException implements Exception {
   ApiException(this.message, {this.statusCode});
@@ -523,7 +524,7 @@ class ApiClient {
     bool unwrap = true,
     bool updateSession = true,
     bool requireStatus200 = false,
-  }) {
+  }) async {
     final responseSessionId = updateSession
         ? response.headers['x-kg-session-id']
         : null;
@@ -536,13 +537,13 @@ class ApiClient {
       throw ApiException(response.body, statusCode: response.statusCode);
     }
     if (response.body.trim().isEmpty) {
-      return Future.value(null);
+      return null;
     }
     try {
-      final decoded = jsonDecode(response.body);
-      return Future.value(unwrap ? unwrapData(decoded) : decoded);
+      final decoded = await JsonCodecOffload.decodeJson(response.body);
+      return unwrap ? unwrapData(decoded) : decoded;
     } on FormatException {
-      return Future.value(response.body);
+      return response.body;
     }
   }
 

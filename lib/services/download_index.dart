@@ -56,19 +56,88 @@ class _TrackedDownloadMap extends MapBase<String, DownloadEntry> {
   }
 }
 
+class _PathIndexedMap<V> extends MapBase<String, V> {
+  _PathIndexedMap(this._pathOf, this._byPathKey);
+
+  final Map<String, V> _inner = {};
+  final String Function(String key, V value) _pathOf;
+  final Map<String, Set<String>> _byPathKey;
+
+  void _index(String key, V value) {
+    final pk = DownloadIndex.pathKey(_pathOf(key, value));
+    (_byPathKey[pk] ??= <String>{}).add(key);
+  }
+
+  void _unindex(String key, V value) {
+    final pk = DownloadIndex.pathKey(_pathOf(key, value));
+    final bucket = _byPathKey[pk];
+    if (bucket == null) return;
+    bucket.remove(key);
+    if (bucket.isEmpty) _byPathKey.remove(pk);
+  }
+
+  @override
+  V? operator [](Object? key) => _inner[key];
+
+  @override
+  void operator []=(String key, V value) {
+    final previous = _inner[key];
+    if (previous != null) _unindex(key, previous);
+    _inner[key] = value;
+    _index(key, value);
+  }
+
+  @override
+  void clear() {
+    if (_inner.isEmpty) return;
+    _inner.clear();
+    _byPathKey.clear();
+  }
+
+  @override
+  Iterable<String> get keys => _inner.keys;
+  @override
+  Iterable<V> get values => _inner.values;
+  @override
+  Iterable<MapEntry<String, V>> get entries => _inner.entries;
+  @override
+  int get length => _inner.length;
+  @override
+  bool get isEmpty => _inner.isEmpty;
+  @override
+  bool get isNotEmpty => _inner.isNotEmpty;
+  @override
+  bool containsKey(Object? key) => _inner.containsKey(key);
+
+  @override
+  V? remove(Object? key) {
+    final removed = _inner.remove(key);
+    if (removed != null && key is String) _unindex(key, removed);
+    return removed;
+  }
+}
+
 /// 下载和播放缓存的轻量索引。
 class DownloadIndex {
   static const _downloadsIndexKey = 'ka_music_downloads_index';
   static const _playCacheIndexKey = 'ka_music_play_cache_index';
   static const _playCacheV2Key = 'ka_music_play_cache_index_v2';
 
+  final Map<String, Set<String>> _playCacheByPathKey = {};
+  final Map<String, Set<String>> _discoveredByPathKey = {};
+
   late final Map<String, DownloadEntry> downloads = _TrackedDownloadMap(() {
     _invalidateProtectedIndex();
     _filesRevision++;
   });
-  final Map<String, PlayCacheEntry> playCache = {};
+  late final Map<String, PlayCacheEntry> playCache =
+      _PathIndexedMap<PlayCacheEntry>(
+        (_, entry) => entry.filePath,
+        _playCacheByPathKey,
+      );
   final _unavailable = <String, DownloadEntry>{};
-  final discovered = <String, DownloadEntry>{};
+  late final Map<String, DownloadEntry> discovered =
+      _PathIndexedMap<DownloadEntry>((key, _) => key, _discoveredByPathKey);
   final _playbackStamps = <String, String>{};
 
   int _filesRevision = 0;
@@ -107,6 +176,10 @@ class DownloadIndex {
     if (cut < 0) return '';
     return cut == 0 ? Platform.pathSeparator : path.substring(0, cut);
   }
+
+  static String baseNameOf(String path) => _baseName(path);
+
+  static String dirKeyOf(String path) => pathKey(_dirPart(path));
 
   static String pathKey(String path) {
     final raw = path.isEmpty ? '.' : path;
@@ -189,6 +262,16 @@ class DownloadIndex {
       lexical as List<String>,
       dirCache,
     );
+  }
+
+  Future<bool> matchesAnyCanonicalDir(
+    String path,
+    Iterable<String> candidateDirKeys, {
+    Map<String, String>? dirCache,
+  }) {
+    final list = candidateDirKeys.toList(growable: false);
+    if (list.isEmpty) return Future<bool>.value(false);
+    return _matchCanonicalDirs(pathKey(_dirPart(path)), list, dirCache);
   }
 
   Future<bool> _matchCanonicalDirs(
@@ -324,18 +407,23 @@ class DownloadIndex {
     if (removedUnavailable != null) _invalidateProtectedIndex();
     _playbackStamps[key] = stamp;
     final path = entry.filePath;
-    if (path != null) {
-      discovered.remove(path);
-      if (_caseInsensitivePaths) {
-        final target = pathKey(path);
-        discovered.removeWhere((candidate, _) => pathKey(candidate) == target);
+    final targetKey = path == null ? null : pathKey(path);
+    if (targetKey != null && discovered.isNotEmpty) {
+      final discoveredKeys = _discoveredByPathKey[targetKey]?.toList();
+      if (discoveredKeys != null) {
+        for (final candidate in discoveredKeys) {
+          discovered.remove(candidate);
+        }
       }
     }
     downloads[key] = entry;
-    if (path != null && playCache.isNotEmpty) {
-      playCache.removeWhere(
-        (_, item) => _matchLexical(item.filePath, [path]) == true,
-      );
+    if (targetKey != null && playCache.isNotEmpty) {
+      final cacheKeys = _playCacheByPathKey[targetKey]?.toList();
+      if (cacheKeys != null) {
+        for (final cacheKey in cacheKeys) {
+          playCache.remove(cacheKey);
+        }
+      }
     }
   }
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../core/json_codec_offload.dart';
 import '../models/music_models.dart';
 
 /// Read public QQ playlist metadata, without sharing the Kugou login session.
@@ -96,7 +97,9 @@ class QqPlaylistService {
       if (response.statusCode != 200) {
         throw const FormatException('QQ 音乐暂时无法访问，请稍后重试');
       }
-      final root = asMap(jsonDecode(utf8.decode(response.bodyBytes)));
+      final root = asMap(
+        await JsonCodecOffload.decodeUtf8Json(response.bodyBytes),
+      );
       final request = asMap(root['req_0']);
       final data = asMap(request['data']);
       if (asInt(root['code']) != 0 ||

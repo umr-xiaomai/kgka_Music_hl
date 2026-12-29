@@ -1,8 +1,7 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/json_codec_offload.dart';
 import 'file_cache_store.dart';
 
 /// 缓存读取结果。
@@ -92,9 +91,7 @@ class CacheService {
     if (raw == null) return null;
     try {
       // 只把大块 JSON 交给后台，业务解码闭包可能捕获页面或平台对象。
-      final decoded = raw.length >= 128 * 1024
-          ? await compute(jsonDecode, raw)
-          : jsonDecode(raw);
+      final decoded = await JsonCodecOffload.decodeJson(raw);
       if (decoded is! Map<String, dynamic>) return null;
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
@@ -150,7 +147,7 @@ class CacheService {
   ///
   /// 优先写文件；文件不可用时退回 SharedPreferences，避免缓存彻底不可用。
   Future<void> write(String key, Map<String, dynamic> payload) async {
-    final wrapper = jsonEncode({
+    final wrapper = await JsonCodecOffload.encodeJson({
       _savedAtKey: DateTime.now().millisecondsSinceEpoch,
       _payloadKey: payload,
     });

@@ -335,6 +335,101 @@ void main() {
     expect(await file.readAsBytes(), replacement);
   });
 
+  test('批量删除保护共享音频与跨格式共享 .lrc 直到最后一条记录移除', () async {
+    final root = await Directory.systemTemp.createTemp('ka_controller_shared_');
+    addTearDown(() => root.delete(recursive: true));
+    final sharedAudio = await _fixture('${root.path}/shared.mp3');
+    final mp3Audio = await _fixture('${root.path}/pair.mp3');
+    final flacAudio = await _fixture('${root.path}/pair.flac');
+    final sharedLrc = File('${root.path}/pair.lrc');
+    await sharedLrc.writeAsString('[00:00.00]lyric');
+
+    const songShared1 = Song(
+      id: 's1',
+      hash: 'shared-1',
+      title: '共享1',
+      artist: '歌手',
+    );
+    const songShared2 = Song(
+      id: 's2',
+      hash: 'shared-2',
+      title: '共享2',
+      artist: '歌手',
+    );
+    const songMp3 = Song(
+      id: 'p1',
+      hash: 'pair-mp3',
+      title: '双格式MP3',
+      artist: '歌手',
+    );
+    const songFlac = Song(
+      id: 'p2',
+      hash: 'pair-flac',
+      title: '双格式FLAC',
+      artist: '歌手',
+    );
+
+    final service = _RootService(root);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        _downloadRow(songShared1, sharedAudio.path),
+        _downloadRow(songShared2, sharedAudio.path),
+        _downloadRow(songMp3, mp3Audio.path),
+        _downloadRow(songFlac, flacAudio.path),
+      ]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    // Deleting one of two entries sharing the same audio keeps the file on disk.
+    expect(await controller.deleteDownload(songShared1), isFalse);
+    expect(await sharedAudio.exists(), isTrue);
+
+    // Deleting the .mp3 entry keeps pair.lrc because pair.flac still references it.
+    expect(await controller.deleteDownload(songMp3), isTrue);
+    expect(await mp3Audio.exists(), isFalse);
+    expect(await sharedLrc.exists(), isTrue);
+
+    // Deleting the remaining .flac entry removes both pair.flac and pair.lrc.
+    expect(await controller.deleteDownload(songFlac), isTrue);
+    expect(await flacAudio.exists(), isFalse);
+    expect(await sharedLrc.exists(), isFalse);
+  });
+
+  test('批量清空对符号链接目录别名仍保护共享音频与歌词', () async {
+    final base = await Directory.systemTemp.createTemp('ka_controller_sym_');
+    addTearDown(() => base.delete(recursive: true));
+    final realDir = await Directory('${base.path}/real').create();
+    final linkDir = Link('${base.path}/alias');
+    try {
+      await linkDir.create(realDir.path);
+    } on FileSystemException {
+      return;
+    }
+
+    final audio = await _fixture('${realDir.path}/track.mp3');
+    final aliasAudioPath = '${linkDir.path}/track.mp3';
+    const songA = Song(id: 'a', hash: 'sym-a', title: '曲A', artist: '歌手');
+    const songB = Song(id: 'b', hash: 'sym-b', title: '曲B', artist: '歌手');
+
+    final service = _RootService(realDir);
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'ka_music_downloads_index': jsonEncode([
+        _downloadRow(songA, audio.path),
+        _downloadRow(songB, aliasAudioPath),
+      ]),
+    });
+    final controller = DownloadController(service, _Api());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(await controller.deleteDownload(songA), isFalse);
+    expect(await audio.exists(), isTrue);
+  });
+
   test('downloadStamp 不含 ctime，重扫时旧格式或外部改标签后的有效音频自动刷新并保留在已下载', () async {
     final root = await Directory.systemTemp.createTemp('ka_stamp_refresh_');
     addTearDown(() => root.delete(recursive: true));

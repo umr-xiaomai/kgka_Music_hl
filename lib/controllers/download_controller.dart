@@ -474,6 +474,125 @@ class DownloadController extends ChangeNotifier {
   Future<int> _removeDownloads(Map<String, DownloadEntry> entries) async {
     var retained = 0;
     Object? firstError;
+    final dirCache = <String, String>{};
+    var audioPathCounts = <String, int>{};
+    var audioDirsByName = <String, Map<String, int>>{};
+    var lyricsPathCounts = <String, int>{};
+    var lyricsDirsByName = <String, Map<String, int>>{};
+    var indexedRevision = -1;
+
+    void addPathCount(
+      Map<String, int> pathCounts,
+      Map<String, Map<String, int>> dirsByName,
+      String filePath,
+    ) {
+      final pk = DownloadIndex.pathKey(filePath);
+      pathCounts[pk] = (pathCounts[pk] ?? 0) + 1;
+      final name = DownloadIndex.baseNameOf(filePath);
+      final dirKey = DownloadIndex.dirKeyOf(filePath);
+      final dirs = dirsByName[name] ??= <String, int>{};
+      dirs[dirKey] = (dirs[dirKey] ?? 0) + 1;
+    }
+
+    void removePathCount(
+      Map<String, int> pathCounts,
+      Map<String, Map<String, int>> dirsByName,
+      String filePath,
+    ) {
+      final pk = DownloadIndex.pathKey(filePath);
+      final count = pathCounts[pk];
+      if (count != null) {
+        if (count <= 1) {
+          pathCounts.remove(pk);
+        } else {
+          pathCounts[pk] = count - 1;
+        }
+      }
+      final name = DownloadIndex.baseNameOf(filePath);
+      final dirs = dirsByName[name];
+      if (dirs != null) {
+        final dirKey = DownloadIndex.dirKeyOf(filePath);
+        final dirCount = dirs[dirKey];
+        if (dirCount != null) {
+          if (dirCount <= 1) {
+            dirs.remove(dirKey);
+          } else {
+            dirs[dirKey] = dirCount - 1;
+          }
+        }
+        if (dirs.isEmpty) dirsByName.remove(name);
+      }
+    }
+
+    void ensureBatchIndex() {
+      if (indexedRevision == _index.filesRevision) return;
+      audioPathCounts = <String, int>{};
+      audioDirsByName = <String, Map<String, int>>{};
+      lyricsPathCounts = <String, int>{};
+      lyricsDirsByName = <String, Map<String, int>>{};
+      for (final existing in _index.scanEntries.values) {
+        final existingPath = existing.filePath;
+        if (existingPath == null) continue;
+        addPathCount(audioPathCounts, audioDirsByName, existingPath);
+        addPathCount(
+          lyricsPathCounts,
+          lyricsDirsByName,
+          DownloadMetadataWriter.lyricsFilePath(existingPath),
+        );
+      }
+      for (final discoveredPath in _index.discovered.keys) {
+        addPathCount(
+          lyricsPathCounts,
+          lyricsDirsByName,
+          DownloadMetadataWriter.lyricsFilePath(discoveredPath),
+        );
+      }
+      indexedRevision = _index.filesRevision;
+    }
+
+    FutureOr<bool> matchesBatchLyricsAlias(String candidate) {
+      final candidateName = DownloadIndex.baseNameOf(candidate);
+      final dirCounts = lyricsDirsByName[candidateName];
+      if (dirCounts == null || dirCounts.isEmpty) return false;
+      final candidateDirKey = DownloadIndex.dirKeyOf(candidate);
+      final aliasDirs = <String>[];
+      for (final dirEntry in dirCounts.entries) {
+        if (dirEntry.value <= 0) continue;
+        if (dirEntry.key == candidateDirKey) return true;
+        aliasDirs.add(dirEntry.key);
+      }
+      if (aliasDirs.isEmpty) return false;
+      return _index.matchesAnyCanonicalDir(
+        candidate,
+        aliasDirs,
+        dirCache: dirCache,
+      );
+    }
+
+    FutureOr<bool> isBatchProtectedLyricsPath(String candidate) {
+      // 同目录不同格式的音频可能共用一份歌词，清空时由最后一条记录清理。
+      ensureBatchIndex();
+      final candidateKey = DownloadIndex.pathKey(candidate);
+      if ((lyricsPathCounts[candidateKey] ?? 0) > 0) {
+        return true;
+      }
+      final active = _activeDownloadPaths();
+      if (active.isNotEmpty) {
+        final activeMatch = _index.matchesAnyPath(
+          candidate,
+          active.map(DownloadMetadataWriter.lyricsFilePath),
+          dirCache: dirCache,
+        );
+        if (activeMatch == true) return true;
+        if (activeMatch is Future<bool>) {
+          return activeMatch.then(
+            (matched) => matched ? true : matchesBatchLyricsAlias(candidate),
+          );
+        }
+      }
+      return matchesBatchLyricsAlias(candidate);
+    }
+
     try {
       for (final item in entries.entries) {
         final entry = item.value;
@@ -488,22 +607,59 @@ class DownloadController extends ChangeNotifier {
                   isProtected: (candidate) {
                     // 音频缺失也会返回成功，只有受管普通文件才会进入保护检查。
                     hadManagedAudio = true;
-                    final otherPaths = _index.scanEntries.values
-                        .where((other) => !identical(other, entry))
-                        .map((other) => other.filePath)
-                        .whereType<String>();
-                    return _index.matchesAnyPath(candidate, otherPaths);
+                    ensureBatchIndex();
+                    final candidateKey = DownloadIndex.pathKey(candidate);
+                    final selfKey = DownloadIndex.pathKey(path);
+                    final selfCount = candidateKey == selfKey ? 1 : 0;
+                    if ((audioPathCounts[candidateKey] ?? 0) > selfCount) {
+                      return true;
+                    }
+                    final candidateName = DownloadIndex.baseNameOf(candidate);
+                    final dirCounts = audioDirsByName[candidateName];
+                    if (dirCounts == null || dirCounts.isEmpty) return false;
+                    final candidateDirKey = DownloadIndex.dirKeyOf(candidate);
+                    final selfName = DownloadIndex.baseNameOf(path);
+                    final selfDirKey = DownloadIndex.dirKeyOf(path);
+                    final aliasDirs = <String>[];
+                    for (final dirEntry in dirCounts.entries) {
+                      var count = dirEntry.value;
+                      if (candidateName == selfName &&
+                          dirEntry.key == selfDirKey) {
+                        count -= 1;
+                      }
+                      if (count <= 0) continue;
+                      if (dirEntry.key == candidateDirKey) return true;
+                      aliasDirs.add(dirEntry.key);
+                    }
+                    if (aliasDirs.isEmpty) return false;
+                    return _index.matchesAnyCanonicalDir(
+                      candidate,
+                      aliasDirs,
+                      dirCache: dirCache,
+                    );
                   },
                 );
           if (!deleted) {
             retained++;
             continue;
           }
+          final revBefore = _index.filesRevision;
           _index.removeCompleted(item.key, entry);
+          if (indexedRevision == revBefore && path != null) {
+            removePathCount(audioPathCounts, audioDirsByName, path);
+            removePathCount(
+              lyricsPathCounts,
+              lyricsDirsByName,
+              DownloadMetadataWriter.lyricsFilePath(path),
+            );
+            indexedRevision = _index.filesRevision;
+          } else {
+            indexedRevision = -1;
+          }
           if (path != null && hadManagedAudio) {
             await _service.deleteManagedDownloadFile(
               DownloadMetadataWriter.lyricsFilePath(path),
-              isProtected: _isProtectedLyricsPath,
+              isProtected: isBatchProtectedLyricsPath,
             );
           }
         } catch (error) {
@@ -519,19 +675,6 @@ class DownloadController extends ChangeNotifier {
     }
     if (firstError != null) throw firstError;
     return retained;
-  }
-
-  FutureOr<bool> _isProtectedLyricsPath(String path) {
-    // 同目录不同格式的音频可能共用一份歌词，清空时由最后一条记录清理。
-    final remaining = _index.scanEntries.values
-        .map((entry) => entry.filePath)
-        .whereType<String>()
-        .followedBy(_index.discovered.keys)
-        .followedBy(_activeDownloadPaths());
-    return _index.matchesAnyPath(
-      path,
-      remaining.map(DownloadMetadataWriter.lyricsFilePath),
-    );
   }
 
   // ===== 播放缓存 =====
