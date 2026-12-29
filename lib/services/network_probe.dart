@@ -36,7 +36,7 @@ class NetworkProbe {
     try {
       kind = classify(await _connectivity.checkConnectivity());
     } catch (error) {
-      debugPrint('[KaMusic][network] probe failed: $error');
+      debugPrint('[KA Music][network] probe failed: $error');
       kind = QualityNetworkKind.unknown;
     }
     _cached = kind;

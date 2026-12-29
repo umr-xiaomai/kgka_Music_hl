@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/services/audio_route_monitor.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
@@ -480,6 +481,127 @@ void main() {
 
     test('matches：unknown 宽松一致', () {
       expect(_unknown.matches(_bluetooth), isTrue);
+    });
+  });
+
+  group('decide: 日志去重', () {
+    List<String> captureGateDecideLogs() {
+      final logs = <String>[];
+      final previous = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null && message.startsWith('[KA Music][gate] decide(')) {
+          logs.add(message);
+        }
+      };
+      addTearDown(() => debugPrint = previous);
+      return logs;
+    }
+
+    test('连续相同的 allow 决策只记录一次日志', () {
+      final logs = captureGateDecideLogs();
+      final guard = PlaybackGuard();
+
+      for (var i = 0; i < 5; i++) {
+        expect(
+          guard.decide(PlayOrigin.trackTransition, _bluetooth),
+          PlayDecision.allow,
+        );
+      }
+
+      expect(logs, hasLength(1));
+    });
+
+    test('origin、route 或焦点状态变化时重新记录 allow 日志', () {
+      final logs = captureGateDecideLogs();
+      final guard = PlaybackGuard();
+
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.allow,
+      );
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.allow,
+      );
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.allow);
+      // 再次连续相同 allow 不重复输出。
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.allow);
+
+      // 焦点状态变化后（ducked 下 trackTransition 仍 allow）重新记录。
+      guard.recordInterruptionBegin(
+        InterruptionPhase.ducked,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.allow,
+      );
+
+      // 焦点恢复后再次记录。
+      guard.recordInterruptionEnd();
+      expect(
+        guard.decide(PlayOrigin.trackTransition, _bluetooth),
+        PlayDecision.allow,
+      );
+
+      expect(logs, hasLength(5));
+    });
+
+    test('非 allow 决策每次都记录，恢复到 allow 后也会重新记录', () {
+      final logs = captureGateDecideLogs();
+      final guard = PlaybackGuard();
+
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.allow,
+      );
+
+      guard.recordPause(PauseCause.user, _bluetooth);
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.defer,
+      );
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.defer,
+      );
+
+      guard.recordInterruptionBegin(
+        InterruptionPhase.permanent,
+        wasPlaying: false,
+        currentRoute: _bluetooth,
+      );
+      expect(guard.decide(PlayOrigin.automatic, _bluetooth), PlayDecision.deny);
+      expect(guard.decide(PlayOrigin.automatic, _bluetooth), PlayDecision.deny);
+
+      guard.recordInterruptionEnd(permanentLossResolved: true);
+      guard.recordUserPlay();
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.allow,
+      );
+      // 紧接着重复相同 allow 折叠。
+      expect(
+        guard.decide(PlayOrigin.automatic, _bluetooth),
+        PlayDecision.allow,
+      );
+
+      expect(logs, hasLength(6));
+    });
+
+    test('状态发生切换并回到相同 allow 状态时重新记录日志', () {
+      final logs = captureGateDecideLogs();
+      final guard = PlaybackGuard();
+
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.allow);
+
+      // 中间未调用 decide，但经历了暂停与用户播放状态切换。
+      guard.recordPause(PauseCause.user, _speaker);
+      guard.recordUserPlay();
+
+      expect(guard.decide(PlayOrigin.automatic, _speaker), PlayDecision.allow);
+      expect(logs, hasLength(2));
     });
   });
 }
