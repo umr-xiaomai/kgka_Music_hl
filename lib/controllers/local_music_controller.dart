@@ -63,8 +63,6 @@ class LocalMusicController extends ChangeNotifier {
   List<Song> _downloadSongs = const [];
   final Map<String, _DesktopMetadataCacheEntry> _metadataIndex = {};
   final Map<String, String> _canonicalPathKeys = {};
-  Future<void>? _pendingDownloadPathResolution;
-  int _downloadResolveSerial = 0;
   int _lastScanMetadataReads = 0;
   int _lastScanCacheHits = 0;
 
@@ -119,39 +117,23 @@ class LocalMusicController extends ChangeNotifier {
     ];
     _mergeDesktopSongs();
     notifyListeners();
-    if (isDesktopMode) {
-      _scheduleResolveDownloadParents();
-    }
   }
 
   static final _pathSepRegExp = RegExp(r'[/\\]');
 
-  // 文件去重和排除规则共用后台解析的物理父目录，同目录下的新文件也遵守排除，
-  // 避免在 UI 线程执行同步符号链接 I/O。
+  // 文件去重和排除规则共用物理父目录缓存：桌面扫描在后台 isolate 批量预填充，
+  // 日常过滤、隐藏与合并直接命中缓存，仅对未缓存的新目录按需解析一次。
   final _resolvedParents = <String, String>{};
   final _excludedAliases = <String, String>{};
   final _inheritedAliases = <String, String>{};
 
-  bool _disposed = false;
-
-  String _lookupPhysicalFolder(String path) {
-    final direct = _resolvedParents[path];
-    if (direct != null) return direct;
-    // 若某个上级目录已解析过物理路径，直接按前缀推导，避免同步 I/O。
-    var probe = path;
-    while (true) {
-      final sep = probe.lastIndexOf(_pathSepRegExp);
-      if (sep <= 0) break;
-      final parent = probe.substring(0, sep);
-      final resolvedParent = _resolvedParents[parent];
-      if (resolvedParent != null) {
-        final suffix = path.substring(parent.length);
-        return '$resolvedParent$suffix';
-      }
-      probe = parent;
+  String _physicalFolder(String path) => _resolvedParents.putIfAbsent(path, () {
+    try {
+      return Directory(path).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path;
     }
-    return path;
-  }
+  });
 
   String _canonicalDesktopPathKey(String path) {
     final normalized = path.trim();
@@ -163,49 +145,14 @@ class LocalMusicController extends ChangeNotifier {
       final sep = normalized.lastIndexOf(_pathSepRegExp);
       final name = sep >= 0 ? normalized.substring(sep + 1) : normalized;
       final parentPath = File(normalized).parent.path;
-      final parentResolved = _lookupPhysicalFolder(parentPath);
+      final parentResolved = _physicalFolder(parentPath);
       final joined = '$parentResolved${Platform.pathSeparator}$name';
-      return fold ? joined.toLowerCase() : joined;
+      final result = fold ? joined.toLowerCase() : joined;
+      _canonicalPathKeys[normalized] = result;
+      return result;
     } catch (_) {
       return fold ? normalized.toLowerCase() : normalized;
     }
-  }
-
-  void _scheduleResolveDownloadParents() {
-    final parents = <String>{};
-    for (final song in _downloadSongs) {
-      final parent = File(song.id).parent.path;
-      if (!_resolvedParents.containsKey(parent)) {
-        parents.add(parent);
-      }
-    }
-    for (final excluded in _excludedFolders) {
-      final display = _folderDisplayNames[excluded] ?? excluded;
-      if (!_resolvedParents.containsKey(display)) {
-        parents.add(display);
-      }
-    }
-    if (parents.isEmpty) return;
-    final serial = ++_downloadResolveSerial;
-    final task =
-        Isolate.run(() => _resolvePhysicalDirectoriesIsolate(parents.toList()))
-            .then((resolved) {
-              if (_disposed || serial != _downloadResolveSerial) return;
-              var changed = false;
-              for (final entry in resolved.entries) {
-                if (_resolvedParents[entry.key] != entry.value) {
-                  _resolvedParents[entry.key] = entry.value;
-                  changed = true;
-                }
-              }
-              if (changed) {
-                _canonicalPathKeys.clear();
-                _mergeDesktopSongs();
-                notifyListeners();
-              }
-            })
-            .catchError((_) {});
-    _pendingDownloadPathResolution = task;
   }
 
   bool _preferDesktopAlias(String currentPath, String candidatePath) {
@@ -298,7 +245,6 @@ class LocalMusicController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _disposed = true;
     _downloads?.removeListener(_syncDownloads);
     super.dispose();
   }
@@ -438,7 +384,6 @@ class LocalMusicController extends ChangeNotifier {
     _syncDownloads();
     if (isDesktopMode) {
       await _initDesktopFolders();
-      await _pendingDownloadPathResolution;
       return;
     }
     await refreshPermission();
@@ -640,7 +585,7 @@ class LocalMusicController extends ChangeNotifier {
     _inheritedAliases.clear();
     if (_downloads != null && isDesktopMode && _excludedFolders.isNotEmpty) {
       String? physicalKey(String folder) => FolderFilter.normalizeFolderPath(
-        _lookupPhysicalFolder(_folderDisplayNames[folder] ?? folder),
+        _physicalFolder(_folderDisplayNames[folder] ?? folder),
       );
       final rules = {
         for (final folder in _excludedFolders) physicalKey(folder): folder,
@@ -755,7 +700,6 @@ class LocalMusicController extends ChangeNotifier {
       final refresh = _downloads?.rescanDownloads();
       final result = await _scanDesktopFolders();
       await refresh;
-      await _pendingDownloadPathResolution;
       return result != null && !result.isPartial && !downloadScanIncomplete;
     }
     if (_isScanning || !usesMediaStore || !_hasPermission) return false;
@@ -846,6 +790,8 @@ class LocalMusicController extends ChangeNotifier {
           _unavailableFolders = const [];
           _partialScan = false;
           _scanFailed = false;
+          _resolvedParents.clear();
+          _canonicalPathKeys.clear();
           _mergeDesktopSongs();
           notifyListeners();
           continue;
@@ -881,7 +827,10 @@ class LocalMusicController extends ChangeNotifier {
           }
           _lastScanMetadataReads = isolateResult.metadataReads;
           _lastScanCacheHits = isolateResult.cacheHits;
-          _resolvedParents.addAll(isolateResult.resolvedParents);
+          _resolvedParents
+            ..clear()
+            ..addAll(isolateResult.resolvedParents);
+          _canonicalPathKeys.clear();
           _metadataIndex
             ..clear()
             ..addAll(isolateResult.updatedIndex);
@@ -1067,18 +1016,6 @@ class _DesktopIsolateScanResult {
   final Map<String, String> resolvedParents;
   final int metadataReads;
   final int cacheHits;
-}
-
-Map<String, String> _resolvePhysicalDirectoriesIsolate(List<String> paths) {
-  final resolved = <String, String>{};
-  for (final path in paths) {
-    try {
-      resolved[path] = Directory(path).resolveSymbolicLinksSync();
-    } on FileSystemException {
-      resolved[path] = path;
-    }
-  }
-  return resolved;
 }
 
 bool _cachedCoverExists(String? coverUri) {
