@@ -23,7 +23,7 @@
 | `settings.auto_claim_vip_last_message`、`settings.auto_claim_vip_last_status`、`settings.auto_claim_vip_last_time` | String | 最近领取消息、状态名和 ISO 8601 时间，退出不清签到记录 |
 | `search_history` | JSON 数组 | [SearchHistoryService](../../lib/services/search_history_service.dart) 最近 20 个搜索词，支持单删与清空 |
 | `playback_history` | JSON 数组 | [PlaybackHistoryService](../../lib/services/playback_history_service.dart) 按歌曲 hash 忽略大小写去重，最多 500 首 |
-| `playback_stats` | JSON 对象 | [PlaybackStatsService](../../lib/services/playback_stats_service.dart) 次数、时长、排行、首次播放及预取和降档统计 |
+| `playback_stats` | JSON 对象 | [PlaybackStatsService](../../lib/services/playback_stats_service.dart) 次数、时长、按实体键统计的歌手/歌曲排行及 `artistLabels`/`songLabels` 展示名映射（兼容旧版直接以名称作键）、首次播放及预取和降档统计 |
 | `settings.show_hot_search` | 旧键 | [SearchUiSettings](../../lib/services/search_ui_settings.dart) 启动检查并移除，热搜固定开启 |
 
 ### 主题与布局（12 项）
@@ -102,7 +102,7 @@
 | `cache_playlist_<userId>_<id>`、`cache_album_<id>` | [歌单详情页](../../lib/ui/pages/playlist_detail_page.dart) | 详情含 `songs`、`complete` 和可选 `info`，24 小时，专辑优先取 `albumId`，缺失取 `id` |
 | `cache_playlist_<userId>_<id>_full`、`cache_album_<id>_full` | 歌单详情页 | 完整曲目 `songs`，24 小时，按已知曲数与歌曲标识核对 |
 | `cache_lyric_<hash>` | PlayerController | 在线歌词 `lines`，空结果也缓存 30 天 |
-| `cache_local_lyric_v1_<song.id>` | [LocalLyricsService](../../lib/services/local_lyrics_service.dart) | 本地路径作键后缀，保存 `signature`、`matchedHash`、`lines`。歌名、歌手、时长、文件大小及修改时间匹配即可复用非空歌词 |
+| `cache_local_lyric_v1_<song.id>` | [LocalLyricsService](../../lib/services/local_lyrics_service.dart) | 本地路径作键后缀，保存 `signature`、`matchedHash`、`empty`、`lines`。歌名、歌手、时长、文件大小及修改时间匹配即可复用非空歌词；无结果时写入受 TTL 限制的负缓存（网络异常/超时不写入） |
 
 `AuthController.playlistDetailCacheKey` 按当前账号生成歌单详情键，完整曲目沿用同一键加 `_full`。没有有效 UID 时，自建、喜欢等账号专属歌单跳过缓存，公开歌单使用 `cache_playlist_<id>`。专辑键不含账号。
 

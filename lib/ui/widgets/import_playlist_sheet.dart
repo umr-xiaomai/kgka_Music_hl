@@ -443,6 +443,14 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                           style: TextStyle(color: colors.error),
                         ),
                       ],
+                      if (result.skippedCount > 0) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '已跳过 ${result.skippedCount} 首无标题歌曲。',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -523,7 +531,8 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                   Text(
                     '新增 ${_progress.added} · 已存在 ${_progress.duplicates} · '
                     '未匹配 ${_progress.unmatched.length} · '
-                    '失败 ${_progress.failed.length}',
+                    '失败 ${_progress.failed.length}'
+                    '${_progress.unconfirmed.isNotEmpty ? ' · 待确认 ${_progress.unconfirmed.length}' : ''}',
                   ),
                   if (_busy && _cancelRequested)
                     const Text('可以先关闭，当前请求结束后会停止。'),
@@ -540,12 +549,31 @@ class _ImportPlaylistSheetState extends State<ImportPlaylistSheet> {
                           SelectableText(_progress.unmatched.join('\n')),
                         ],
                       ),
-                    if (_progress.failed.isNotEmpty)
+                    if (_progress.unconfirmed.isNotEmpty)
+                      ExpansionTile(
+                        title: const Text('结果待确认的歌曲（请核对歌单后再重试）'),
+                        children: [
+                          SelectableText(_progress.unconfirmed.join('\n')),
+                        ],
+                      ),
+                    if (_progress.failures.isNotEmpty ||
+                        _progress.failed.isNotEmpty)
                       ExpansionTile(
                         title: const Text('请求失败的歌曲（可重新导入）'),
-                        children: [SelectableText(_progress.failed.join('\n'))],
+                        children: [
+                          SelectableText(
+                            (_progress.failures.isNotEmpty
+                                    ? _progress.failures.map(
+                                        (f) => f.displayText,
+                                      )
+                                    : _progress.failed)
+                                .join('\n'),
+                          ),
+                        ],
                       ),
-                    if (_progress.failed.isNotEmpty || _stopped)
+                    if (_progress.failed.isNotEmpty ||
+                        _progress.unconfirmed.isNotEmpty ||
+                        _stopped)
                       TextButton(
                         onPressed: _import,
                         child: const Text('重新导入（跳过已有歌曲）'),

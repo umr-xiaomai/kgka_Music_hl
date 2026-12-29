@@ -19,15 +19,21 @@ class LocalLyricsService {
     required MusicApi api,
     CacheService? cache,
     Future<String?> Function(String)? embeddedLyricsReader,
+    Future<FileStat> Function(File)? fileStatReader,
+    Duration negativeCacheTtl = const Duration(hours: 24),
   }) : _api = api,
        _cache = cache,
        _embeddedLyricsReader =
            embeddedLyricsReader ??
-           ((path) => compute(readEmbeddedLyricsMetadata, path));
+           ((path) => compute(readEmbeddedLyricsMetadata, path)),
+       _fileStatReader = fileStatReader ?? ((file) => file.stat()),
+       _negativeCacheTtl = negativeCacheTtl;
 
   final MusicApi _api;
   final CacheService? _cache;
   final Future<String?> Function(String) _embeddedLyricsReader;
+  final Future<FileStat> Function(File) _fileStatReader;
+  final Duration _negativeCacheTtl;
   static const _requestTimeout = Duration(seconds: 10);
 
   Future<List<LyricLine>> load(Song song) async {
@@ -64,33 +70,71 @@ class LocalLyricsService {
 
     final cacheKey = 'cache_local_lyric_v1_${song.id}';
     // Replacing an audio file at the same path must invalidate its old match.
-    final stat = await file.stat();
+    // Guard file.stat() so unreadable/virtual paths fall back to metadata-only signature.
+    int? fileSize;
+    int? fileModifiedMs;
+    try {
+      final stat = await _fileStatReader(file);
+      if (stat.type != FileSystemEntityType.notFound) {
+        fileSize = stat.size;
+        fileModifiedMs = stat.modified.millisecondsSinceEpoch;
+      }
+    } catch (e) {
+      debugPrint('Could not stat local audio file: $e');
+    }
     final signature = jsonEncode([
       song.title,
       song.artist,
       song.duration?.inMilliseconds,
-      stat.size,
-      stat.modified.millisecondsSinceEpoch,
+      fileSize,
+      fileModifiedMs,
     ]);
     try {
-      final cached = await _cache?.read<List<LyricLine>>(
-        cacheKey,
-        decode: (json) => json['signature'] == signature
-            ? (json['lines'] as List? ?? const [])
+      final cached = await _cache
+          ?.read<
+            ({bool signatureMatches, bool isEmptyHit, List<LyricLine> lines})
+          >(
+            cacheKey,
+            ttl: _negativeCacheTtl,
+            decode: (json) {
+              if (json['signature'] != signature) {
+                return (
+                  signatureMatches: false,
+                  isEmptyHit: false,
+                  lines: const <LyricLine>[],
+                );
+              }
+              final lines = (json['lines'] as List? ?? const [])
                   .whereType<Map<String, dynamic>>()
                   .map(LyricLine.fromCache)
-                  .toList()
-            : const [],
-      );
-      // Local recordings do not change when a TTL expires. Keep usable lyrics
-      // available offline until the file changes or the user clears the cache.
-      if (cached != null && cached.data.isNotEmpty) return cached.data;
+                  .toList();
+              final isEmptyHit = json['empty'] == true && lines.isEmpty;
+              return (
+                signatureMatches: true,
+                isEmptyHit: isEmptyHit,
+                lines: lines,
+              );
+            },
+          );
+      if (cached != null && cached.data.signatureMatches) {
+        // Local recordings do not change when a TTL expires. Keep usable lyrics
+        // available offline until the file changes or the user clears the cache.
+        if (cached.data.lines.isNotEmpty) return cached.data.lines;
+        // Negative hits expire after _negativeCacheTtl so newly published lyrics
+        // can eventually be picked up without hammering the API on every play.
+        if (cached.data.isEmptyHit && !cached.isStale) {
+          return plainLyrics == null
+              ? const []
+              : [LyricLine(time: Duration.zero, text: plainLyrics)];
+        }
+      }
     } catch (e) {
       debugPrint('Could not read local lyric cache: $e');
     }
 
     final identity = LocalSongIdentity.fromSong(song);
     if (identity.isSearchable) {
+      var hadTransientError = false;
       try {
         final results = await _api
             .searchSongs(identity.query, pageSize: 20)
@@ -104,6 +148,7 @@ class LocalLyricsService {
               await _cache?.write(cacheKey, {
                 'signature': signature,
                 'matchedHash': candidate.hash,
+                'empty': false,
                 'lines': lines.map((line) => line.toCache()).toList(),
               });
             } catch (e) {
@@ -111,7 +156,19 @@ class LocalLyricsService {
             }
             return lines;
           } catch (e) {
+            hadTransientError = true;
             debugPrint('Could not fetch matched lyrics: $e');
+          }
+        }
+        if (!hadTransientError) {
+          try {
+            await _cache?.write(cacheKey, {
+              'signature': signature,
+              'empty': true,
+              'lines': const <Map<String, dynamic>>[],
+            });
+          } catch (e) {
+            debugPrint('Could not cache empty lyric match: $e');
           }
         }
       } catch (e) {

@@ -7,6 +7,7 @@ import '../design_tokens.dart';
 import '../widgets/app_section.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../widgets/artwork.dart';
+import '../widgets/clickable_artist_text.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
 import '../widgets/favorite_button.dart';
@@ -20,7 +21,6 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
-import 'artist_detail_page.dart';
 
 /// 排行榜页面。
 ///
@@ -230,26 +230,12 @@ class _RankPageState extends State<RankPage> {
   }
 
   void _openArtist(Song song) {
-    if (song.source != SongSource.kugou) {
-      Toast.info(
-        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
-      );
-      return;
-    }
-    final artist = song.artists.firstWhere(
-      (item) => item.name.isNotEmpty,
-      orElse: () => const ArtistRef(id: '', name: ''),
-    );
-    if (artist.name.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ArtistDetailPage(
-          api: widget.api,
-          auth: widget.auth,
-          artist: artist,
-          player: widget.player,
-        ),
-      ),
+    openArtistDetail(
+      context: context,
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      song: song,
     );
   }
 

@@ -1543,7 +1543,10 @@ void main() {
       final historyBefore = await historyService.getHistory();
       expect(historyBefore.any((e) => e.hash == songNext.hash), isFalse);
       final statsBefore = await statsService.getStats();
-      expect(statsBefore.songPlayCount[songNext.title], isNull);
+      expect(
+        statsBefore.songPlayCount[PlaybackStatsService.songKeyFor(songNext)],
+        isNull,
+      );
 
       // 真正自然切歌到 songNext 后，才消费 pendingSongs 并更新媒体信息/历史/统计
       final revision = PlaybackHistoryService.revision.value;
@@ -1562,7 +1565,10 @@ void main() {
       final historyAfter = await historyService.getHistory();
       expect(historyAfter.any((e) => e.hash == songNext.hash), isTrue);
       final statsAfter = await statsService.getStats();
-      expect(statsAfter.songPlayCount[songNext.title], 1);
+      expect(
+        statsAfter.songPlayCount[PlaybackStatsService.songKeyFor(songNext)],
+        1,
+      );
     });
 
     test('12. 播放器销毁后关闭本地代理、取消在途任务且无遗留资源', () async {

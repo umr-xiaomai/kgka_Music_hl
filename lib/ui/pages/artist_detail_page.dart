@@ -34,6 +34,51 @@ class ArtistDetailPage extends StatefulWidget {
   final ArtistRef artist;
   final PlayerController player;
 
+  /// 按歌手名解析酷狗歌手 ID：优先 `/search/author` 精确匹配（忽略首尾空白与大小写），
+  /// 其次取热度最高候选，最后兜底 `/search` 歌曲搜索。
+  static Future<String> resolveArtistId(MusicApi api, String rawName) async {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return '';
+    final targetName = trimmed.toLowerCase();
+
+    try {
+      final authors = await api.searchAuthors(trimmed);
+      if (authors.isNotEmpty) {
+        SearchArtistItem? exactBest;
+        SearchArtistItem? highestHeat;
+        for (final author in authors) {
+          if (author.id.isEmpty) continue;
+          if (author.name.trim().toLowerCase() == targetName) {
+            if (exactBest == null ||
+                (author.heat ?? -1) > (exactBest.heat ?? -1)) {
+              exactBest = author;
+            }
+          }
+          if (highestHeat == null ||
+              (author.heat ?? -1) > (highestHeat.heat ?? -1)) {
+            highestHeat = author;
+          }
+        }
+        if (exactBest != null) return exactBest.id;
+        if (highestHeat != null) return highestHeat.id;
+      }
+    } catch (_) {
+      // `/search/author` 不可用时继续尝试歌曲搜索兜底。
+    }
+
+    final searchResults = await api.searchSongs(trimmed, pageSize: 10);
+    String? substringFallback;
+    for (final song in searchResults) {
+      for (final a in song.artists) {
+        if (a.id.isEmpty) continue;
+        final normalized = a.name.trim().toLowerCase();
+        if (normalized == targetName) return a.id;
+        substringFallback ??= normalized.contains(targetName) ? a.id : null;
+      }
+    }
+    return substringFallback ?? '';
+  }
+
   @override
   State<ArtistDetailPage> createState() => _ArtistDetailPageState();
 }
@@ -91,23 +136,11 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       var artistId = widget.artist.id;
 
       // If no ID (e.g. from search results), try to find it by name
-      if (artistId.isEmpty && widget.artist.name.isNotEmpty) {
-        final targetName = widget.artist.name.toLowerCase();
-
-        // Try 1: search songs and match artist name
-        final searchResults = await widget.api.searchSongs(
+      if (artistId.isEmpty && widget.artist.name.trim().isNotEmpty) {
+        artistId = await ArtistDetailPage.resolveArtistId(
+          widget.api,
           widget.artist.name,
-          pageSize: 10,
         );
-        for (final song in searchResults) {
-          for (final a in song.artists) {
-            if (a.id.isNotEmpty && a.name.toLowerCase().contains(targetName)) {
-              artistId = a.id;
-              break;
-            }
-          }
-          if (artistId.isNotEmpty) break;
-        }
       }
 
       if (artistId.isEmpty) {

@@ -61,12 +61,22 @@ class LocalMusicController extends ChangeNotifier {
   bool _downloadScanIncomplete = false;
   List<Song> _folderSongs = const [];
   List<Song> _downloadSongs = const [];
+  final Map<String, _DesktopMetadataCacheEntry> _metadataIndex = {};
+  final Map<String, String> _canonicalPathKeys = {};
+  int _lastScanMetadataReads = 0;
+  int _lastScanCacheHits = 0;
 
   bool get followsDownloads => _downloads != null;
   bool get downloadScanIncomplete => _downloadScanIncomplete;
 
-  // 复用已下载页的文件快照。使用路径作为本地身份，不把歌曲的远端
-  // 标识或移除下载的权限带进本地音乐，也不把自动来源写入手选目录。
+  @visibleForTesting
+  int get lastScanMetadataReads => _lastScanMetadataReads;
+
+  @visibleForTesting
+  int get lastScanCacheHits => _lastScanCacheHits;
+
+  // 复用已下载页的文件快照。使用路径作为本地身份，保留下载来源的线上元数据
+  // 以便合并去重与展示，但不改变本地播放身份或把自动来源写入手选目录。
   void _syncDownloads() {
     final downloads = _downloads;
     if (downloads == null || !_filtersLoaded) return;
@@ -88,11 +98,19 @@ class LocalMusicController extends ChangeNotifier {
               ? entry.song
               : Song(
                   id: entry.filePath!,
-                  hash: entry.filePath!,
+                  hash: entry.song.hash.isNotEmpty
+                      ? entry.song.hash
+                      : entry.filePath!,
+                  highHash: entry.song.highHash,
+                  losslessHash: entry.song.losslessHash,
                   source: SongSource.local,
                   title: entry.song.title,
                   artist: entry.song.artist,
+                  artists: entry.song.artists,
+                  albumId: entry.song.albumId,
+                  albumAudioId: entry.song.albumAudioId,
                   albumName: entry.song.albumName,
+                  releaseDate: entry.song.releaseDate,
                   coverUrl: entry.song.coverUrl,
                   duration: entry.song.duration,
                 ),
@@ -103,7 +121,8 @@ class LocalMusicController extends ChangeNotifier {
 
   static final _pathSepRegExp = RegExp(r'[/\\]');
 
-  // 文件去重和排除规则共用本次扫描的物理父目录，同目录下的新文件也遵守排除。
+  // 文件去重和排除规则共用物理父目录缓存：桌面扫描在后台 isolate 批量预填充，
+  // 日常过滤、隐藏与合并直接命中缓存，仅对未缓存的新目录按需解析一次。
   final _resolvedParents = <String, String>{};
   final _excludedAliases = <String, String>{};
   final _inheritedAliases = <String, String>{};
@@ -119,6 +138,8 @@ class LocalMusicController extends ChangeNotifier {
   String _canonicalDesktopPathKey(String path) {
     final normalized = path.trim();
     if (normalized.isEmpty) return normalized;
+    final cached = _canonicalPathKeys[normalized];
+    if (cached != null) return cached;
     final fold = Platform.isWindows || Platform.isMacOS;
     try {
       final sep = normalized.lastIndexOf(_pathSepRegExp);
@@ -126,7 +147,9 @@ class LocalMusicController extends ChangeNotifier {
       final parentPath = File(normalized).parent.path;
       final parentResolved = _physicalFolder(parentPath);
       final joined = '$parentResolved${Platform.pathSeparator}$name';
-      return fold ? joined.toLowerCase() : joined;
+      final result = fold ? joined.toLowerCase() : joined;
+      _canonicalPathKeys[normalized] = result;
+      return result;
     } catch (_) {
       return fold ? normalized.toLowerCase() : normalized;
     }
@@ -146,8 +169,48 @@ class LocalMusicController extends ChangeNotifier {
         !_folderDisplayNames.containsKey(current);
   }
 
+  Song _mergeDesktopCollision(
+    Song existing,
+    Song incoming, {
+    required bool useIncomingPath,
+  }) {
+    final primary = useIncomingPath ? incoming : existing;
+    final secondary = useIncomingPath ? existing : incoming;
+    // 下载记录保留线上 hash 与元数据，文件夹扫描补充本地内嵌封面等标签。
+    final existingHasProvenance = existing.hash != existing.id;
+    final incomingHasProvenance = incoming.hash != incoming.id;
+    final provenance = existingHasProvenance
+        ? existing
+        : (incomingHasProvenance ? incoming : primary);
+    final preservedHash = provenance.hash.isNotEmpty
+        ? provenance.hash
+        : primary.id;
+    final mergedArtists = provenance.artists.isNotEmpty
+        ? provenance.artists
+        : secondary.artists;
+    final mergedCover =
+        (primary.coverUrl != null && primary.coverUrl!.isNotEmpty)
+        ? primary.coverUrl
+        : secondary.coverUrl;
+    return Song(
+      id: primary.id,
+      hash: preservedHash,
+      highHash: provenance.highHash ?? secondary.highHash,
+      losslessHash: provenance.losslessHash ?? secondary.losslessHash,
+      albumId: provenance.albumId ?? secondary.albumId,
+      albumAudioId: provenance.albumAudioId ?? secondary.albumAudioId,
+      albumName: primary.albumName ?? secondary.albumName,
+      title: primary.title.isNotEmpty ? primary.title : secondary.title,
+      artist: primary.artist.isNotEmpty ? primary.artist : secondary.artist,
+      artists: mergedArtists,
+      coverUrl: mergedCover,
+      duration: primary.duration ?? secondary.duration,
+      releaseDate: provenance.releaseDate ?? secondary.releaseDate,
+      source: SongSource.local,
+    );
+  }
+
   void _mergeDesktopSongs() {
-    _resolvedParents.clear();
     _excludedAliases.clear();
     _inheritedAliases.clear();
     if (_downloads == null) {
@@ -157,11 +220,17 @@ class LocalMusicController extends ChangeNotifier {
       for (final song in _downloadSongs.followedBy(_folderSongs)) {
         final key = _canonicalDesktopPathKey(song.id);
         final existing = byPath[key];
-        // 路径相同时仍可用手选扫描的封面等信息。
-        if (existing == null ||
-            existing.id == song.id ||
-            _preferDesktopAlias(existing.id, song.id)) {
+        if (existing == null) {
           byPath[key] = song;
+        } else {
+          final useIncomingPath =
+              existing.id == song.id ||
+              _preferDesktopAlias(existing.id, song.id);
+          byPath[key] = _mergeDesktopCollision(
+            existing,
+            song,
+            useIncomingPath: useIncomingPath,
+          );
         }
       }
       _rawSongs = byPath.values.toList()
@@ -207,6 +276,7 @@ class LocalMusicController extends ChangeNotifier {
     '.ogg',
     '.aac',
     '.opus',
+    '.ape',
   };
 
   final List<String>? _desktopDefaultRootsOverride;
@@ -439,7 +509,7 @@ class LocalMusicController extends ChangeNotifier {
       isDesktopMode ? _canonicalDesktopPathKey(path) : path.trim();
 
   /// 只持久化本地身份的路径，不改扫描源、下载记录和播放队列。
-  Future<int> hideTracks(Iterable<Song> songs) {
+  Future<int> hideTracks(Iterable<Song> songs) async {
     final paths = {
       for (final song in songs)
         if (song.source == SongSource.local && song.id.trim().isNotEmpty)
@@ -720,6 +790,8 @@ class LocalMusicController extends ChangeNotifier {
           _unavailableFolders = const [];
           _partialScan = false;
           _scanFailed = false;
+          _resolvedParents.clear();
+          _canonicalPathKeys.clear();
           _mergeDesktopSongs();
           notifyListeners();
           continue;
@@ -742,8 +814,31 @@ class LocalMusicController extends ChangeNotifier {
         } else {
           final isolateResult = await compute(
             _scanDesktopAudioIsolate,
-            _DesktopScanRequest(roots: roots, coverCacheDir: coverCacheDir),
+            _DesktopScanRequest(
+              roots: roots,
+              coverCacheDir: coverCacheDir,
+              metadataIndex: Map<String, _DesktopMetadataCacheEntry>.of(
+                _metadataIndex,
+              ),
+            ),
           );
+          if (runSerial != _scanSerial) {
+            continue;
+          }
+          _lastScanMetadataReads = isolateResult.metadataReads;
+          _lastScanCacheHits = isolateResult.cacheHits;
+          _resolvedParents
+            ..clear()
+            ..addAll(isolateResult.resolvedParents);
+          _canonicalPathKeys.clear();
+          _metadataIndex
+            ..clear()
+            ..addAll(isolateResult.updatedIndex);
+          for (final rec in isolateResult.songs) {
+            if (rec.canonicalPathKey != null) {
+              _canonicalPathKeys[rec.filePath] = rec.canonicalPathKey!;
+            }
+          }
           result = DesktopLocalScanResult(
             songs: [
               for (final rec in isolateResult.songs)
@@ -849,11 +944,38 @@ class LocalMusicController extends ChangeNotifier {
   }
 }
 
+class _DesktopMetadataCacheEntry {
+  const _DesktopMetadataCacheEntry({
+    required this.filePath,
+    required this.mtimeMs,
+    required this.size,
+    required this.title,
+    required this.artist,
+    this.albumName,
+    this.durationMs,
+    this.coverUri,
+  });
+
+  final String filePath;
+  final int mtimeMs;
+  final int size;
+  final String title;
+  final String artist;
+  final String? albumName;
+  final int? durationMs;
+  final String? coverUri;
+}
+
 class _DesktopScanRequest {
-  const _DesktopScanRequest({required this.roots, required this.coverCacheDir});
+  const _DesktopScanRequest({
+    required this.roots,
+    required this.coverCacheDir,
+    this.metadataIndex = const {},
+  });
 
   final List<String> roots;
   final String? coverCacheDir;
+  final Map<String, _DesktopMetadataCacheEntry> metadataIndex;
 }
 
 class _DesktopScannedSong {
@@ -864,6 +986,7 @@ class _DesktopScannedSong {
     this.albumName,
     this.durationMs,
     this.coverUri,
+    this.canonicalPathKey,
   });
 
   final String filePath;
@@ -872,6 +995,7 @@ class _DesktopScannedSong {
   final String? albumName;
   final int? durationMs;
   final String? coverUri;
+  final String? canonicalPathKey;
 }
 
 class _DesktopIsolateScanResult {
@@ -879,18 +1003,41 @@ class _DesktopIsolateScanResult {
     required this.songs,
     required this.unavailableFolders,
     required this.hadErrors,
+    this.updatedIndex = const {},
+    this.resolvedParents = const {},
+    this.metadataReads = 0,
+    this.cacheHits = 0,
   });
 
   final List<_DesktopScannedSong> songs;
   final List<String> unavailableFolders;
   final bool hadErrors;
+  final Map<String, _DesktopMetadataCacheEntry> updatedIndex;
+  final Map<String, String> resolvedParents;
+  final int metadataReads;
+  final int cacheHits;
+}
+
+bool _cachedCoverExists(String? coverUri) {
+  if (coverUri == null || coverUri.isEmpty) return true;
+  if (!coverUri.startsWith('file://')) return true;
+  try {
+    return File.fromUri(Uri.parse(coverUri)).existsSync();
+  } catch (_) {
+    return false;
+  }
 }
 
 _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
   final results = <_DesktopScannedSong>[];
   final unavailableFolders = <String>[];
+  final updatedIndex = <String, _DesktopMetadataCacheEntry>{};
+  final resolvedParents = <String, String>{};
   var hadErrors = false;
+  var metadataReads = 0;
+  var cacheHits = 0;
   final visitedDirectories = <String>{};
+  final foldCase = Platform.isWindows || Platform.isMacOS;
   Directory? coverDir;
   if (req.coverCacheDir != null && req.coverCacheDir!.isNotEmpty) {
     final dir = Directory(req.coverCacheDir!);
@@ -914,13 +1061,14 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
     while (stack.isNotEmpty) {
       final currentDir = stack.removeLast();
       List<FileSystemEntity> entries;
+      String physical;
       try {
         // 父目录别名和 Windows 目录联接可能指向同一个目录。
         // 仅按物理目录去重，曲目和排除规则沿用首次扫描的路径。
-        final physical = currentDir.resolveSymbolicLinksSync();
-        final key = (Platform.isWindows || Platform.isMacOS)
-            ? physical.toLowerCase()
-            : physical;
+        physical = currentDir.resolveSymbolicLinksSync();
+        resolvedParents[currentDir.path] = physical;
+        resolvedParents[currentDir.absolute.path] = physical;
+        final key = foldCase ? physical.toLowerCase() : physical;
         if (visitedDirectories.contains(key)) continue;
         entries = currentDir.listSync(recursive: false, followLinks: false);
         visitedDirectories.add(key);
@@ -951,6 +1099,42 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
         if (!LocalMusicController._supportedExtensions.contains(ext)) continue;
 
         final filePath = entity.absolute.path;
+        final joinedCanonical = '$physical${Platform.pathSeparator}$fileName';
+        final canonicalPathKey = foldCase
+            ? joinedCanonical.toLowerCase()
+            : joinedCanonical;
+
+        FileStat? stat;
+        try {
+          stat = entity.statSync();
+        } catch (_) {
+          stat = null;
+        }
+        final mtimeMs = stat?.modified.millisecondsSinceEpoch;
+        final size = stat?.size;
+
+        final cached = req.metadataIndex[filePath];
+        if (cached != null &&
+            mtimeMs != null &&
+            size != null &&
+            cached.mtimeMs == mtimeMs &&
+            cached.size == size &&
+            _cachedCoverExists(cached.coverUri)) {
+          cacheHits++;
+          updatedIndex[filePath] = cached;
+          results.add(
+            _DesktopScannedSong(
+              filePath: filePath,
+              title: cached.title,
+              artist: cached.artist,
+              albumName: cached.albumName,
+              durationMs: cached.durationMs,
+              coverUri: cached.coverUri,
+              canonicalPathKey: canonicalPathKey,
+            ),
+          );
+          continue;
+        }
 
         String title = _fallbackTitleFromFileName(fileName);
         String artist = '未知艺人';
@@ -965,6 +1149,7 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
           title = title.substring(dashIdx + 3).trim();
         }
 
+        metadataReads++;
         try {
           final meta = readMetadata(entity, getImage: coverDir != null);
           if (meta.title != null && meta.title!.trim().isNotEmpty) {
@@ -989,6 +1174,19 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
           // 某些音频文件缺少标准标签，保留文件名兜底信息即可。
         }
 
+        if (mtimeMs != null && size != null) {
+          updatedIndex[filePath] = _DesktopMetadataCacheEntry(
+            filePath: filePath,
+            mtimeMs: mtimeMs,
+            size: size,
+            title: title,
+            artist: artist,
+            albumName: albumName,
+            durationMs: durationMs,
+            coverUri: coverUri,
+          );
+        }
+
         results.add(
           _DesktopScannedSong(
             filePath: filePath,
@@ -997,6 +1195,7 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
             albumName: albumName,
             durationMs: durationMs,
             coverUri: coverUri,
+            canonicalPathKey: canonicalPathKey,
           ),
         );
       }
@@ -1010,6 +1209,10 @@ _DesktopIsolateScanResult _scanDesktopAudioIsolate(_DesktopScanRequest req) {
     songs: results,
     unavailableFolders: unavailableFolders,
     hadErrors: hadErrors,
+    updatedIndex: updatedIndex,
+    resolvedParents: resolvedParents,
+    metadataReads: metadataReads,
+    cacheHits: cacheHits,
   );
 }
 

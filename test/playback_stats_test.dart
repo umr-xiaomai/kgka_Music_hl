@@ -423,4 +423,124 @@ void main() {
     expect(history.first.hash.toLowerCase(), 'abcdef');
     expect(history.last.hash.toLowerCase(), '123456');
   });
+
+  group('PlaybackStats 实体键与展示标签', () {
+    test('同名不同歌手的歌曲按实体键分别统计并保留可读标签', () async {
+      final service = PlaybackStatsService();
+      const s1 = Song(
+        id: '1',
+        hash: 'HASH_A',
+        title: '晴天',
+        artist: '周杰伦',
+        source: SongSource.kugou,
+      );
+      const s2 = Song(
+        id: '2',
+        hash: 'HASH_B',
+        title: '晴天',
+        artist: '翻唱歌手',
+        source: SongSource.kugou,
+      );
+
+      await service.recordPlay(s1);
+      await service.recordPlay(s1);
+      await service.recordPlay(s2);
+
+      final stats = await service.getStats();
+      expect(stats.totalPlays, 3);
+      expect(stats.songPlayCount.length, 2);
+      expect(stats.songPlayCount['kugou:hash_a'], 2);
+      expect(stats.songPlayCount['kugou:hash_b'], 1);
+      expect(stats.songLabelFor('kugou:hash_a'), '晴天 - 周杰伦');
+      expect(stats.songLabelFor('kugou:hash_b'), '晴天 - 翻唱歌手');
+    });
+
+    test('合唱歌曲按 artists ID 或分隔符分别计入每位歌手', () async {
+      final service = PlaybackStatsService();
+      const duetWithIds = Song(
+        id: '10',
+        hash: 'H10',
+        title: '珊瑚海',
+        artist: '周杰伦、梁心颐',
+        artists: [
+          ArtistRef(id: '101', name: '周杰伦'),
+          ArtistRef(id: '102', name: '梁心颐'),
+        ],
+      );
+      const duetByText = Song(
+        id: '11',
+        hash: 'H11',
+        title: '合唱曲',
+        artist: '歌手甲, 歌手乙 / 歌手丙',
+      );
+
+      await service.recordPlay(duetWithIds);
+      await service.recordPlay(duetByText);
+
+      final stats = await service.getStats();
+      expect(stats.artistPlayCount['id:101'], 1);
+      expect(stats.artistPlayCount['id:102'], 1);
+      expect(stats.artistLabelFor('id:101'), '周杰伦');
+      expect(stats.artistLabelFor('id:102'), '梁心颐');
+
+      expect(stats.artistPlayCount['name:歌手甲'], 1);
+      expect(stats.artistPlayCount['name:歌手乙'], 1);
+      expect(stats.artistPlayCount['name:歌手丙'], 1);
+      expect(stats.artistLabelFor('name:歌手甲'), '歌手甲');
+      expect(stats.artistLabelFor('name:歌手乙'), '歌手乙');
+      expect(stats.artistLabelFor('name:歌手丙'), '歌手丙');
+    });
+
+    test('兼容旧版无标签映射的 playback_stats JSON', () {
+      final legacy = PlaybackStats.fromJson({
+        'totalPlays': 5,
+        'totalListenSeconds': 120,
+        'artistPlayCount': {'旧歌手': 3},
+        'songPlayCount': {'旧歌名': 2},
+      });
+
+      expect(legacy.totalPlays, 5);
+      expect(legacy.artistPlayCount['旧歌手'], 3);
+      expect(legacy.songPlayCount['旧歌名'], 2);
+      expect(legacy.artistLabelFor('旧歌手'), '旧歌手');
+      expect(legacy.songLabelFor('旧歌名'), '旧歌名');
+    });
+
+    testWidgets('PlaybackStatsPage 渲染可读歌名与歌手名而非内部实体键', (tester) async {
+      final statsService = PlaybackStatsService();
+      await statsService.recordPlay(
+        const Song(
+          id: '10',
+          hash: 'H_RENDER',
+          title: '稻香',
+          artist: '周杰伦',
+          artists: [ArtistRef(id: '9001', name: '周杰伦')],
+        ),
+      );
+      final client = ApiClient(
+        client: MockClient(
+          (_) async => jsonResponse({'status': 1, 'data': {}}),
+        ),
+      );
+      addTearDown(client.close);
+      final rig = PlaybackRig(MusicApi(client));
+      try {
+        await rig.player.settingsRestored;
+        await tester.pumpWidget(
+          MaterialApp(home: PlaybackStatsPage(player: rig.player)),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(find.text('周杰伦'), 200);
+        expect(find.text('周杰伦'), findsOneWidget);
+        expect(find.text('id:9001'), findsNothing);
+
+        await tester.scrollUntilVisible(find.text('稻香 - 周杰伦'), 200);
+        expect(find.text('稻香 - 周杰伦'), findsOneWidget);
+        expect(find.text('kugou:h_render'), findsNothing);
+      } finally {
+        await rig.dispose();
+      }
+    });
+  });
 }

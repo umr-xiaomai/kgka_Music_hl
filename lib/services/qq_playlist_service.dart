@@ -121,6 +121,7 @@ class QqPlaylistService {
     final seen = <String>{};
     var offset = 0;
     var total = 0;
+    var skippedCount = 0;
     var name = 'QQ 音乐歌单';
 
     bool processPage(
@@ -135,12 +136,18 @@ class QqPlaylistService {
         final songId = asString(song['mid'] ?? song['id']);
         if (songId != null && !seen.add(songId)) continue;
         newItems++;
-        final title = asString(song['name'] ?? song['title']);
-        if (title == null) continue;
+        final title = asString(song['name'] ?? song['title'])?.trim();
+        if (title == null || title.isEmpty) {
+          skippedCount++;
+          continue;
+        }
         final artist = asList(song['singer'])
             .map((s) => asString(asMap(s)['name']))
             .whereType<String>()
             .join(' / ');
+        final album =
+            asString(asMap(song['album'])['name']) ??
+            asString(song['albumname']);
         final seconds = asInt(song['interval']);
         tracks.add(
           ExternalPlaylistTrack(
@@ -149,6 +156,8 @@ class QqPlaylistService {
             duration: seconds == null || seconds <= 0
                 ? null
                 : Duration(seconds: seconds),
+            sourceId: songId,
+            album: album,
           ),
         );
       }
@@ -168,6 +177,7 @@ class QqPlaylistService {
       songNames: tracks.map((track) => track.title).toList(),
       tracks: tracks,
       totalSongCount: total,
+      skippedCount: skippedCount,
     );
 
     final firstPage = await _fetchPage(id, 0);
