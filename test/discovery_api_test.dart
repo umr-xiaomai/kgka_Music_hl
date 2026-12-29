@@ -172,9 +172,56 @@ void main() {
       expect(module.label, '催眠/纯音/雨声');
       expect(module.title, '助眠专区');
       expect(module.backgroundColor, '#256688');
+      expect(module.pic, 'http://cdn.kugou.com/p.jpg');
+      expect(module.bgPic, isNull);
+      expect(module.posterUrl, 'http://cdn.kugou.com/p.jpg');
       expect(module.tags.length, 1);
       expect(module.tags.single.tagId, '42907');
       expect(module.tags.single.name, '快速入睡');
+    });
+
+    test('解析 bg_pic 且 posterUrl 优先使用 bgPic 并在缺失时回退 pic', () {
+      final withBoth = SceneModule.fromJson({
+        'scene_id': 1,
+        'label': '催眠/纯音/雨声',
+        'pic': 'http://cdn.kugou.com/icon.png',
+        'bg_pic': 'http://cdn.kugou.com/bg_720x470.jpg',
+        'music_tag': {'module_id': 595, 'module_extra': []},
+      });
+      expect(withBoth.pic, 'http://cdn.kugou.com/icon.png');
+      expect(withBoth.bgPic, 'http://cdn.kugou.com/bg_720x470.jpg');
+      expect(withBoth.posterUrl, 'http://cdn.kugou.com/bg_720x470.jpg');
+
+      final onlyBgPic = SceneModule.fromJson({
+        'scene_id': 2,
+        'label': '心情专区',
+        'pic': '',
+        'bg_pic': 'http://cdn.kugou.com/mood_bg.jpg',
+        'music_tag': {'module_id': 601, 'module_extra': []},
+      });
+      expect(onlyBgPic.bgPic, 'http://cdn.kugou.com/mood_bg.jpg');
+      expect(onlyBgPic.pic, 'http://cdn.kugou.com/mood_bg.jpg');
+      expect(onlyBgPic.posterUrl, 'http://cdn.kugou.com/mood_bg.jpg');
+
+      final onlyPic = SceneModule.fromJson({
+        'scene_id': 3,
+        'label': '助眠专区',
+        'pic': 'http://cdn.kugou.com/only_pic.png',
+        'bg_pic': '',
+        'music_tag': {'module_id': 602, 'module_extra': []},
+      });
+      expect(onlyPic.bgPic, isNull);
+      expect(onlyPic.pic, 'http://cdn.kugou.com/only_pic.png');
+      expect(onlyPic.posterUrl, 'http://cdn.kugou.com/only_pic.png');
+
+      final neither = SceneModule.fromJson({
+        'scene_id': 4,
+        'label': '无图专区',
+        'music_tag': {'module_id': 603, 'module_extra': []},
+      });
+      expect(neither.bgPic, isNull);
+      expect(neither.pic, isNull);
+      expect(neither.posterUrl, isNull);
     });
   });
 

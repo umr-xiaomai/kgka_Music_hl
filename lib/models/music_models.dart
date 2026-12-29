@@ -3371,6 +3371,7 @@ class SceneModule {
     this.intro,
     this.icon,
     this.pic,
+    this.bgPic,
     this.backgroundColor,
     this.tags = const [],
   });
@@ -3385,15 +3386,27 @@ class SceneModule {
   final String? icon;
   final String? pic;
 
+  /// 场景横版全出血海报图（`bg_pic`，约 720×470 / 1.53:1）。
+  final String? bgPic;
+
   /// 模块主色（接口给的十六进制字符串，可能缺失或非法）。
   final String? backgroundColor;
 
   final List<SceneTag> tags;
 
+  /// 首页场景卡片优先使用横版全出血海报 `bg_pic`，缺失时回退 `pic`。
+  String? get posterUrl {
+    final bg = bgPic?.trim();
+    if (bg != null && bg.isNotEmpty) return bg;
+    final fallback = pic?.trim();
+    return fallback != null && fallback.isNotEmpty ? fallback : null;
+  }
+
   factory SceneModule.fromJson(Map<String, dynamic> json) {
     final musicTag = asMap(json['music_tag']);
     final moduleId =
         asString(musicTag['module_id']) ?? asString(json['scene_id']) ?? '';
+    final bgPic = _firstUrl(json['bg_pic']);
     return SceneModule(
       id: moduleId,
       label:
@@ -3404,7 +3417,8 @@ class SceneModule {
       title: asString(json['title']),
       intro: asString(json['intro']),
       icon: _firstUrl(json['icon']),
-      pic: _firstUrl(json['pic']) ?? _firstUrl(json['bg_pic']),
+      pic: _firstUrl(json['pic']) ?? bgPic,
+      bgPic: bgPic,
       backgroundColor: asString(json['color']),
       tags: asList(musicTag['module_extra'])
           .whereType<Map>()
