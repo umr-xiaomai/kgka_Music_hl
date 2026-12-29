@@ -33,8 +33,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     super.awakeFromNib()
   }
 
+  override func zoom(_ sender: Any?) {
+    MacOSPlatformBridge.shared.beginWindowZoom()
+    super.zoom(sender)
+  }
+
+  override func performZoom(_ sender: Any?) {
+    MacOSPlatformBridge.shared.beginWindowZoom()
+    super.performZoom(sender)
+  }
+
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     MacOSPlatformBridge.shared.stopSongRecognition()
+    MacOSPlatformBridge.shared.resetWindowResizeState(notifyFlutter: true)
     // 原生全屏窗口直接 orderOut 会留下纯黑幽灵 Space，先退出全屏再隐藏。
     if sender.styleMask.contains(.fullScreen) {
       hideAfterExitingFullScreen = true
@@ -50,6 +61,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     MacOSPlatformBridge.shared.stopSongRecognition()
+    MacOSPlatformBridge.shared.resetWindowResizeState(notifyFlutter: true)
+  }
+
+  func windowWillStartLiveResize(_ notification: Notification) {
+    MacOSPlatformBridge.shared.handleWindowWillStartLiveResize()
+  }
+
+  func windowDidEndLiveResize(_ notification: Notification) {
+    MacOSPlatformBridge.shared.handleWindowDidEndLiveResize()
+  }
+
+  func windowDidResize(_ notification: Notification) {
+    MacOSPlatformBridge.shared.handleWindowDidResize()
   }
 
   func windowDidExitFullScreen(_ notification: Notification) {

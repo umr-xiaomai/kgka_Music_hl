@@ -72,6 +72,7 @@ class _AppShellState extends State<AppShell>
   final ValueNotifier<({bool visible, bool occluded})> _playerOverlayState =
       ValueNotifier((visible: false, occluded: false));
   final ValueNotifier<bool> _playerTransitionActive = ValueNotifier(false);
+  final ValueNotifier<bool> _effectsFrozen = ValueNotifier(false);
   bool get _playerVisible => _playerOverlayState.value.visible;
   bool get _shellOccluded => _playerOverlayState.value.occluded;
   bool get _playerOverlayCoversInner =>
@@ -139,6 +140,9 @@ class _AppShellState extends State<AppShell>
   void initState() {
     super.initState();
     _rebuildCachedPages();
+    _playerTransitionActive.addListener(_syncEffectsFrozen);
+    MacosSystemService.windowResizingNotifier.addListener(_syncEffectsFrozen);
+    _syncEffectsFrozen();
     _playerController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -280,10 +284,24 @@ class _AppShellState extends State<AppShell>
     AppEvents.escapeRequest.removeListener(_onEscapeRequest);
     _playerController.removeListener(_syncShellOccluded);
     _playerController.dispose();
+    _playerTransitionActive.removeListener(_syncEffectsFrozen);
+    MacosSystemService.windowResizingNotifier.removeListener(
+      _syncEffectsFrozen,
+    );
+    _effectsFrozen.dispose();
     _playerTransitionActive.dispose();
     _playerFocusScope.dispose();
     _playerOverlayState.dispose();
     super.dispose();
+  }
+
+  void _syncEffectsFrozen() {
+    final frozen =
+        _playerTransitionActive.value ||
+        MacosSystemService.windowResizingNotifier.value;
+    if (_effectsFrozen.value != frozen) {
+      _effectsFrozen.value = frozen;
+    }
   }
 
   void _syncShellOccluded() {
@@ -807,7 +825,7 @@ class _AppShellState extends State<AppShell>
                                 ? () => _openSearch(context)
                                 : null,
                             onSettings: () => _openSettings(context),
-                            transitionActive: _playerTransitionActive,
+                            transitionActive: _effectsFrozen,
                             liquidGlassEnabled: isLiquid,
                           ),
                         ),
@@ -823,6 +841,7 @@ class _AppShellState extends State<AppShell>
                               auth: widget.auth,
                               onOpenPlayer: _openPlayer,
                               queueOpen: _desktopQueueVisible,
+                              effectsFrozen: _effectsFrozen,
                               onToggleQueue: () => setState(
                                 () => _desktopQueueVisible =
                                     !_desktopQueueVisible,

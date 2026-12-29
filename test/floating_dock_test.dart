@@ -18,6 +18,7 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/app_events.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/macos_system_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/app_theme.dart';
@@ -29,6 +30,7 @@ import 'package:kgka_music_hl/ui/pages/radio_page.dart';
 import 'package:kgka_music_hl/ui/pages/rank_page.dart';
 import 'package:kgka_music_hl/ui/pages/search_page.dart';
 import 'package:kgka_music_hl/ui/pages/settings_page.dart';
+import 'package:kgka_music_hl/ui/widgets/desktop_player_bar.dart';
 import 'package:kgka_music_hl/ui/widgets/liquid_glass_ui.dart';
 import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
@@ -195,6 +197,11 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    MacosSystemService.setWindowResizingForTest(false);
+  });
+
+  tearDown(() {
+    MacosSystemService.setWindowResizingForTest(false);
   });
 
   testWidgets(
@@ -491,6 +498,169 @@ void main() {
           );
         }
       }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+  );
+
+  testWidgets(
+    'Window resize and zoom freeze BackdropFilter in _KaNavigationRail and restore it when settled',
+    (tester) async {
+      const channel = MethodChannel('kgka_music_hl/macos_system');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var toggleZoomCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'toggleWindowZoom') {
+          toggleZoomCalls++;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await _pumpDesktopShell(tester, platform: TargetPlatform.macOS);
+
+      final dockFinder = find.byKey(_dockKey);
+      final dockBlurFinder = find.descendant(
+        of: dockFinder,
+        matching: find.byType(BackdropFilter),
+      );
+      expect(dockBlurFinder, findsOneWidget);
+
+      // Direct resize state helper freezes and restores BackdropFilter.
+      MacosSystemService.setWindowResizingForTest(true);
+      await tester.pump();
+      expect(dockBlurFinder, findsNothing);
+
+      MacosSystemService.setWindowResizingForTest(false);
+      await tester.pump();
+      expect(dockBlurFinder, findsOneWidget);
+
+      // toggleWindowZoom freezes immediately on the first frame before native round-trip.
+      final zoomFuture = MacosSystemService.toggleWindowZoom();
+      expect(MacosSystemService.windowResizingNotifier.value, isTrue);
+      await tester.pump();
+      expect(dockBlurFinder, findsNothing);
+      await zoomFuture;
+      expect(toggleZoomCalls, 1);
+
+      // Native onWindowResizeStateChanged(false) restores BackdropFilter immediately.
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onWindowResizeStateChanged', false),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+      expect(MacosSystemService.windowResizingNotifier.value, isFalse);
+      expect(dockBlurFinder, findsOneWidget);
+
+      // Safety fallback timer clears resizing if native never sends false.
+      await MacosSystemService.toggleWindowZoom();
+      await tester.pump();
+      expect(dockBlurFinder, findsNothing);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(MacosSystemService.windowResizingNotifier.value, isFalse);
+      expect(dockBlurFinder, findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+  );
+
+  testWidgets(
+    'DesktopPlayerBar skips BackdropFilter without custom background and freezes it during window resize when enabled',
+    (tester) async {
+      final env = await _pumpDesktopShell(
+        tester,
+        platform: TargetPlatform.macOS,
+        liquidGlassEnabled: true,
+      );
+
+      final barFinder = find.byType(DesktopPlayerBar);
+      final barBlurFinder = find.descendant(
+        of: barFinder,
+        matching: find.byType(BackdropFilter),
+      );
+      expect(barFinder, findsOneWidget);
+
+      // Default (backgroundEnabled == false): no BackdropFilter on DesktopPlayerBar.
+      expect(env.theme.backgroundEnabled, isFalse);
+      expect(barBlurFinder, findsNothing);
+
+      // Enable custom background + liquid glass -> BackdropFilter active.
+      await env.theme.setBackgroundEnabled(true);
+      await tester.pump();
+      expect(barBlurFinder, findsOneWidget);
+
+      // Window resize freezes DesktopPlayerBar BackdropFilter and restores on end.
+      MacosSystemService.setWindowResizingForTest(true);
+      await tester.pump();
+      expect(barBlurFinder, findsNothing);
+
+      MacosSystemService.setWindowResizingForTest(false);
+      await tester.pump();
+      expect(barBlurFinder, findsOneWidget);
+
+      // Disable liquid glass -> BackdropFilter removed even with custom background on.
+      await env.theme.setLiquidGlassEnabled(false);
+      await tester.pump();
+      expect(barBlurFinder, findsNothing);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+  );
+
+  testWidgets(
+    'MacosWindowFrame enforces padding.top >= 32 and viewPadding.top >= 32 on macOS',
+    (tester) async {
+      late MediaQueryData capturedZero;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(1080, 720),
+            padding: EdgeInsets.zero,
+            viewPadding: EdgeInsets.zero,
+          ),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: MacosWindowFrame(
+              child: Builder(
+                builder: (context) {
+                  capturedZero = MediaQuery.of(context);
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(capturedZero.padding.top, greaterThanOrEqualTo(32.0));
+      expect(capturedZero.viewPadding.top, greaterThanOrEqualTo(32.0));
+      expect(find.byType(MacosWindowDragArea), findsOneWidget);
+
+      late MediaQueryData capturedLarger;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(1080, 720),
+            padding: EdgeInsets.only(top: 44),
+            viewPadding: EdgeInsets.only(top: 44),
+          ),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: MacosWindowFrame(
+              child: Builder(
+                builder: (context) {
+                  capturedLarger = MediaQuery.of(context);
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(capturedLarger.padding.top, 44.0);
+      expect(capturedLarger.viewPadding.top, 44.0);
     },
     variant: const TargetPlatformVariant({TargetPlatform.macOS}),
   );
