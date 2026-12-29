@@ -1,8 +1,35 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:http/http.dart' as http;
+
+import '../core/api_client.dart';
 import '../models/music_models.dart';
 import 'local_song_matcher.dart';
 import 'music_api.dart';
+
+enum PlaylistImportFailureReason { timeout, network, apiRejected, unknown }
+
+class PlaylistImportFailure {
+  const PlaylistImportFailure({
+    required this.trackName,
+    required this.reason,
+    this.detail,
+  });
+
+  final String trackName;
+  final PlaylistImportFailureReason reason;
+  final String? detail;
+
+  String get reasonLabel => switch (reason) {
+    PlaylistImportFailureReason.timeout => '请求超时',
+    PlaylistImportFailureReason.network => '网络异常',
+    PlaylistImportFailureReason.apiRejected => '接口拒绝',
+    PlaylistImportFailureReason.unknown => '未知错误',
+  };
+
+  String get displayText => '$trackName（$reasonLabel）';
+}
 
 class PlaylistImportProgress {
   const PlaylistImportProgress({
@@ -11,6 +38,8 @@ class PlaylistImportProgress {
     this.duplicates = 0,
     this.unmatched = const [],
     this.failed = const [],
+    this.unconfirmed = const [],
+    this.failures = const [],
   });
 
   final int processed;
@@ -18,6 +47,8 @@ class PlaylistImportProgress {
   final int duplicates;
   final List<String> unmatched;
   final List<String> failed;
+  final List<String> unconfirmed;
+  final List<PlaylistImportFailure> failures;
 }
 
 /// Keeps the existing controller entry point while each import owns only its
@@ -28,8 +59,32 @@ class PlaylistImportWrites {
 }
 
 class PlaylistImportService {
-  PlaylistImportService(this._api);
+  PlaylistImportService(
+    this._api, {
+    this.maxSearchConcurrency = defaultMaxSearchConcurrency,
+    this.writeBatchSize = defaultWriteBatchSize,
+  }) : assert(maxSearchConcurrency >= 1),
+       assert(writeBatchSize >= 1);
+
+  static const int defaultMaxSearchConcurrency = 4;
+  static const int defaultWriteBatchSize = 20;
+
   final MusicApi _api;
+  final int maxSearchConcurrency;
+  final int writeBatchSize;
+
+  static PlaylistImportFailureReason classifyError(Object error) {
+    if (error is TimeoutException) {
+      return PlaylistImportFailureReason.timeout;
+    }
+    if (error is SocketException || error is http.ClientException) {
+      return PlaylistImportFailureReason.network;
+    }
+    if (error is ApiException) {
+      return PlaylistImportFailureReason.apiRejected;
+    }
+    return PlaylistImportFailureReason.unknown;
+  }
 
   Future<Song?> match(ExternalPlaylistTrack track) async {
     final identity = LocalSongIdentity(
@@ -65,70 +120,167 @@ class PlaylistImportService {
     required bool Function() shouldCancel,
     Future<void>? cancelSignal,
   }) async {
-    final hashes = existingHashes.map((hash) => hash.toLowerCase()).toSet();
+    final knownHashes = existingHashes
+        .map((hash) => hash.toLowerCase())
+        .toSet();
+    final addedHashes = <String>{};
+    final pendingHashes = <String>{};
+    final reservedHashes = <String>{};
     final unmatched = <String>[];
     final failed = <String>[];
+    final unconfirmed = <String>[];
+    final failures = <PlaylistImportFailure>[];
     var processed = 0;
     var added = 0;
     var duplicates = 0;
+
     PlaylistImportProgress snapshot() => PlaylistImportProgress(
       processed: processed,
       added: added,
       duplicates: duplicates,
       unmatched: List.unmodifiable(unmatched),
       failed: List.unmodifiable(failed),
+      unconfirmed: List.unmodifiable(unconfirmed),
+      failures: List.unmodifiable(failures),
     );
 
-    for (final track in tracks) {
-      if (shouldCancel()) break;
+    if (tracks.isEmpty) return snapshot();
+
+    final buffer = <({ExternalPlaylistTrack track, Song song, String hash})>[];
+    Future<void> writeChain = Future<void>.value();
+
+    Future<void> writeChunk(
+      List<({ExternalPlaylistTrack track, Song song, String hash})> chunk,
+    ) async {
+      if (chunk.isEmpty || shouldCancel()) return;
+      // Do not add a timeout to addSongsToPlaylist writes: an aborted write has
+      // an unknown server state. Let an in-flight batch settle before returning.
       try {
-        final matchFuture = match(track);
-        final Song? song;
-        if (cancelSignal != null) {
-          // Searching is read-only, so stopping can finish the sheet without
-          // waiting for the search timeout.
-          final cancelledSentinel = Object();
-          final winner = await Future.any<Object?>([
-            matchFuture,
-            cancelSignal.then<Object?>((_) => cancelledSentinel),
-          ]);
-          if (identical(winner, cancelledSentinel) || shouldCancel()) {
-            unawaited(matchFuture.then<void>((_) {}, onError: (_) {}));
-            break;
-          }
-          song = winner as Song?;
-        } else {
-          song = await matchFuture;
+        await _api.addSongsToPlaylist(
+          listId,
+          chunk.map((item) => item.song).toList(),
+        );
+        for (final item in chunk) {
+          addedHashes.add(item.hash);
         }
-        if (shouldCancel()) break;
-        if (song == null) {
-          unmatched.add(track.displayName);
-        } else {
-          final hash = song.hash.toLowerCase();
-          if (hashes.contains(hash)) {
-            duplicates++;
-          } else {
-            // Reserve the hash for this batch before writing so duplicate
-            // source entries never submit the same song twice.
-            hashes.add(hash);
-            // A write is allowed to settle before stopping returns. Its result
-            // is then shown in this batch, and a later retry rereads the target
-            // playlist for deduplication.
-            try {
-              await _api.addSongsToPlaylist(listId, [song]);
-              added++;
-            } catch (_) {
-              failed.add(track.displayName);
-            }
-          }
+        added += chunk.length;
+      } on PlaylistWriteUnconfirmed {
+        for (final item in chunk) {
+          pendingHashes.add(item.hash);
+          unconfirmed.add(item.track.displayName);
         }
-      } catch (_) {
-        if (shouldCancel()) break;
-        failed.add(track.displayName);
+      } catch (error) {
+        final reason = classifyError(error);
+        for (final item in chunk) {
+          final entry = PlaylistImportFailure(
+            trackName: item.track.displayName,
+            reason: reason,
+            detail: error.toString(),
+          );
+          failures.add(entry);
+          failed.add(entry.displayText);
+        }
       }
-      processed++;
+      processed += chunk.length;
       onProgress(snapshot());
     }
+
+    void enqueueChunk(
+      List<({ExternalPlaylistTrack track, Song song, String hash})> chunk,
+    ) {
+      if (chunk.isEmpty) return;
+      final next = writeChain.then((_) => writeChunk(chunk));
+      writeChain = next.catchError((_) {});
+    }
+
+    var nextIndex = 0;
+    final cancelledSentinel = Object();
+    final cancelWinnerFuture = cancelSignal?.then<Object?>(
+      (_) => cancelledSentinel,
+    );
+
+    Future<void> worker() async {
+      while (true) {
+        if (shouldCancel()) return;
+        final index = nextIndex;
+        if (index >= tracks.length) return;
+        nextIndex = index + 1;
+        final track = tracks[index];
+
+        try {
+          final matchFuture = match(track);
+          final Song? song;
+          if (cancelWinnerFuture != null) {
+            // Searching is read-only, so stopping wakes all workers immediately
+            // without waiting for the 20s search timeout.
+            final winner = await Future.any<Object?>([
+              matchFuture,
+              cancelWinnerFuture,
+            ]);
+            if (identical(winner, cancelledSentinel) || shouldCancel()) {
+              unawaited(matchFuture.then<void>((_) {}, onError: (_) {}));
+              return;
+            }
+            song = winner as Song?;
+          } else {
+            song = await matchFuture;
+          }
+          if (shouldCancel()) return;
+
+          if (song == null) {
+            unmatched.add(track.displayName);
+            processed++;
+            onProgress(snapshot());
+            continue;
+          }
+
+          final hash = song.hash.toLowerCase();
+          if (knownHashes.contains(hash) ||
+              addedHashes.contains(hash) ||
+              pendingHashes.contains(hash) ||
+              reservedHashes.contains(hash)) {
+            duplicates++;
+            processed++;
+            onProgress(snapshot());
+            continue;
+          }
+
+          // Reserve the hash immediately so concurrent workers never submit
+          // duplicate songs in this import run.
+          reservedHashes.add(hash);
+          buffer.add((track: track, song: song, hash: hash));
+          if (buffer.length >= writeBatchSize) {
+            final chunk = List.of(buffer);
+            buffer.clear();
+            enqueueChunk(chunk);
+          }
+        } catch (error) {
+          if (shouldCancel()) return;
+          final entry = PlaylistImportFailure(
+            trackName: track.displayName,
+            reason: classifyError(error),
+            detail: error.toString(),
+          );
+          failures.add(entry);
+          failed.add(entry.displayText);
+          processed++;
+          onProgress(snapshot());
+        }
+      }
+    }
+
+    final workerCount = tracks.length < maxSearchConcurrency
+        ? tracks.length
+        : maxSearchConcurrency;
+    await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
+
+    if (!shouldCancel() && buffer.isNotEmpty) {
+      final chunk = List.of(buffer);
+      buffer.clear();
+      enqueueChunk(chunk);
+    }
+
+    await writeChain;
     return snapshot();
   }
 }

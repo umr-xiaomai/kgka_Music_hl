@@ -166,14 +166,14 @@ class _Case {
       return result;
     }
 
-    expect(
-      stats.artistPlayCount,
-      counts((s) => s.artist.trim().isEmpty ? '未知艺人' : s.artist),
-    );
-    expect(
-      stats.songPlayCount,
-      counts((s) => s.title.trim().isEmpty ? '未知歌曲' : s.title),
-    );
+    final expectedArtists = <String, int>{};
+    for (final song in played) {
+      for (final key in PlaybackStatsService.artistKeysFor(song)) {
+        expectedArtists.update(key, (v) => v + 1, ifAbsent: () => 1);
+      }
+    }
+    expect(stats.artistPlayCount, expectedArtists);
+    expect(stats.songPlayCount, counts(PlaybackStatsService.songKeyFor));
     expect((await store.stats()).toJson(), stats.toJson());
   }
 
@@ -895,7 +895,7 @@ void main() {
         await open(stats());
         expect(find.text('1 次'), findsNWidgets(3));
         expect(find.text('乙'), findsOneWidget);
-        expect(find.text('B'), findsOneWidget);
+        expect(find.text('B - 乙'), findsOneWidget);
         await open(history());
         expect(find.text('1 首'), findsOneWidget);
         expect(find.text('B'), findsWidgets);

@@ -2135,6 +2135,12 @@ class MusicApi {
   Future<List<SearchArtistItem>> searchArtists(
     String keywords, {
     int page = 1,
+  }) => searchAuthors(keywords, page: page);
+
+  /// 搜索歌手（`GET /search/author`），返回含 `Heat` 等信息的 `SearchArtistItem` 列表。
+  Future<List<SearchArtistItem>> searchAuthors(
+    String keywords, {
+    int page = 1,
   }) async {
     final raw = await _client.getEnvelope('/search/author', {
       'keywords': keywords,

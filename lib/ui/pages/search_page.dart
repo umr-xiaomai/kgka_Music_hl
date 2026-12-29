@@ -15,6 +15,7 @@ import '../../services/music_api.dart';
 import '../../services/search_history_service.dart';
 import '../../services/search_ui_settings.dart';
 import '../widgets/artwork.dart';
+import '../widgets/clickable_artist_text.dart';
 import '../widgets/song_artwork.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/favorite_button.dart';
@@ -433,24 +434,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _openArtist(Song song) {
-    if (song.source != SongSource.kugou) {
-      Toast.info('其他平台歌曲暂不支持查看歌手');
-      return;
-    }
-    final artist = song.artists.firstWhere(
-      (a) => a.name.isNotEmpty,
-      orElse: () => const ArtistRef(id: '', name: ''),
-    );
-    if (artist.name.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ArtistDetailPage(
-          api: widget.api,
-          auth: widget.auth,
-          artist: artist,
-          player: widget.player,
-        ),
-      ),
+    openArtistDetail(
+      context: context,
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      song: song,
     );
   }
 

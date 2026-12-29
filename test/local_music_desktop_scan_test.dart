@@ -439,4 +439,117 @@ void main() {
       expect(controller.songs.single.id, '${dirA.absolute.path}/song.mp3');
     },
   );
+
+  test('桌面增量扫描命中 mtime+size 索引，跳过重复元数据读取，并识别 .ape 文件', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = await Directory.systemTemp.createTemp('ka_inc_scan_');
+    final coverDir = await Directory.systemTemp.createTemp('ka_inc_cover_');
+    addTearDown(() async {
+      if (root.existsSync()) await root.delete(recursive: true);
+      if (coverDir.existsSync()) await coverDir.delete(recursive: true);
+    });
+
+    final mp3 = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${root.path}/周杰伦 - 晴天.mp3');
+    final ape = await File(
+      '${root.path}/林俊杰 - 江南.ape',
+    ).writeAsBytes([0x4D, 0x41, 0x43, 0x20, 0x00, 0x00]);
+
+    final controller = LocalMusicController(
+      autoInit: false,
+      coverCacheDirOverride: coverDir.path,
+    );
+    addTearDown(controller.dispose);
+
+    expect(await controller.addFolder(root.path), isTrue);
+    expect(
+      controller.songs.map((s) => s.id),
+      unorderedEquals([mp3.path, ape.path]),
+    );
+    expect(controller.lastScanMetadataReads, 2);
+    expect(controller.lastScanCacheHits, 0);
+
+    // 二次扫描文件未改动时应全部命中增量索引，不再调用 readMetadata。
+    expect(await controller.scanLocalMusic(), isTrue);
+    expect(controller.lastScanMetadataReads, 0);
+    expect(controller.lastScanCacheHits, 2);
+
+    // 修改其中一个文件大小/mtime 后，仅重新读取该文件。
+    await ape.writeAsBytes([0x4D, 0x41, 0x43, 0x20, 0x01, 0x02, 0x03, 0x04]);
+    expect(await controller.scanLocalMusic(), isTrue);
+    expect(controller.lastScanMetadataReads, 1);
+    expect(controller.lastScanCacheHits, 1);
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
+
+  test('桌面合并与下载目录冲突时保留下载来源元数据，同时维持本地 id 与 SongSource.local', () async {
+    final root = await Directory.systemTemp.createTemp('ka_provenance_');
+    addTearDown(() => root.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final folder = await Directory('${root.path}/downloads').create();
+    final file = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${folder.path}/provenance.mp3');
+
+    final downloadedSong = Song(
+      id: 'online-1',
+      hash: 'ONLINE_STD_HASH',
+      highHash: 'ONLINE_HQ_HASH',
+      losslessHash: 'ONLINE_SQ_HASH',
+      title: '晴天',
+      artist: '周杰伦',
+      artists: const [ArtistRef(id: '3520', name: '周杰伦')],
+      albumId: 'album-42',
+      albumAudioId: 'audio-99',
+      albumName: '叶惠美',
+      releaseDate: DateTime(2003, 7, 31),
+      duration: const Duration(seconds: 269),
+    );
+    final service = DownloadService();
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'settings.custom_download_dir': folder.path,
+      'ka_music_downloads_index': jsonEncode([
+        {
+          'song': downloadedSong.toCache(),
+          'quality': AudioQuality.high.apiValue,
+          'filePath': file.path,
+          'playbackStamp': await service.downloadStamp(file.path),
+        },
+      ]),
+    });
+
+    final client = ApiClient();
+    addTearDown(client.close);
+    final downloads = DownloadController(service, MusicApi(client));
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+
+    final local = LocalMusicController(
+      downloads: downloads,
+      desktopDefaultRootsOverride: const [],
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    addTearDown(local.dispose);
+    await local.initialized;
+
+    // 添加同一目录为自定义本地目录，触发 _mergeDesktopSongs 路径冲突合并。
+    expect(await local.addFolder(folder.path), isTrue);
+    expect(local.songs, hasLength(1));
+    final merged = local.songs.single;
+    expect(merged.id, file.path);
+    expect(merged.source, SongSource.local);
+    expect(merged.hash, 'ONLINE_STD_HASH');
+    expect(merged.highHash, 'ONLINE_HQ_HASH');
+    expect(merged.losslessHash, 'ONLINE_SQ_HASH');
+    expect(merged.albumId, 'album-42');
+    expect(merged.albumAudioId, 'audio-99');
+    expect(merged.releaseDate, DateTime(2003, 7, 31));
+    expect(merged.artists.map((a) => a.id), ['3520']);
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
 }

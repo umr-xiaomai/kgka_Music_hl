@@ -433,5 +433,51 @@ void main() {
       expect(local.songs, hasLength(1));
       expect(orphanCover.existsSync(), isFalse);
     });
+
+    test('下载目录与手选目录重叠时保留下载来源的线上元数据与多档 hash', () async {
+      final songFile = await audio('Downloads/KA Music/晴天.mp3');
+      final richTrack = Song(
+        id: '100',
+        hash: 'STD_HASH',
+        highHash: 'HQ_HASH',
+        losslessHash: 'SQ_HASH',
+        title: '晴天',
+        artist: '周杰伦',
+        artists: const [ArtistRef(id: '3520', name: '周杰伦')],
+        albumId: 'alb-1',
+        albumAudioId: 'aud-1',
+        albumName: '叶惠美',
+        releaseDate: DateTime(2003, 7, 31),
+      );
+      await prefs.setString(
+        key,
+        jsonEncode([
+          {
+            'song': richTrack.toCache(),
+            'filePath': songFile.path,
+            'quality': quality.apiValue,
+            'playbackStamp': await service.downloadStamp(songFile.path),
+          },
+        ]),
+      );
+      final local = LocalMusicController(
+        downloads: downloads,
+        desktopDefaultRootsOverride: const [],
+        coverCacheDirOverride: '${root.path}/covers',
+      );
+      addTearDown(local.dispose);
+      await Future.wait([local.initialized, downloads.initialize()]);
+      await local.addFolder(standard.path);
+      expect(local.songs, hasLength(1));
+      final merged = local.songs.single;
+      expect(merged.id, songFile.path);
+      expect(merged.source, SongSource.local);
+      expect(merged.hash, 'STD_HASH');
+      expect(merged.highHash, 'HQ_HASH');
+      expect(merged.losslessHash, 'SQ_HASH');
+      expect(merged.albumId, 'alb-1');
+      expect(merged.albumAudioId, 'aud-1');
+      expect(merged.artists.single.id, '3520');
+    });
   }, skip: !Platform.isMacOS);
 }

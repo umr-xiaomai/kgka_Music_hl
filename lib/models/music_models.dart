@@ -2737,12 +2737,62 @@ class ExternalPlaylistTrack {
     required this.title,
     this.artist = '',
     this.duration,
+    this.sourceId,
+    this.album,
   });
 
   final String title;
   final String artist;
   final Duration? duration;
+  final String? sourceId;
+  final String? album;
   String get displayName => artist.isEmpty ? title : '$artist - $title';
+
+  static ExternalPlaylistTrack? tryFromJson(Map<String, dynamic> json) {
+    final title = (asString(json['title']) ?? asString(json['name']))?.trim();
+    if (title == null || title.isEmpty) return null;
+    var artist = (asString(json['artist']) ?? asString(json['singer']) ?? '')
+        .trim();
+    if (artist.isEmpty && json['artists'] is List) {
+      artist = asList(json['artists'])
+          .map(
+            (item) =>
+                item is Map ? asString(asMap(item)['name']) : asString(item),
+          )
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .join(' / ');
+    }
+    Duration? duration;
+    final rawMs = asInt(json['durationMs']) ?? asInt(json['dt']);
+    if (rawMs != null && rawMs > 0) {
+      duration = Duration(milliseconds: rawMs);
+    } else {
+      final rawDuration = asInt(json['duration']) ?? asInt(json['interval']);
+      if (rawDuration != null && rawDuration > 0) {
+        // Heuristic: values >= 10000 are milliseconds (e.g. NetEase dt), smaller values are seconds.
+        duration = rawDuration >= 10000
+            ? Duration(milliseconds: rawDuration)
+            : Duration(seconds: rawDuration);
+      }
+    }
+    final sourceId =
+        asString(json['sourceId']) ??
+        asString(json['mid']) ??
+        asString(json['id']);
+    final albumRaw = json['album'];
+    final album = albumRaw is Map
+        ? asString(asMap(albumRaw)['name'])
+        : (asString(albumRaw) ?? asString(json['albumName']));
+    return ExternalPlaylistTrack(
+      title: title,
+      artist: artist,
+      duration: duration,
+      sourceId: sourceId,
+      album: album,
+    );
+  }
 }
 
 /// 网易云 / QQ 音乐歌单分享链接解析结果。
@@ -2753,6 +2803,7 @@ class ExternalPlaylistParseResult {
     required this.songNames,
     this.tracks = const [],
     this.totalSongCount,
+    this.skippedCount = 0,
   });
 
   final String sourcePlatform;
@@ -2760,19 +2811,48 @@ class ExternalPlaylistParseResult {
   final List<String> songNames;
   final List<ExternalPlaylistTrack> tracks;
   final int? totalSongCount;
+  final int skippedCount;
 
   List<ExternalPlaylistTrack> get importTracks => tracks.isNotEmpty
       ? tracks
       : songNames.map((name) => ExternalPlaylistTrack(title: name)).toList();
 
   factory ExternalPlaylistParseResult.fromJson(Map<String, dynamic> json) {
+    final rawTracks = asList(json['tracks']);
+    final parsedTracks = <ExternalPlaylistTrack>[];
+    var skippedUntitled = 0;
+    for (final item in rawTracks) {
+      if (item is Map) {
+        final track = ExternalPlaylistTrack.tryFromJson(asMap(item));
+        if (track != null) {
+          parsedTracks.add(track);
+        } else {
+          skippedUntitled++;
+        }
+      } else if (item is String && item.trim().isNotEmpty) {
+        parsedTracks.add(ExternalPlaylistTrack(title: item.trim()));
+      } else {
+        skippedUntitled++;
+      }
+    }
+    final rawSongNames = asList(json['songNames'])
+        .map((item) => item?.toString().trim() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList();
+    final songNames = rawSongNames.isNotEmpty
+        ? rawSongNames
+        : parsedTracks.map((t) => t.title).toList();
+    final explicitSkipped = asInt(json['skippedCount']);
+    final skippedCount = explicitSkipped != null && explicitSkipped >= 0
+        ? explicitSkipped
+        : skippedUntitled;
     return ExternalPlaylistParseResult(
       sourcePlatform: asString(json['sourcePlatform']) ?? '',
       playlistName: asString(json['playlistName']) ?? '未命名歌单',
-      songNames: asList(json['songNames'])
-          .map((item) => item?.toString() ?? '')
-          .where((name) => name.isNotEmpty)
-          .toList(),
+      songNames: songNames,
+      tracks: parsedTracks,
+      totalSongCount: asInt(json['totalSongCount']),
+      skippedCount: skippedCount,
     );
   }
 }
@@ -3194,6 +3274,7 @@ class SearchArtistItem {
     this.albumCount,
     this.mvCount,
     this.fansCount,
+    this.heat,
   });
 
   final String id;
@@ -3203,6 +3284,7 @@ class SearchArtistItem {
   final int? albumCount;
   final int? mvCount;
   final int? fansCount;
+  final int? heat;
 
   factory SearchArtistItem.fromJson(Map<String, dynamic> json) {
     return SearchArtistItem(
@@ -3220,6 +3302,7 @@ class SearchArtistItem {
       albumCount: asInt(json['AlbumCount']) ?? asInt(json['albumcount']),
       mvCount: asInt(json['VideoCount']) ?? asInt(json['mvcount']),
       fansCount: asInt(json['FansNum']) ?? asInt(json['fanscount']),
+      heat: asInt(json['Heat']) ?? asInt(json['heat']),
     );
   }
 

@@ -28,6 +28,7 @@ void main() {
   late AuthController auth;
   late bool incomplete;
   late bool failWrites;
+  late int failWriteStatus;
   Completer<http.Response>? pendingSearch;
   Completer<http.Response>? pendingWrite;
   const target = PlaylistSummary(
@@ -63,6 +64,8 @@ void main() {
     String? createdId,
     String? refreshedName,
     bool duplicateName = false,
+    bool uniqueHashes = false,
+    int skippedCount = 0,
   }) async {
     SharedPreferences.setMockInitialValues({});
     writes = [];
@@ -71,6 +74,7 @@ void main() {
     created = [];
     incomplete = false;
     failWrites = false;
+    failWriteStatus = 503;
     pendingSearch = null;
     pendingWrite = null;
     final client = ApiClient(
@@ -83,6 +87,7 @@ void main() {
               'sourcePlatform': '网易云音乐',
               'playlistName': '外站歌单',
               'songNames': titles,
+              if (skippedCount > 0) 'skippedCount': skippedCount,
             });
           case '/playlist/create':
             created.add(request.url.queryParameters['name']!);
@@ -105,7 +110,9 @@ void main() {
             return _ok([
               {
                 'OriSongName': title,
-                'FileHash': title == '原曲' ? 'ORIGINAL' : 'new',
+                'FileHash': title == '原曲'
+                    ? 'ORIGINAL'
+                    : (uniqueHashes ? 'hash_$title' : 'new'),
               },
             ]);
           case '/playlist/tracks/add':
@@ -113,7 +120,7 @@ void main() {
             if (pendingWrite != null) return pendingWrite!.future;
             return newPlaylist || !failWrites
                 ? _ok({})
-                : http.Response('timeout', 503);
+                : http.Response('error', failWriteStatus);
           case '/user/playlist':
             return _ok({
               'info': [
@@ -250,7 +257,7 @@ void main() {
     failWrites = true;
     await tester.tap(find.text('开始导入'));
     await waitForWrite(tester);
-    expect(find.text('新增 0 · 已存在 2 · 未匹配 0 · 失败 1'), findsOneWidget);
+    expect(find.text('新增 0 · 已存在 2 · 未匹配 0 · 失败 0 · 待确认 1'), findsOneWidget);
     expect(writes, hasLength(1));
     expect(jsonDecode(writes.first.body)['listId'], target.listId);
     expect(jsonDecode(writes.first.body)['songs'].single['hash'], 'new');
@@ -259,6 +266,21 @@ void main() {
     await waitForWrite(tester);
     expect(find.text('新增 1 · 已存在 2 · 未匹配 0 · 失败 0'), findsOneWidget);
     expect(writes, hasLength(2));
+  });
+
+  testWidgets('解析跳过曲目与 4xx 写入拒绝在界面展示具体原因', (tester) async {
+    await openImport(tester, ['新曲'], skippedCount: 2);
+    expect(find.textContaining('已跳过 2 首无标题歌曲'), findsOneWidget);
+    failWrites = true;
+    failWriteStatus = 400;
+    await tester.tap(find.text('开始导入'));
+    await waitForWrite(tester);
+    expect(find.text('新增 0 · 已存在 0 · 未匹配 0 · 失败 1'), findsOneWidget);
+    expect(find.text('请求失败的歌曲（可重新导入）'), findsOneWidget);
+    await tester.ensureVisible(find.text('请求失败的歌曲（可重新导入）'));
+    await tester.tap(find.text('请求失败的歌曲（可重新导入）'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('接口拒绝'), findsOneWidget);
   });
 
   testWidgets('搜索期间退出登录，迟到的命中结果不能触发歌单写入', (tester) async {
@@ -298,12 +320,14 @@ void main() {
     expect(find.text('已停止：0/1 首'), findsOneWidget);
   });
 
-  testWidgets('写入在途时停止导入，等待本首确认后结束，不再处理下一首', (tester) async {
-    await openImport(tester, ['首曲', '下一首']);
+  testWidgets('写入在途时停止导入，等待当前批次确认后结束，不再写入后续批次', (tester) async {
+    final titles = List<String>.generate(21, (i) => '曲目${i + 1}');
+    await openImport(tester, titles, uniqueHashes: true);
     pendingWrite = Completer<http.Response>();
     await tester.tap(find.text('开始导入'));
     await waitForWrite(tester, pending: true);
     expect(writes, hasLength(1));
+    expect((jsonDecode(writes.single.body)['songs'] as List).length, 20);
     await tester.ensureVisible(find.text('停止导入'));
     await tester.tap(find.text('停止导入'));
     await tester.pump();
@@ -312,9 +336,8 @@ void main() {
 
     pendingWrite!.complete(_ok({}));
     await waitForWrite(tester);
-    expect(find.text('已停止：1/2 首'), findsOneWidget);
-    expect(find.text('新增 1 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
-    expect(searches, ['首曲']);
+    expect(find.text('已停止：20/21 首'), findsOneWidget);
+    expect(find.text('新增 20 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
     expect(writes, hasLength(1));
   });
 }

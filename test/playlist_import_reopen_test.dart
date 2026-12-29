@@ -35,6 +35,7 @@ void main() {
   late List<String> searches;
   late List<String> posts;
   late List<String> existing;
+  late List<String> parsedSongs;
   late bool failParse;
   late bool failWrites;
   late Completer<http.Response>? pendingSearch;
@@ -46,6 +47,7 @@ void main() {
     searches = [];
     posts = [];
     existing = [];
+    parsedSongs = ['首曲', '第二首'];
     failParse = false;
     failWrites = false;
     pendingSearch = null;
@@ -59,7 +61,7 @@ void main() {
             return _ok({
               'sourcePlatform': '网易云音乐',
               'playlistName': '外站歌单',
-              'songNames': ['首曲', '第二首'],
+              'songNames': parsedSongs,
             });
           case '/playlist/track/all':
             reads.add(request.url.queryParameters['id']!);
@@ -74,23 +76,29 @@ void main() {
             searches.add(title);
             final wait = pendingSearch;
             if (wait != null) return wait.future;
+            final hash = title == '首曲'
+                ? 'A'
+                : (title == '第二首' ? 'B' : 'H_$title');
             return _ok([
-              {'OriSongName': title, 'FileHash': title == '首曲' ? 'A' : 'B'},
+              {'OriSongName': title, 'FileHash': hash},
             ]);
           case '/playlist/tracks/add':
             final body = jsonDecode(request.body) as Map;
-            final hash = body['songs'].single['hash'] as String;
-            posts.add(hash);
+            final hashes = [
+              for (final item in (body['songs'] as List))
+                (item as Map)['hash'] as String,
+            ];
+            posts.addAll(hashes);
             if (failWrites) return http.Response('write failed', 503);
             final wait = pendingWrite;
             if (wait != null) {
               final response = await wait.future;
               if (response.statusCode >= 200 && response.statusCode < 300) {
-                existing.add(hash);
+                existing.addAll(hashes);
               }
               return response;
             }
-            existing.add(hash);
+            existing.addAll(hashes);
             return _ok({});
           case '/user/playlist':
             return _ok({
@@ -207,8 +215,8 @@ void main() {
     await waitFor(tester, '导入完成');
 
     expect(posts, ['A', 'B']);
-    expect(find.text('新增 0 · 已存在 0 · 未匹配 0 · 失败 2'), findsOneWidget);
-    expect(find.text('请求失败的歌曲（可重新导入）'), findsOneWidget);
+    expect(find.text('新增 0 · 已存在 0 · 未匹配 0 · 失败 0 · 待确认 2'), findsOneWidget);
+    expect(find.text('结果待确认的歌曲（请核对歌单后再重试）'), findsOneWidget);
 
     failWrites = false;
     await tap(tester, '重新导入（跳过已有歌曲）');
@@ -223,7 +231,7 @@ void main() {
     await parseAndSelect(tester);
     await tester.tap(find.text('开始导入'));
     await tester.pump();
-    expect(searches, ['首曲']);
+    expect(searches, ['首曲', '第二首']);
 
     await tap(tester, '停止导入');
     expect(find.text('已停止：0/2 首'), findsOneWidget);
@@ -237,13 +245,14 @@ void main() {
     expect(find.text('已停止：0/2 首'), findsOneWidget);
   });
 
-  testWidgets('写入在途时停止，当前请求结束后不再处理下一首', (tester) async {
+  testWidgets('写入在途时停止，当前批次结束后不再写入后续批次', (tester) async {
+    parsedSongs = List<String>.generate(21, (i) => '曲目${i + 1}');
     pendingWrite = Completer<http.Response>();
     await pumpDirect(tester);
     await parseAndSelect(tester);
     await tester.tap(find.text('开始导入'));
     await waitFor(tester, '停止导入');
-    expect(posts, ['A']);
+    expect(posts, hasLength(20));
 
     await tester.tap(find.text('停止导入'));
     await tester.pump();
@@ -252,13 +261,13 @@ void main() {
     pendingWrite = null;
     await waitFor(tester, '已停止');
 
-    expect(posts, ['A']);
-    expect(searches, ['首曲']);
-    expect(find.text('已停止：1/2 首'), findsOneWidget);
-    expect(find.text('新增 1 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
+    expect(posts, hasLength(20));
+    expect(find.text('已停止：20/21 首'), findsOneWidget);
+    expect(find.text('新增 20 · 已存在 0 · 未匹配 0 · 失败 0'), findsOneWidget);
   });
 
   testWidgets('关闭导入弹窗后重开重新读取并继续去重', (tester) async {
+    parsedSongs = List<String>.generate(21, (i) => '曲目${i + 1}');
     pendingWrite = Completer<http.Response>();
     await pumpModal(tester);
     await parseAndSelect(tester);
@@ -276,10 +285,10 @@ void main() {
     await tap(tester, '开始导入');
     await waitFor(tester, '导入完成');
 
-    expect(existing, ['A', 'B']);
+    expect(existing, hasLength(21));
     expect(reads, ['global', 'global']);
-    expect(posts, ['A', 'B']);
-    expect(find.text('新增 1 · 已存在 1 · 未匹配 0 · 失败 0'), findsOneWidget);
+    expect(posts, hasLength(21));
+    expect(find.text('新增 1 · 已存在 20 · 未匹配 0 · 失败 0'), findsOneWidget);
   });
 
   testWidgets('退出账号清空旧歌单结果，迟到搜索不能串写', (tester) async {
@@ -288,7 +297,7 @@ void main() {
     await parseAndSelect(tester);
     await tester.tap(find.text('开始导入'));
     await tester.pump();
-    expect(searches, ['首曲']);
+    expect(searches, ['首曲', '第二首']);
 
     await tester.runAsync(auth.logout);
     pendingSearch!.complete(

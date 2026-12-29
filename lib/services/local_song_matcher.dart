@@ -38,13 +38,16 @@ class LocalSongIdentity {
   String get query => [artist, title].where((s) => s.isNotEmpty).join(' ');
   bool get isSearchable => !_isUnknown(title) && _normalize(title).isNotEmpty;
 
-  List<Song> matchCandidates(List<Song> songs) {
+  List<Song> matchCandidates(
+    List<Song> songs, {
+    Set<SongSource> allowedSources = const {SongSource.kugou},
+  }) {
     final ranked = <({Song song, int delta})>[];
     final seen = <String>{};
     for (final song in songs) {
-      if (song.source != SongSource.kugou ||
+      if (!allowedSources.contains(song.source) ||
           song.hash.isEmpty ||
-          !seen.add(song.hash) ||
+          !seen.add(song.hash.toLowerCase()) ||
           _normalize(song.title) != _normalize(title)) {
         continue;
       }
@@ -73,7 +76,7 @@ class LocalSongIdentity {
   }
 
   static Set<String> _artists(String value) => value
-      .split(RegExp(r'\s*[/、&;；]\s*'))
+      .split(RegExp(r'\s*[/、,，&;；]\s*'))
       .where((name) => !_isUnknown(name))
       .map(_normalize)
       .where((name) => name.isNotEmpty)

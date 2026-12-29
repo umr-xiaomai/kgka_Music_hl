@@ -8,6 +8,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../widgets/clickable_artist_text.dart';
 import '../widgets/song_artwork.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
@@ -15,7 +16,6 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
-import 'artist_detail_page.dart';
 
 /// 播放历史页面：展示最近播放的歌曲列表，支持点击播放和清空。
 class PlaybackHistoryPage extends StatefulWidget {
@@ -82,26 +82,12 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
   }
 
   void _openArtist(Song song) {
-    if (song.source != SongSource.kugou) {
-      Toast.info(
-        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
-      );
-      return;
-    }
-    final artist = song.artists.firstWhere(
-      (a) => a.name.isNotEmpty,
-      orElse: () => const ArtistRef(id: '', name: ''),
-    );
-    if (artist.name.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ArtistDetailPage(
-          api: widget.api,
-          auth: widget.auth,
-          artist: artist,
-          player: widget.player,
-        ),
-      ),
+    openArtistDetail(
+      context: context,
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      song: song,
     );
   }
 

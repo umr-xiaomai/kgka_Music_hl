@@ -18,6 +18,7 @@ import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
 import '../../services/playlist_export.dart';
 import '../widgets/artwork.dart';
+import '../widgets/clickable_artist_text.dart';
 import '../widgets/cover_palette.dart';
 import '../widgets/expandable_intro.dart';
 import '../widgets/favorite_button.dart';
@@ -33,7 +34,6 @@ import '../adaptive_layout.dart';
 import '../widgets/scroll_to_list_row.dart';
 import '../widgets/scroll_to_top_button.dart';
 import '../widgets/state_selector.dart';
-import 'artist_detail_page.dart';
 import 'comment_page.dart';
 
 /// 缓存中完整歌单歌曲列表的 key 后缀。
@@ -1312,26 +1312,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   void _openArtist(Song song) {
-    if (song.source != SongSource.kugou) {
-      Toast.info(
-        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
-      );
-      return;
-    }
-    final artist = song.artists.firstWhere(
-      (a) => a.name.isNotEmpty,
-      orElse: () => const ArtistRef(id: '', name: ''),
-    );
-    if (artist.name.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ArtistDetailPage(
-          api: widget.api,
-          auth: widget.auth,
-          artist: artist,
-          player: widget.player,
-        ),
-      ),
+    openArtistDetail(
+      context: context,
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      song: song,
     );
   }
 

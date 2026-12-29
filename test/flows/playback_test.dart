@@ -612,7 +612,7 @@ void main() {
         expect(
           (
             history.map((s) => s.title).join(),
-            stats.songPlayCount[title],
+            stats.songPlayCount['kugou:h${title.toLowerCase()}'],
             p.pendingSongs.length,
           ),
           ('${title}A', 1, 0),
@@ -620,7 +620,7 @@ void main() {
         if (!replaced) {
           await advancePlayback(tester, rig.handler.skipToNext());
           expect(rig.handler.publishedSong, same(c));
-          expect((await p.getPlaybackStats()).songPlayCount['B'], 1);
+          expect((await p.getPlaybackStats()).songPlayCount['kugou:hb'], 1);
         }
       }, source: const [a, c]);
     }

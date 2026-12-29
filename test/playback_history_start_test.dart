@@ -9,6 +9,7 @@ import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/playback_history_service.dart';
 import 'package:kgka_music_hl/services/playback_state_store.dart';
+import 'package:kgka_music_hl/services/playback_stats_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/json_response.dart';
@@ -108,8 +109,16 @@ class _Session {
       {
         '历史': ids.toList(),
         '总次数': plays.length,
-        '歌曲': counts((s) => s.title),
-        '歌手': counts((s) => s.artist),
+        '歌曲': counts(PlaybackStatsService.songKeyFor),
+        '歌手': () {
+          final result = <String, int>{};
+          for (final song in plays) {
+            for (final key in PlaybackStatsService.artistKeysFor(song)) {
+              result.update(key, (n) => n + 1, ifAbsent: () => 1);
+            }
+          }
+          return result;
+        }(),
         '历史写入': plays.length,
       },
     );

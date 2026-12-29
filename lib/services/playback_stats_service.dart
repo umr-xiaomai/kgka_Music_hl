@@ -15,6 +15,8 @@ class PlaybackStats {
     this.totalListenTime = Duration.zero,
     this.artistPlayCount = const {},
     this.songPlayCount = const {},
+    this.artistLabels = const {},
+    this.songLabels = const {},
     this.firstPlayDate,
     this.prefetchAttempts = 0,
     this.prefetchHits = 0,
@@ -27,11 +29,17 @@ class PlaybackStats {
   /// 累计听歌时长。
   final Duration totalListenTime;
 
-  /// 歌手名 -> 播放次数。
+  /// 歌手实体键（或旧版歌手名） -> 播放次数。
   final Map<String, int> artistPlayCount;
 
-  /// 歌曲标题 -> 播放次数。
+  /// 歌曲实体键（或旧版歌曲标题） -> 播放次数。
   final Map<String, int> songPlayCount;
+
+  /// 歌手实体键 -> 展示名。
+  final Map<String, String> artistLabels;
+
+  /// 歌曲实体键 -> 展示名。
+  final Map<String, String> songLabels;
 
   /// 首次播放时间（本地统计）。
   final DateTime? firstPlayDate;
@@ -49,11 +57,19 @@ class PlaybackStats {
   double? get prefetchHitRate =>
       prefetchAttempts == 0 ? null : prefetchHits / prefetchAttempts;
 
+  /// 返回歌手展示名（旧版直接以名称作键时原样返回）。
+  String artistLabelFor(String key) => artistLabels[key] ?? key;
+
+  /// 返回歌曲展示名（旧版直接以标题作键时原样返回）。
+  String songLabelFor(String key) => songLabels[key] ?? key;
+
   PlaybackStats copyWith({
     int? totalPlays,
     Duration? totalListenTime,
     Map<String, int>? artistPlayCount,
     Map<String, int>? songPlayCount,
+    Map<String, String>? artistLabels,
+    Map<String, String>? songLabels,
     DateTime? firstPlayDate,
     int? prefetchAttempts,
     int? prefetchHits,
@@ -64,11 +80,26 @@ class PlaybackStats {
       totalListenTime: totalListenTime ?? this.totalListenTime,
       artistPlayCount: artistPlayCount ?? this.artistPlayCount,
       songPlayCount: songPlayCount ?? this.songPlayCount,
+      artistLabels: artistLabels ?? this.artistLabels,
+      songLabels: songLabels ?? this.songLabels,
       firstPlayDate: firstPlayDate ?? this.firstPlayDate,
       prefetchAttempts: prefetchAttempts ?? this.prefetchAttempts,
       prefetchHits: prefetchHits ?? this.prefetchHits,
       adaptiveDowngrades: adaptiveDowngrades ?? this.adaptiveDowngrades,
     );
+  }
+
+  static Map<String, String> _parseLabels(Object? raw) {
+    if (raw is! Map) return const {};
+    final result = <String, String>{};
+    for (final entry in raw.entries) {
+      final k = entry.key?.toString();
+      final v = entry.value?.toString();
+      if (k != null && k.isNotEmpty && v != null && v.isNotEmpty) {
+        result[k] = v;
+      }
+    }
+    return Map<String, String>.unmodifiable(result);
   }
 
   factory PlaybackStats.fromJson(Map<String, dynamic> json) {
@@ -83,6 +114,8 @@ class PlaybackStats {
       songPlayCount: Map<String, int>.unmodifiable(
         Map<String, int>.from(json['songPlayCount'] as Map? ?? const {}),
       ),
+      artistLabels: _parseLabels(json['artistLabels']),
+      songLabels: _parseLabels(json['songLabels']),
       firstPlayDate: json['firstPlayDate'] != null
           ? DateTime.fromMillisecondsSinceEpoch(json['firstPlayDate'] as int)
           : null,
@@ -97,6 +130,8 @@ class PlaybackStats {
     'totalListenMs': totalListenTime.inMilliseconds,
     'artistPlayCount': artistPlayCount,
     'songPlayCount': songPlayCount,
+    if (artistLabels.isNotEmpty) 'artistLabels': artistLabels,
+    if (songLabels.isNotEmpty) 'songLabels': songLabels,
     'firstPlayDate': firstPlayDate?.millisecondsSinceEpoch,
     'prefetchAttempts': prefetchAttempts,
     'prefetchHits': prefetchHits,
@@ -186,22 +221,96 @@ class PlaybackStatsService {
     return const PlaybackStats();
   }
 
+  static final _artistSplitRegExp = RegExp(r'\s*[/、,，&;；]\s*');
+
+  /// 返回歌曲在播放统计中的规范实体键。
+  static String songKeyFor(Song song) => _songEntity(song).key;
+
+  /// 返回歌曲在播放统计中对应的所有歌手实体键。
+  static List<String> artistKeysFor(Song song) => [
+    for (final entry in _artistEntities(song)) entry.key,
+  ];
+
+  static ({String key, String label}) _songEntity(Song song) {
+    final title = song.title.trim().isEmpty ? '未知歌曲' : song.title.trim();
+    final artist = song.artist.trim();
+    final label = (artist.isEmpty || artist == '未知艺人' || artist == '未知歌手')
+        ? title
+        : '$title - $artist';
+    final source = song.source.name;
+    final hash = song.hash.trim();
+    if (hash.isNotEmpty) {
+      final normalizedHash = song.source == SongSource.kugou
+          ? hash.toLowerCase()
+          : hash;
+      return (key: '$source:$normalizedHash', label: label);
+    }
+    final id = song.id.trim();
+    if (id.isNotEmpty) {
+      return (key: '$source:$id', label: label);
+    }
+    return (key: '$source:${title.toLowerCase()}', label: label);
+  }
+
+  static List<({String key, String label})> _artistEntities(Song song) {
+    final seen = <String>{};
+    final result = <({String key, String label})>[];
+
+    void addArtist(String id, String rawName) {
+      final name = rawName.trim();
+      if (name.isEmpty) return;
+      final trimmedId = id.trim();
+      final key = trimmedId.isNotEmpty
+          ? 'id:$trimmedId'
+          : 'name:${name.toLowerCase()}';
+      if (seen.add(key)) {
+        result.add((key: key, label: name));
+      }
+    }
+
+    if (song.artists.isNotEmpty) {
+      for (final artist in song.artists) {
+        addArtist(artist.id, artist.name);
+      }
+    } else {
+      final raw = song.artist.trim();
+      if (raw.isNotEmpty) {
+        for (final part in raw.split(_artistSplitRegExp)) {
+          addArtist('', part);
+        }
+      }
+    }
+    if (result.isEmpty) {
+      result.add((key: 'name:未知艺人', label: '未知艺人'));
+    }
+    return result;
+  }
+
   /// 记录一次播放：完整保留全部歌手与歌曲累计次数，不截断历史明细。
   Future<void> recordPlay(Song song) {
-    final artistKey = song.artist.trim().isEmpty ? '未知艺人' : song.artist;
-    final songKey = song.title.trim().isEmpty ? '未知歌曲' : song.title;
+    final songEntry = _songEntity(song);
+    final artistEntries = _artistEntities(song);
     return _serialize(() async {
       final stats = await _readStats();
       final artistCount = Map<String, int>.of(stats.artistPlayCount);
       final songCount = Map<String, int>.of(stats.songPlayCount);
-      artistCount[artistKey] = (artistCount[artistKey] ?? 0) + 1;
-      songCount[songKey] = (songCount[songKey] ?? 0) + 1;
+      final artistLabels = Map<String, String>.of(stats.artistLabels);
+      final songLabels = Map<String, String>.of(stats.songLabels);
+
+      for (final artist in artistEntries) {
+        artistCount[artist.key] = (artistCount[artist.key] ?? 0) + 1;
+        artistLabels[artist.key] = artist.label;
+      }
+      songCount[songEntry.key] = (songCount[songEntry.key] ?? 0) + 1;
+      songLabels[songEntry.key] = songEntry.label;
 
       await _save(
         stats.copyWith(
           totalPlays: stats.totalPlays + 1,
           artistPlayCount: Map<String, int>.unmodifiable(artistCount),
           songPlayCount: Map<String, int>.unmodifiable(songCount),
+          artistLabels: Map<String, String>.unmodifiable(artistLabels),
+          songLabels: Map<String, String>.unmodifiable(songLabels),
           firstPlayDate: stats.firstPlayDate ?? DateTime.now(),
         ),
       );

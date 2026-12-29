@@ -743,7 +743,9 @@ void main() {
         final stats = await player.getPlaybackStats();
         expect(history.map((s) => s.hash), [songA.hash]);
         expect(stats.totalPlays, 1);
-        expect(stats.songPlayCount, {songA.title: 1});
+        expect(stats.songPlayCount, {
+          PlaybackStatsService.songKeyFor(songA): 1,
+        });
       } finally {
         await rig.dispose();
         await tester.pump(const Duration(seconds: 3));
@@ -998,7 +1000,7 @@ void main() {
       final stats = await service.getStats();
       expect(stats.songPlayCount.length, 553);
       expect(stats.songPlayCount['song_0'], 1);
-      expect(stats.songPlayCount['brand_new_song'], 1);
+      expect(stats.songPlayCount['kugou:new1'], 1);
       expect(stats.songPlayCount['favorite_song'], 99);
       expect(stats.totalListenTime, const Duration(seconds: 15));
       expect(stats.topSongs.length, 10);
