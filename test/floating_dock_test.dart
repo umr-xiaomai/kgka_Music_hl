@@ -18,12 +18,17 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/app_events.dart';
 import 'package:kgka_music_hl/services/cache_service.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
-import 'package:kgka_music_hl/services/macos_system_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
+import 'package:kgka_music_hl/ui/app_theme.dart';
 import 'package:kgka_music_hl/ui/design_tokens.dart';
 import 'package:kgka_music_hl/ui/pages/app_shell.dart';
 import 'package:kgka_music_hl/ui/pages/home_page.dart';
+import 'package:kgka_music_hl/ui/pages/library_page.dart';
+import 'package:kgka_music_hl/ui/pages/radio_page.dart';
+import 'package:kgka_music_hl/ui/pages/rank_page.dart';
+import 'package:kgka_music_hl/ui/pages/search_page.dart';
+import 'package:kgka_music_hl/ui/pages/settings_page.dart';
 import 'package:kgka_music_hl/ui/widgets/liquid_glass_ui.dart';
 import 'package:kgka_music_hl/ui/widgets/macos_window_drag_area.dart';
 import 'package:kgka_music_hl/ui/widgets/toast.dart';
@@ -117,6 +122,7 @@ Future<({ThemeController theme, PlayerController player})> _pumpDesktopShell(
   required TargetPlatform platform,
   Size size = const Size(1080, 720),
   bool liquidGlassEnabled = true,
+  Brightness brightness = Brightness.light,
   Song? initialSong,
 }) async {
   tester.view.physicalSize = size;
@@ -157,10 +163,14 @@ Future<({ThemeController theme, PlayerController player})> _pumpDesktopShell(
   final localMusic = LocalMusicController(autoInit: false);
   addTearDown(localMusic.dispose);
 
+  final baseTheme = brightness == Brightness.dark
+      ? AppTheme.dark()
+      : AppTheme.light();
+
   await tester.pumpWidget(
     MaterialApp(
       navigatorKey: Toast.navigatorKey,
-      theme: ThemeData(platform: platform, useMaterial3: true),
+      theme: baseTheme.copyWith(platform: platform),
       builder: (_, child) => platform == TargetPlatform.macOS
           ? MacosWindowFrame(child: child!)
           : child!,
@@ -185,15 +195,10 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    MacosSystemService.isFullScreen.value = false;
-  });
-
-  tearDown(() {
-    MacosSystemService.isFullScreen.value = false;
   });
 
   testWidgets(
-    '3-platform desktop shell renders floating Dock in Stack with content inset and full-width highlights',
+    '3-platform desktop shell renders floating Dock in Stack with content inset, drag clearance, and full-width highlights',
     (tester) async {
       final platform = defaultTargetPlatform;
       await _pumpDesktopShell(tester, platform: platform);
@@ -210,11 +215,15 @@ void main() {
       );
       expect(clipRRect.borderRadius, BorderRadius.circular(AppRadius.xxl));
 
-      // Floating Dock geometry & outer margin.
+      // Floating Dock geometry & outer margin, non-overlapping with macOS 0..32dp drag area.
       final dockRect = tester.getRect(dockFinder);
       expect(dockRect.left, AppLayout.desktopDockMarginLeft);
       expect(dockRect.width, AppLayout.desktopDockWidth);
       expect(dockRect.top, platform == TargetPlatform.macOS ? 38.0 : 12.0);
+      if (platform == TargetPlatform.macOS) {
+        final dragRect = tester.getRect(find.byType(MacosWindowDragArea));
+        expect(dockRect.top, greaterThanOrEqualTo(dragRect.bottom));
+      }
       expect(
         dockRect.bottom,
         closeTo(
@@ -225,7 +234,7 @@ void main() {
         ),
       );
 
-      // Page content has proper left inset so it is not obscured by the floating Dock.
+      // Page content has proper left inset (100dp) so it is not obscured by the floating Dock.
       final homeRect = tester.getRect(find.byType(HomePage));
       expect(homeRect.left, AppLayout.desktopDockContentInset);
       expect(homeRect.left, greaterThan(dockRect.right));
@@ -242,6 +251,10 @@ void main() {
       expect(animatedContainers.length, 6);
       for (final finder in [
         find.ancestor(
+          of: find.text('搜索'),
+          matching: find.byType(AnimatedContainer),
+        ),
+        find.ancestor(
           of: find.text('首页'),
           matching: find.byType(AnimatedContainer),
         ),
@@ -250,7 +263,15 @@ void main() {
           matching: find.byType(AnimatedContainer),
         ),
         find.ancestor(
+          of: find.text('电台'),
+          matching: find.byType(AnimatedContainer),
+        ),
+        find.ancestor(
           of: find.text('我的'),
+          matching: find.byType(AnimatedContainer),
+        ),
+        find.ancestor(
+          of: find.text('设置'),
           matching: find.byType(AnimatedContainer),
         ),
       ]) {
@@ -265,9 +286,19 @@ void main() {
   );
 
   testWidgets(
-    'Windows/Linux floating Dock uses BackdropFilter, respects liquidGlassEnabled toggle, and freezes during player transition',
+    'All 3 desktop platforms use unified Flutter BackdropFilter glass with no native sidebar glass channel calls or background cutout',
     (tester) async {
       final platform = defaultTargetPlatform;
+      const channel = MethodChannel('kgka_music_hl/macos_system');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final invokedMethods = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        invokedMethods.add(call.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
       const song = Song(id: '1', hash: 'h1', title: '测试歌曲', artist: '歌手');
       final env = await _pumpDesktopShell(
         tester,
@@ -281,12 +312,18 @@ void main() {
         matching: find.byType(BackdropFilter),
       );
 
-      // Liquid glass enabled -> BackdropFilter active, no macOS cutout.
+      // Liquid glass enabled -> unified Flutter BackdropFilter active on macOS, Windows, Linux.
       expect(dockBlurFinder, findsOneWidget);
-      final bg = tester.widget<LiquidGlassBackground>(
-        find.byType(LiquidGlassBackground),
+      expect(find.byType(LiquidGlassBackground), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(LiquidGlassBackground),
+          matching: find.byType(ClipPath),
+        ),
+        findsNothing,
       );
-      expect(bg.transparentCutout, isNull);
+      expect(invokedMethods, isNot(contains('setSidebarGlass')));
+      expect(invokedMethods, isNot(contains('isFullScreen')));
 
       // Trigger player overlay transition -> BackdropFilter freezes during animation.
       AppEvents.requestOpenPlayer();
@@ -301,6 +338,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(dockBlurFinder, findsOneWidget);
 
+      // Custom background mode keeps unified BackdropFilter active.
+      await env.theme.setBackgroundEnabled(true);
+      await tester.pump();
+      expect(dockBlurFinder, findsOneWidget);
+      await env.theme.setBackgroundEnabled(false);
+      await tester.pump();
+      expect(dockBlurFinder, findsOneWidget);
+
       // Disable liquid glass -> BackdropFilter removed.
       await env.theme.setLiquidGlassEnabled(false);
       await tester.pump();
@@ -310,127 +355,142 @@ void main() {
       await env.theme.setLiquidGlassEnabled(true);
       await tester.pump();
       expect(dockBlurFinder, findsOneWidget);
+
+      // Still zero native sidebar glass / fullscreen channel calls across all transitions.
+      expect(invokedMethods, isNot(contains('setSidebarGlass')));
+      expect(invokedMethods, isNot(contains('isFullScreen')));
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.windows,
       TargetPlatform.linux,
+      TargetPlatform.macOS,
     }),
   );
 
   testWidgets(
-    'macOS floating Dock syncs native NSVisualEffectView, punches out LiquidGlassBackground, and falls back gracefully on fullscreen/toggle/overlay/resize',
+    'Clicking every floating Dock destination on macOS, Windows, and Linux switches pages and triggers callbacks cleanly',
     (tester) async {
-      const channel = MethodChannel('kgka_music_hl/macos_system');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      final glassCalls = <Map<Object?, Object?>>[];
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'setSidebarGlass') {
-          glassCalls.add(Map<Object?, Object?>.from(call.arguments as Map));
-        } else if (call.method == 'isFullScreen') {
-          return false;
-        }
-        return null;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-      const song = Song(id: '2', hash: 'h2', title: 'macOS测试', artist: '歌手');
-      final env = await _pumpDesktopShell(
-        tester,
-        platform: TargetPlatform.macOS,
-        initialSong: song,
-      );
+      final platform = defaultTargetPlatform;
+      await _pumpDesktopShell(tester, platform: platform);
 
       final dockFinder = find.byKey(_dockKey);
-      final dockBlurFinder = find.descendant(
-        of: dockFinder,
-        matching: find.byType(BackdropFilter),
+      expect(find.byType(HomePage), findsOneWidget);
+      expect(find.byType(RankPage), findsNothing);
+      expect(find.byType(RadioPage), findsNothing);
+      expect(find.byType(LibraryPage), findsNothing);
+
+      // Tap 排行榜 -> switches to RankPage (index 1).
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('排行榜')),
       );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(RankPage), findsOneWidget);
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 1);
 
-      // Native glass active: Flutter BackdropFilter skipped, background cutout active, native channel synced.
-      expect(dockBlurFinder, findsNothing);
-      final bg = tester.widget<LiquidGlassBackground>(
-        find.byType(LiquidGlassBackground),
+      // Tap 电台 -> switches to RadioPage (index 2).
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('电台')),
       );
-      expect(bg.transparentCutout, isNotNull);
-      expect(bg.transparentCutout!.tlRadiusX, AppRadius.xxl);
-      expect(glassCalls, isNotEmpty);
-      expect(glassCalls.last['visible'], isTrue);
-      expect(glassCalls.last['x'], AppLayout.desktopDockMarginLeft);
-      expect(glassCalls.last['width'], AppLayout.desktopDockWidth);
-      expect(glassCalls.last['cornerRadius'], AppRadius.xxl);
-      final initialHeight = glassCalls.last['height'] as double;
-      expect(initialHeight, greaterThan(0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(RadioPage), findsOneWidget);
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 2);
 
-      // Window resize -> native glass frame updates with new height.
-      tester.view.physicalSize = const Size(1200, 860);
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isTrue);
-      expect(glassCalls.last['height'] as double, greaterThan(initialHeight));
-
-      // Fullscreen fallback -> hides native glass, removes cutout, activates Flutter BackdropFilter.
-      MacosSystemService.isFullScreen.value = true;
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isFalse);
-      expect(
-        tester
-            .widget<LiquidGlassBackground>(find.byType(LiquidGlassBackground))
-            .transparentCutout,
-        isNull,
+      // Tap 我的 -> switches to LibraryPage (index 3).
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('我的')),
       );
-      expect(dockBlurFinder, findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(LibraryPage), findsOneWidget);
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 3);
 
-      // Exit fullscreen -> native glass restores.
-      MacosSystemService.isFullScreen.value = false;
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isTrue);
-      expect(
-        tester
-            .widget<LiquidGlassBackground>(find.byType(LiquidGlassBackground))
-            .transparentCutout,
-        isNotNull,
+      // Tap 首页 -> switches back to HomePage (index 0).
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('首页')),
       );
-      expect(dockBlurFinder, findsNothing);
-
-      // Player overlay open -> hides native glass and removes cutout.
-      AppEvents.requestOpenPlayer();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(glassCalls.last['visible'], isFalse);
-      expect(
-        tester
-            .widget<LiquidGlassBackground>(find.byType(LiquidGlassBackground))
-            .transparentCutout,
-        isNull,
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 0);
+
+      // Tap 搜索 -> opens SearchPage route, then pop back.
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('搜索')),
       );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SearchPage), findsOneWidget);
+      Navigator.of(tester.element(find.byType(SearchPage))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(SearchPage), findsNothing);
 
-      // Close player overlay -> native glass restores.
-      await tester.pump(const Duration(milliseconds: 350));
-      AppEvents.requestEscape();
+      // Tap 设置 -> opens SettingsPage route, then pop back.
+      await tester.tap(
+        find.descendant(of: dockFinder, matching: find.text('设置')),
+      );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(glassCalls.last['visible'], isTrue);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SettingsPage), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }),
+  );
 
-      // Custom background enabled -> falls back to Flutter BackdropFilter.
-      await env.theme.setBackgroundEnabled(true);
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isFalse);
-      expect(dockBlurFinder, findsOneWidget);
-      await env.theme.setBackgroundEnabled(false);
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isTrue);
+  testWidgets(
+    'Floating Dock adapts surface tint, border, and shadow cleanly for light and dark themes',
+    (tester) async {
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        await _pumpDesktopShell(
+          tester,
+          platform: TargetPlatform.macOS,
+          brightness: brightness,
+        );
+        // Allow MaterialApp's AnimatedTheme to settle when switching brightness.
+        await tester.pump(const Duration(milliseconds: 300));
 
-      // Disable liquidGlassEnabled -> hides native glass and keeps no BackdropFilter.
-      await env.theme.setLiquidGlassEnabled(false);
-      await tester.pump();
-      await tester.pump();
-      expect(glassCalls.last['visible'], isFalse);
-      expect(dockBlurFinder, findsNothing);
+        final dockFinder = find.byKey(_dockKey);
+        final outerBox = tester.widget<DecoratedBox>(
+          find
+              .descendant(of: dockFinder, matching: find.byType(DecoratedBox))
+              .first,
+        );
+        final outerDecoration = outerBox.decoration as BoxDecoration;
+        expect(outerDecoration.boxShadow, isNotEmpty);
+
+        final innerBox = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.descendant(
+                  of: dockFinder,
+                  matching: find.byType(BackdropFilter),
+                ),
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final innerDecoration = innerBox.decoration as BoxDecoration;
+        expect(innerDecoration.color, isNotNull);
+        expect(innerDecoration.border, isA<Border>());
+
+        if (brightness == Brightness.dark) {
+          expect(innerDecoration.color!.a, closeTo(0.72, 0.01));
+          expect(
+            outerDecoration.boxShadow!.first.color,
+            const Color(0x4D000000),
+          );
+        } else {
+          expect(innerDecoration.color!.a, closeTo(0.78, 0.01));
+          expect(
+            outerDecoration.boxShadow!.first.color,
+            const Color(0x16000000),
+          );
+        }
+      }
     },
     variant: const TargetPlatformVariant({TargetPlatform.macOS}),
   );
