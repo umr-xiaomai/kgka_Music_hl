@@ -329,6 +329,7 @@ class DownloadScheduler {
     final key = DownloadIndex.keyFor(song);
     final oldPath = attempt.previousCompleted?.filePath;
     String? created;
+    String? pendingPath;
     var published = false;
     var preserveCreated = false;
     try {
@@ -373,6 +374,7 @@ class DownloadScheduler {
         },
       );
       created = path;
+      pendingPath = path;
       pendingFiles.add(path);
       try {
         await onPathClaimed?.call(path);
@@ -381,6 +383,7 @@ class DownloadScheduler {
       }
       if (_downloadAttempts[key] != attempt) return;
       final landedStamp = await _service.downloadStamp(path);
+      if (_downloadAttempts[key] != attempt) return;
       if (landedStamp == null) throw StateError('下载文件已不可用');
       if (!await _acquireMetadataSlot(key, attempt)) return;
       try {
@@ -388,6 +391,7 @@ class DownloadScheduler {
         final metadata = await metadataFuture;
         if (_downloadAttempts[key] != attempt) return;
         final currentStamp = await _service.downloadStamp(path);
+        if (_downloadAttempts[key] != attempt) return;
         if (currentStamp == null) throw StateError('下载文件已不可用');
         if (currentStamp != landedStamp) {
           preserveCreated = true;
@@ -406,8 +410,10 @@ class DownloadScheduler {
         );
         if (_downloadAttempts[key] != attempt) return;
         if (await _service.fileSize(path) <= 0) {
+          if (_downloadAttempts[key] != attempt) return;
           throw StateError('下载文件已不可用');
         }
+        if (_downloadAttempts[key] != attempt) return;
         var finalPath = path;
         if (oldPath != null &&
             oldPath.isNotEmpty &&
@@ -434,8 +440,27 @@ class DownloadScheduler {
               created = null;
               final stagedLrc = DownloadMetadataWriter.lyricsFilePath(path);
               final targetLrc = DownloadMetadataWriter.lyricsFilePath(oldPath);
+              if (_downloadAttempts[key] != attempt) {
+                if (DownloadIndex.pathKey(stagedLrc) !=
+                        DownloadIndex.pathKey(targetLrc) &&
+                    await FileSystemEntity.type(
+                          stagedLrc,
+                          followLinks: false,
+                        ) ==
+                        FileSystemEntityType.file) {
+                  await _service.deleteManagedDownloadFile(stagedLrc);
+                }
+                return;
+              }
               if (await FileSystemEntity.type(stagedLrc, followLinks: false) ==
                   FileSystemEntityType.file) {
+                if (_downloadAttempts[key] != attempt) {
+                  if (DownloadIndex.pathKey(stagedLrc) !=
+                      DownloadIndex.pathKey(targetLrc)) {
+                    await _service.deleteManagedDownloadFile(stagedLrc);
+                  }
+                  return;
+                }
                 final lrcSwapped = await _service.replaceManagedDownloadFile(
                   stagedPath: stagedLrc,
                   targetPath: targetLrc,
@@ -445,10 +470,14 @@ class DownloadScheduler {
                 if (!lrcSwapped) {
                   await _service.deleteManagedDownloadFile(stagedLrc);
                 }
+                if (_downloadAttempts[key] != attempt) return;
               }
+            } else if (_downloadAttempts[key] != attempt) {
+              return;
             }
           }
         }
+        if (_downloadAttempts[key] != attempt) return;
         final completed = DownloadEntry(
           song: metadata.song,
           quality: quality,
@@ -468,6 +497,10 @@ class DownloadScheduler {
             _index.removeCompleted(key, completed);
           }
           rethrow;
+        }
+        if (_downloadAttempts[key] != attempt ||
+            !identical(_index.downloads[key], completed)) {
+          return;
         }
         // 扩展名或音质标签变化时，新记录已落盘后再清理旧托管文件及其未共用的同名歌词。
         if (oldPath != null &&
@@ -503,15 +536,15 @@ class DownloadScheduler {
       if (_downloadAttempts[key] != attempt) return;
       _fail(key, attempt, quality, error.toString());
     } finally {
-      if (created != null) {
-        try {
-          if (!published && !preserveCreated) {
-            await _service.deleteManagedDownloadFile(created);
-          }
-        } catch (error) {
-          debugPrint('[Download] 无法清理未发布文件: $error');
-        } finally {
-          pendingFiles.remove(created);
+      try {
+        if (created != null && !published && !preserveCreated) {
+          await _service.deleteManagedDownloadFile(created);
+        }
+      } catch (error) {
+        debugPrint('[Download] 无法清理未发布文件: $error');
+      } finally {
+        if (pendingPath != null) {
+          pendingFiles.remove(pendingPath);
         }
       }
       if (_downloadAttempts[key] == attempt) _downloadAttempts.remove(key);

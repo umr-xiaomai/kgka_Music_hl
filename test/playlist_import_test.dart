@@ -538,6 +538,223 @@ void main() {
       expect(result.skippedCount, 1);
     },
   );
+
+  test(
+    '4xx batch error bisects to isolate single bad track and imports remaining 19 valid songs',
+    () async {
+      final batchSizes = <int>[];
+      final addedHashes = <String>[];
+      final api = _BatchImportApi(
+        onSearch: (keywords) async {
+          final title = keywords.split(' ').last;
+          return [
+            Song(
+              id: title,
+              hash: 'HASH_$title',
+              title: title,
+              artist: '歌手',
+              duration: const Duration(seconds: 180),
+            ),
+          ];
+        },
+        onAdd: (songs) async {
+          batchSizes.add(songs.length);
+          if (songs.any((s) => s.title == 'Track_13')) {
+            throw ApiException('invalid track', statusCode: 400);
+          }
+          addedHashes.addAll(songs.map((s) => s.hash));
+        },
+      );
+
+      final tracks = [
+        for (var i = 0; i < 20; i++)
+          ExternalPlaylistTrack(
+            title: 'Track_$i',
+            artist: '歌手',
+            duration: const Duration(seconds: 180),
+          ),
+      ];
+      final result = await PlaylistImportService(api).import(
+        listId: '10',
+        tracks: tracks,
+        existingHashes: const {},
+        onProgress: (_) {},
+        shouldCancel: () => false,
+      );
+
+      expect(result.added, 19);
+      expect(result.processed, 20);
+      expect(result.unconfirmed, isEmpty);
+      expect(result.failures, hasLength(1));
+      expect(result.failures.single.trackName, contains('Track_13'));
+      expect(
+        result.failures.single.reason,
+        PlaylistImportFailureReason.apiRejected,
+      );
+      expect(addedHashes, hasLength(19));
+      expect(addedHashes, isNot(contains('HASH_Track_13')));
+      // Bisection takes O(log N) calls (~11) instead of 1 + 20 = 21 linear calls.
+      expect(batchSizes.first, 20);
+      expect(batchSizes.length, lessThan(15));
+    },
+  );
+
+  test(
+    'confirmed 4xx rejection removes hash from reservedHashes while PlaylistWriteUnconfirmed keeps it reserved',
+    () async {
+      final firstBatchDone = Completer<void>();
+      var badAttempts = 0;
+      final api = _BatchImportApi(
+        onSearch: (keywords) async {
+          if (keywords.contains('BadRetry')) {
+            await firstBatchDone.future;
+            return const [
+              Song(
+                id: 'bad',
+                hash: 'HASH_BAD',
+                title: 'BadRetry',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+            ];
+          }
+          final title = keywords.split(' ').last;
+          return [
+            Song(
+              id: title,
+              hash: title == 'Bad' ? 'HASH_BAD' : 'HASH_$title',
+              title: title,
+              artist: '歌手',
+              duration: const Duration(seconds: 180),
+            ),
+          ];
+        },
+        onAdd: (songs) async {
+          if (songs.any((s) => s.hash == 'HASH_BAD')) {
+            badAttempts++;
+            if (songs.length == 1 && !firstBatchDone.isCompleted) {
+              // Complete after single-song rejection so BadRetry searches afterward.
+              scheduleMicrotask(() {
+                if (!firstBatchDone.isCompleted) firstBatchDone.complete();
+              });
+            }
+            if (badAttempts <= 2) {
+              throw ApiException('rejected', statusCode: 422);
+            }
+          }
+        },
+      );
+
+      final result =
+          await PlaylistImportService(
+            api,
+            maxSearchConcurrency: 2,
+            writeBatchSize: 2,
+          ).import(
+            listId: '10',
+            tracks: const [
+              ExternalPlaylistTrack(
+                title: 'Bad',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+              ExternalPlaylistTrack(
+                title: 'Good',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+              ExternalPlaylistTrack(
+                title: 'BadRetry',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+            ],
+            existingHashes: const {},
+            onProgress: (_) {},
+            shouldCancel: () => false,
+          );
+
+      // Batch 1 [Bad, Good] fails 422 -> bisects -> Good succeeds, Bad fails 422 and frees HASH_BAD.
+      // BadRetry then succeeds instead of being skipped as duplicate!
+      expect(result.duplicates, 0);
+      expect(result.added, 2);
+      expect(result.failures, hasLength(1));
+      expect(result.processed, 3);
+
+      // Now verify PlaylistWriteUnconfirmed keeps hash reserved so later duplicate is skipped.
+      final unconfirmedBatchDone = Completer<void>();
+      var unconfirmedWriteCalls = 0;
+      final unconfirmedApi = _BatchImportApi(
+        onSearch: (keywords) async {
+          if (keywords.contains('LaterSame')) {
+            await unconfirmedBatchDone.future;
+            return const [
+              Song(
+                id: 'same',
+                hash: 'HASH_SAME',
+                title: 'LaterSame',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+            ];
+          }
+          final title = keywords.split(' ').last;
+          return [
+            Song(
+              id: title,
+              hash: title == 'FirstSame' ? 'HASH_SAME' : 'HASH_$title',
+              title: title,
+              artist: '歌手',
+              duration: const Duration(seconds: 180),
+            ),
+          ];
+        },
+        onAdd: (songs) async {
+          unconfirmedWriteCalls++;
+          scheduleMicrotask(() {
+            if (!unconfirmedBatchDone.isCompleted) {
+              unconfirmedBatchDone.complete();
+            }
+          });
+          throw PlaylistWriteUnconfirmed();
+        },
+      );
+
+      final unconfirmedResult =
+          await PlaylistImportService(
+            unconfirmedApi,
+            maxSearchConcurrency: 2,
+            writeBatchSize: 2,
+          ).import(
+            listId: '10',
+            tracks: const [
+              ExternalPlaylistTrack(
+                title: 'FirstSame',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+              ExternalPlaylistTrack(
+                title: 'Other',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+              ExternalPlaylistTrack(
+                title: 'LaterSame',
+                artist: '歌手',
+                duration: Duration(seconds: 180),
+              ),
+            ],
+            existingHashes: const {},
+            onProgress: (_) {},
+            shouldCancel: () => false,
+          );
+
+      expect(unconfirmedWriteCalls, 1);
+      expect(unconfirmedResult.unconfirmed, hasLength(2));
+      expect(unconfirmedResult.duplicates, 1);
+      expect(unconfirmedResult.processed, 3);
+    },
+  );
 }
 
 class _BatchImportApi extends Fake implements MusicApi {

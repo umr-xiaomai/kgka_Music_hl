@@ -9,24 +9,31 @@ import 'http_client_factory.dart';
 import 'json_codec_offload.dart';
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.statusCode});
+  ApiException(this.message, {this.statusCode, this.isTimeout = false});
 
   final String message;
   final int? statusCode;
+  final bool isTimeout;
 
   @override
   String toString() => 'ApiException($statusCode): $message';
 }
 
 class ApiClient {
+  static const Duration defaultNonIdempotentWriteTimeout = Duration(
+    seconds: 75,
+  );
+
   ApiClient({
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 15),
+    this.nonIdempotentWriteTimeout = defaultNonIdempotentWriteTimeout,
   }) : _client = client ?? createDefaultHttpClient();
 
   static final Random _retryJitter = Random();
 
   final Duration requestTimeout;
+  final Duration nonIdempotentWriteTimeout;
 
   final http.Client _client;
   String? token;
@@ -66,7 +73,6 @@ class ApiClient {
     required Map<String, String> headers,
     Map<String, Object?>? body,
     Duration? timeout,
-    bool applyTimeout = true,
   }) {
     final abort = Completer<void>();
     final request =
@@ -75,12 +81,11 @@ class ApiClient {
           ..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);
     final response = _client.send(request).then(http.Response.fromStream);
-    if (!applyTimeout) return response;
     return response.timeout(
       timeout ?? requestTimeout,
       onTimeout: () {
         if (!abort.isCompleted) abort.complete();
-        throw ApiException('请求超时，请检查网络后重试');
+        throw ApiException('请求超时，请检查网络后重试', isTimeout: true);
       },
     );
   }
@@ -223,8 +228,8 @@ class ApiClient {
   }) {
     final uri = AppConfig.apiUri(path, query);
     return _sendWithRetry(
-      // 歌单写入没有幂等键且未传 timeout 时，保持一次提交并等待服务端结果；
-      // 显式传 timeout 的非重试请求（如听歌时长上报）按上限快速失败。
+      // 非重试写请求（如歌单写入）禁用自动重试，同时强制施加硬超时上限（默认 75s），
+      // 防止半开 TCP 或丢包导致请求永久挂起；显式传 timeout（如听歌时长上报）按调用方上限执行。
       () => _request(
         'POST',
         uri,
@@ -235,8 +240,8 @@ class ApiClient {
           targetUri: uri,
         ),
         body: body,
-        timeout: timeout,
-        applyTimeout: retry || timeout != null,
+        timeout:
+            timeout ?? (retry ? requestTimeout : nonIdempotentWriteTimeout),
       ),
       unwrap: false,
       maxRetries: retry ? 2 : 0,
@@ -353,7 +358,7 @@ class ApiClient {
         timeout ?? requestTimeout,
         onTimeout: () {
           abortRequest();
-          throw ApiException('请求超时，请检查网络后重试');
+          throw ApiException('请求超时，请检查网络后重试', isTimeout: true);
         },
       );
       final response = await responseFuture;
