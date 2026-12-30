@@ -50,21 +50,29 @@ class CaptionService {
         'getMetrics',
       );
       if (result == null) return null;
-      final height = result['captionHeight'];
-      final width = result['buttonWidth'];
-      if (height is! int || width is! int) return null;
-      if (height <= 0 || width <= 0) return null;
-      return CaptionMetrics(
-        heightPx: height,
-        buttonWidthPx: width,
-        devicePixelRatio: _devicePixelRatio,
-      );
+      return _parseMetrics(result);
     } on MissingPluginException {
       return null;
     } on PlatformException catch (error) {
       debugPrint('[KA Music][caption] getMetrics failed: $error');
       return null;
     }
+  }
+
+  /// 解析原生下发的几何：优先用原生附带的 `dpi` 换算像素比，避免在
+  /// WM_DPICHANGED 期间 FlutterView 尚未更新 DPR 时「新物理像素 ÷ 旧 DPR」。
+  CaptionMetrics? _parseMetrics(Map<dynamic, dynamic> result) {
+    final height = result['captionHeight'];
+    final width = result['buttonWidth'];
+    if (height is! int || width is! int) return null;
+    if (height <= 0 || width <= 0) return null;
+    final rawDpi = result['dpi'];
+    final dpi = rawDpi is num ? rawDpi.toDouble() : null;
+    return CaptionMetrics(
+      heightPx: height,
+      buttonWidthPx: width,
+      devicePixelRatio: (dpi != null && dpi > 0) ? dpi / 96.0 : _devicePixelRatio,
+    );
   }
 
   /// 当前主窗口的像素比。
@@ -120,14 +128,15 @@ class CaptionService {
 
   bool _handlerRegistered = false;
 
-  /// 注销静态通道上的回调（见 WindowService.dispose 的说明）。
+  /// 注销静态通道上的回调并清空监听器（见 WindowService.dispose 的说明）。
   void dispose() {
+    onMaximizedChanged = null;
+    onMetricsChanged = null;
     if (_handlerRegistered) {
       _channel.setMethodCallHandler(null);
       _handlerRegistered = false;
     }
   }
-
 
   /// 窗口最大化状态变化回调。
   ///
@@ -151,17 +160,8 @@ class CaptionService {
     } else if (call.method == 'onMetricsChanged') {
       final args = call.arguments;
       if (args is Map) {
-        final height = args['captionHeight'];
-        final buttonWidth = args['buttonWidth'];
-        if (height is int && buttonWidth is int && height > 0) {
-          onMetricsChanged?.call(
-            CaptionMetrics(
-              heightPx: height,
-              buttonWidthPx: buttonWidth,
-              devicePixelRatio: _devicePixelRatio,
-            ),
-          );
-        }
+        final metrics = _parseMetrics(args);
+        if (metrics != null) onMetricsChanged?.call(metrics);
       }
     }
     return null;
@@ -246,4 +246,15 @@ class CaptionMetrics {
 
   /// 单个窗口按钮宽度（逻辑像素）。
   double get buttonWidth => buttonWidthPx / devicePixelRatio;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CaptionMetrics &&
+          other.heightPx == heightPx &&
+          other.buttonWidthPx == buttonWidthPx &&
+          other.devicePixelRatio == devicePixelRatio;
+
+  @override
+  int get hashCode => Object.hash(heightPx, buttonWidthPx, devicePixelRatio);
 }

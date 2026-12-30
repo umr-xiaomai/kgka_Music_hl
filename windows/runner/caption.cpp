@@ -43,16 +43,19 @@ CaptionHost::~CaptionHost() {
   }
 }
 
-void CaptionHost::UpdateMetrics() {
+void CaptionHost::UpdateMetrics(UINT dpi) {
   // 每次现算：跨显示器拖动或系统缩放变化后自动跟随，不需要额外的失效逻辑。
   // 拿不到 DPI 时（窗口还没建好）退回系统 DPI，不会算出 0。
-  UINT dpi = top_level_ != nullptr ? ::GetDpiForWindow(top_level_) : 0;
+  if (dpi == 0) {
+    dpi = top_level_ != nullptr ? ::GetDpiForWindow(top_level_) : 0;
+  }
   if (dpi == 0) {
     dpi = ::GetDpiForSystem();
   }
   if (dpi == 0) {
     dpi = USER_DEFAULT_SCREEN_DPI;
   }
+  dpi_ = dpi;
 
   // caption 高度 = 标题栏 + 上边框 + 内边距，与系统原生的那条带完全等高。
   // 96 DPI 下是 23 + 4 + 4 = 31，和实测的运行中窗口一致。
@@ -106,7 +109,11 @@ std::optional<LRESULT> CaptionHost::HandleMessage(UINT message,
 
     case WM_DPICHANGED:
       // DPI 变了，度量要跟着变（按钮宽度、顶栏高度都会变）。
-      UpdateMetrics();
+      // 直接取消息里的新 DPI：此刻 Win32Window 尚未按 suggested rect 调整窗口，
+      // 而且 Dart 侧 FlutterView 的 DPR 可能还没更新，必须把新 DPI 一并推给 Dart。
+      UpdateMetrics(HIWORD(wparam));
+      NotifyMetricsChanged();
+      return std::nullopt;
       // 原生这边已经重算，Dart 侧的 CaptionMetrics 还是旧值，必须推过去，
       // 否则顶栏会按旧高度布局（留空隙或压住内容）。
       NotifyMetricsChanged();
@@ -146,12 +153,23 @@ void CaptionHost::NotifyMetricsChanged() {
   if (!channel_) {
     return;
   }
+  // 只有度量或 DPI 真的变了才跨通道推送，避免连续 DPI/尺寸消息反复 setState。
+  if (caption_height_px_ == last_notified_caption_height_px_ &&
+      button_width_px_ == last_notified_button_width_px_ &&
+      dpi_ == last_notified_dpi_) {
+    return;
+  }
+  last_notified_caption_height_px_ = caption_height_px_;
+  last_notified_button_width_px_ = button_width_px_;
+  last_notified_dpi_ = dpi_;
+
   // 用与 getMetrics 相同的字段名，Dart 侧可以直接复用解析逻辑。
   flutter::EncodableMap args;
   args[flutter::EncodableValue("captionHeight")] =
       flutter::EncodableValue(caption_height_px_);
   args[flutter::EncodableValue("buttonWidth")] =
       flutter::EncodableValue(button_width_px_);
+  args[flutter::EncodableValue("dpi")] = flutter::EncodableValue(dpi_);
   channel_->InvokeMethod("onMetricsChanged",
                          std::make_unique<flutter::EncodableValue>(args));
 }
@@ -235,6 +253,7 @@ void CaptionHost::HandleMethodCall(
         flutter::EncodableValue(caption_height_px_);
     map[flutter::EncodableValue("buttonWidth")] =
         flutter::EncodableValue(button_width_px_);
+    map[flutter::EncodableValue("dpi")] = flutter::EncodableValue(dpi_);
     result->Success(flutter::EncodableValue(map));
     return;
   }

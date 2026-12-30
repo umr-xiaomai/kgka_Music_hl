@@ -1,4 +1,3 @@
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -82,7 +81,6 @@ class WindowService {
       _handlerRegistered = false;
     }
   }
-
 
   Future<dynamic> _handleCall(MethodCall call) async {
     switch (call.method) {
@@ -173,9 +171,4 @@ class WindowService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(closeToTrayKey, enabled);
   }
-
-  /// 当前进程是否运行在 Windows 桌面（而非 Android 等）。
-  ///
-  /// 用 dart:io 而不是 defaultTargetPlatform：这里要判断的是宿主平台的事实，
-  /// 与 widget 层的平台覆盖无关。
 }

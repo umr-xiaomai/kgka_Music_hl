@@ -42,6 +42,25 @@ class _Api extends MusicApi {
 
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
+
+  Completer<List<Song>>? fmCompleter;
+
+  @override
+  Future<List<Song>> personalFm({
+    String? hash,
+    String? songId,
+    int? playtime,
+    bool isOverplay = false,
+  }) {
+    final completer = fmCompleter;
+    if (completer != null) return completer.future;
+    return super.personalFm(
+      hash: hash,
+      songId: songId,
+      playtime: playtime,
+      isOverplay: isOverplay,
+    );
+  }
 }
 
 const _a = Song(
@@ -74,6 +93,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   late Directory root;
+  late _Api api;
   late PlaybackRig rig;
   late PlaybackStateStore store;
 
@@ -104,7 +124,8 @@ void main() {
     messenger.setMockMethodCallHandler(pathChannel, (call) async {
       return root.path;
     });
-    rig = PlaybackRig(_Api());
+    api = _Api();
+    rig = PlaybackRig(api);
     await rig.player.settingsRestored;
     store = PlaybackStateStore();
     addTearDown(() async {
@@ -205,5 +226,45 @@ void main() {
     expect(await store.readPosition(_a.hash), isNull);
 
     gate.complete();
+  });
+
+  test('私人 FM 请求在途（未产生新队列）时退出/失焦保存不覆盖原状态，失败后也不覆盖', () async {
+    await writeSavedState();
+    api.fmCompleter = Completer<List<Song>>();
+
+    final fmFuture = rig.player.startPersonalFm();
+    expect(rig.player.isLoadingPersonalFm, isTrue);
+
+    // 请求还在路上：队列与当前曲仍是初始空值，不能当成「用户清空」写下去。
+    await rig.player.persistCurrentStateAndWait();
+    rig.player.setAppForeground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    rig.player.persistCurrentStateSync();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await expectSavedStateIntact();
+
+    // 网络失败返回后同样没有改变内存队列，保护依然有效。
+    api.fmCompleter!.completeError(StateError('network down'));
+    expect(await fmFuture, isFalse);
+    expect(rig.player.isLoadingPersonalFm, isFalse);
+    await rig.player.persistCurrentStateAndWait();
+    await expectSavedStateIntact();
+  });
+
+  test('私人 FM 在途期间保留旧状态，成功产出新队列后正常落盘新状态', () async {
+    await writeSavedState();
+    api.fmCompleter = Completer<List<Song>>();
+
+    final fmFuture = rig.player.startPersonalFm();
+    await rig.player.persistCurrentStateAndWait();
+    await expectSavedStateIntact();
+
+    api.fmCompleter!.complete(const [_c]);
+    expect(await fmFuture, isTrue);
+    await rig.player.persistCurrentStateAndWait();
+
+    final saved = await store.readQueue();
+    expect(saved.fromFile, isTrue);
+    expect(saved.song?.hash, _c.hash);
   });
 }

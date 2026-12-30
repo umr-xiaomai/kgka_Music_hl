@@ -114,6 +114,15 @@ void main() {
       expect(await CaptionService().getMetrics(), isNull);
     });
 
+    test('优先使用原生下发的 dpi 换算像素比，不依赖视图 DPR', () async {
+      metricsReply = {'captionHeight': 46, 'buttonWidth': 69, 'dpi': 144};
+      final metrics = await CaptionService().getMetrics();
+      expect(metrics, isNotNull);
+      expect(metrics!.devicePixelRatio, closeTo(1.5, 0.0001));
+      expect(metrics.height, closeTo(31.0, 0.001));
+      expect(metrics.buttonWidth, closeTo(46.0, 0.001));
+    });
+
     test('原生返回缺字段时返回 null', () async {
       metricsReply = {'captionHeight': 31};
       expect(await CaptionService().getMetrics(), isNull);
@@ -251,6 +260,61 @@ void main() {
         throw PlatformException(code: 'boom');
       });
       expect(await CaptionService().queryMaximized(), isFalse);
+    });
+
+    test('onMetricsChanged 用原生附带的 dpi 换算，并过滤非法尺寸', () async {
+      final service = CaptionService();
+      addTearDown(service.dispose);
+      final received = <CaptionMetrics>[];
+      service.onMetricsChanged = received.add;
+      await service.initialize();
+
+      Future<void> send(Map<String, dynamic> args) => messenger.handlePlatformMessage(
+        'kgka_music_hl/caption',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onMetricsChanged', args),
+        ),
+        (_) {},
+      );
+
+      await send({'captionHeight': 40, 'buttonWidth': 60, 'dpi': 120});
+      expect(received, hasLength(1));
+      expect(received.single.devicePixelRatio, closeTo(1.25, 0.0001));
+      expect(received.single.height, closeTo(32.0, 0.001));
+      expect(received.single.buttonWidth, closeTo(48.0, 0.001));
+
+      await send({'captionHeight': 40, 'buttonWidth': 0, 'dpi': 120});
+      expect(received, hasLength(1));
+    });
+
+    test('dispose 注销静态通道 handler 并清空回调', () async {
+      final service = CaptionService();
+      var maximizedCalls = 0;
+      var metricsCalls = 0;
+      service.onMaximizedChanged = (_) => maximizedCalls++;
+      service.onMetricsChanged = (_) => metricsCalls++;
+      await service.initialize();
+
+      service.dispose();
+      expect(service.onMaximizedChanged, isNull);
+      expect(service.onMetricsChanged, isNull);
+
+      await messenger.handlePlatformMessage(
+        'kgka_music_hl/caption',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onMaximizedChanged', {'maximized': true}),
+        ),
+        (_) {},
+      );
+      await messenger.handlePlatformMessage(
+        'kgka_music_hl/caption',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onMetricsChanged', {'captionHeight': 31, 'buttonWidth': 46}),
+        ),
+        (_) {},
+      );
+      expect(maximizedCalls, 0);
+      expect(metricsCalls, 0);
     });
   });
 

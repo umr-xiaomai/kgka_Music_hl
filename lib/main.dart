@@ -260,6 +260,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 先注册事件推送，再读几何：反过来的话，第一次最大化状态变化
     // 可能在 handler 就绪前就发生了。
     await _caption.initialize();
+    if (!mounted) return;
     // 跨显示器拖动或改系统缩放后，原生按新 DPI 重算高度与按钮宽度并推过来。
     // 不接的话 Dart 仍按旧度量布局，顶栏会留空隙或压住内容。
     _caption.onMetricsChanged = (metrics) {
@@ -281,6 +282,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 引擎的「最后一个窗口」判定被 just_audio_windows 的 MediaPlayer
     // 额外创建的顶层 SMTC 窗口破坏，didRequestAppExit 永远不会被调用。
     await _window.initialize();
+    if (!mounted) return;
     _window.onCloseRequested = _handleCloseRequested;
     // 托盘图标挂上之前一律不隐藏：安装可能失败（原生模块缺失、资源管理器
     // 尚未就绪等），此时窗口一旦隐藏就没有任何入口能恢复。先下发保守策略，
@@ -291,7 +293,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
     // 托盘总开关关闭时完全不挂图标：既不建菜单，也不占通知区域。
     // 关掉总开关的人要的就是「没有托盘」，这时候还留一个图标是最糟的体验。
-    if (!await TrayService.isTrayEnabled()) return;
+    final trayEnabled = await TrayService.isTrayEnabled();
+    if (!mounted || !trayEnabled) return;
 
     final tray = TrayController(
       player: _player,
@@ -303,10 +306,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     );
     _tray = tray;
     final ready = await tray.initialize();
-    if (!mounted) {
-      // 初始化期间页面已卸载：刚建好的控制器要立即释放，不能挂在已销毁的
-      // State 上（它的定时器与监听会在触发时访问已释放的控制器）。
-      _tray = null;
+    if (!mounted || _quitting) {
+      // 初始化期间页面已卸载（或已开始退出）：刚建好的控制器要立即释放，
+      // 不能挂在已销毁的 State 上（它的定时器与监听会访问已释放的控制器），
+      // 也不能在退出收尾之后才挂上托盘图标。
+      if (identical(_tray, tray)) _tray = null;
       await tray.dispose();
       return;
     }
@@ -322,7 +326,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 图标确实挂上了，才允许按设置隐藏。本次启动生效的策略在这里定下来，
     // 关闭回调与 didRequestAppExit 都只读这个字段。
     final hideOnClose = await WindowService.isCloseToTrayEnabled();
-    if (!mounted) return;
+    if (!mounted || _quitting) {
+      if (identical(_tray, tray)) _tray = null;
+      await tray.dispose();
+      return;
+    }
     _hideOnClose = hideOnClose;
     await _window.setClosePolicy(hideOnClose: hideOnClose);
   }
@@ -493,6 +501,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 先摘托盘、注销静态通道上的 handler，再释放播放器与控制器：
+    // 否则卸载后菜单防抖定时器、onCloseRequested 闭包或通道回调仍会访问
+    // 已经销毁的 _player / _auth。
+    final tray = _tray;
+    _tray = null;
+    if (tray != null) unawaited(tray.dispose());
+    _caption.dispose();
+    _window.dispose();
     MacosSystemService.setMenuCommandHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _auth.removeListener(_refreshSystemMediaControls);
@@ -595,11 +611,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 窗口之后 MediaPlayer.Close() 就再也等不到窗口消息了。
     await _player.persistCurrentStateAndWait();
     await _tray?.dispose();
-    try {
-      await _player.audioPlayer.dispose();
-    } catch (error) {
-      debugPrint('[KA Music][window] player dispose during exit failed: $error');
-    }
+    await _disposeAudioPlayerWithTimeout();
     await _flushLogsBeforeExit();
     return AppExitResponse.exit;
   }
@@ -642,13 +654,28 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   Future<void> _shutdownAndClose() async {
     await _player.persistCurrentStateAndWait();
     await _tray?.dispose();
-    try {
-      await _player.audioPlayer.dispose();
-    } catch (error) {
-      debugPrint('[KA Music][window] player dispose during quit failed: $error');
-    }
+    await _disposeAudioPlayerWithTimeout();
     await _flushLogsBeforeExit();
     await _window.close();
+  }
+
+  /// 释放底层播放器并限时等待（2 秒）。
+  ///
+  /// 托盘菜单点「退出」走 _shutdownAndClose，没有 WindowHost 的 3 秒原生兜底
+  /// 定时器；didRequestAppExit 同样没有。若 MediaPlayer.dispose 阻塞，不能
+  /// 因为 _quitting 已置位而永远走不到 _window.close()。超时后继续退出流程，
+  /// 剩余底层资源由随后的窗口销毁与进程退出回收。
+  Future<void> _disposeAudioPlayerWithTimeout() async {
+    try {
+      await _player.audioPlayer.dispose().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          debugPrint('[KA Music][window] audioPlayer.dispose timed out (2s)');
+        },
+      );
+    } catch (error) {
+      debugPrint('[KA Music][window] player dispose failed: $error');
+    }
   }
 
   /// 退出前把缓冲里的日志刷到磁盘。

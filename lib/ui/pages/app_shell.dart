@@ -267,6 +267,9 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
+    // 播放页可能随登出（AppShell 卸载）或路由移除而销毁，不能残留 true
+    // 让浅色登录页/首页的顶栏按钮保持白色不可见。
+    AppEvents.playerPageOnTop.value = false;
     widget.auth.removeListener(_onSearchRequest);
     widget.auth.removeListener(_onOpenPlayerRequest);
     AppEvents.pendingSearch.removeListener(_onSearchRequest);

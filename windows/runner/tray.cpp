@@ -78,6 +78,11 @@ bool TrayIcon::Install(HWND window) {
   // 即便图标资源缺失也照常安装：托盘项仍能弹菜单、承载「显示/退出」，
   // 只是没有图形。这比整个托盘功能不可用要好。
   AddOrUpdateIcon();
+  // 安装失败同样视为「不该有图标」：Dart 随后释放控制器并调 Remove()，
+  // 若这里不把 removed_ 置回 true，Remove() 提前返回后 Explorer 重启仍会复活图标。
+  if (!installed_) {
+    removed_ = true;
+  }
   return installed_;
 }
 
@@ -121,17 +126,17 @@ void TrayIcon::AddOrUpdateIcon() {
 }
 
 void TrayIcon::Remove() {
-  if (!installed_ || window_ == nullptr) {
-    return;
-  }
-  NOTIFYICONDATAW data{};
-  data.cbSize = sizeof(data);
-  data.hWnd = window_;
-  data.uID = 1;
-  ::Shell_NotifyIconW(NIM_DELETE, &data);
-  installed_ = false;
-  // 记住这是主动移除：之后 Explorer 重启不该把图标挂回去。
+  // 入口无条件先标记主动移除：Install() 失败时 installed_ 本来就是 false，
+  // 若因提前返回跳过这一步，后续 TaskbarCreated 仍会挂出无人接管的僵尸图标。
   removed_ = true;
+  if (installed_ && window_ != nullptr) {
+    NOTIFYICONDATAW data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = window_;
+    data.uID = 1;
+    ::Shell_NotifyIconW(NIM_DELETE, &data);
+  }
+  installed_ = false;
 }
 
 void TrayIcon::SetToolTip(const std::wstring& tooltip) {
@@ -249,6 +254,19 @@ void TrayIcon::ShowContextMenu() {
 
   menu_open_ = false;
 
+  // 先按 command 在打开时的旧 items_ 里取出 key，再替换 items_：
+  // command 对应的是用户展开并点击的那份菜单，若先被 pending_items_ 覆盖，
+  // 第 N 项点击就会触发新菜单的第 N 项（甚至误触「退出」）。
+  std::string selected_key;
+  bool has_selection = false;
+  if (command >= kMenuCommandBase && command <= kMenuCommandMax) {
+    const size_t index = static_cast<size_t>(command - kMenuCommandBase);
+    if (index < items_.size()) {
+      selected_key = items_[index].key;
+      has_selection = true;
+    }
+  }
+
   // 菜单展开期间收到的新菜单项，现在补建。
   if (menu_dirty_) {
     menu_dirty_ = false;
@@ -257,11 +275,8 @@ void TrayIcon::ShowContextMenu() {
     RebuildMenu();
   }
 
-  if (command >= kMenuCommandBase && command <= kMenuCommandMax) {
-    const size_t index = static_cast<size_t>(command - kMenuCommandBase);
-    if (index < items_.size() && menu_click_callback_) {
-      menu_click_callback_(items_[index].key);
-    }
+  if (has_selection && menu_click_callback_) {
+    menu_click_callback_(selected_key);
   }
 }
 

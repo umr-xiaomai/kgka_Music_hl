@@ -51,8 +51,9 @@
 //     ReleaseCapture 后发一条合成的 WM_NCLBUTTONDOWN(HTCAPTION)，交给 Windows
 //     自己的窗口移动循环（贴边吸附、Win+方向键、多显示器 DPI 处理都保留）。
 //   * 双击最大化/还原：Flutter 的 GestureDetector 双击调 toggleMaximize。
-//   * 四周缩放边框：仍在客户区之外的非客户区里，由顶层窗口的 DefWindowProc
-//     判定（见 HandleNcHitTest），边缘缩放照常可用。
+//   * 非最大化时左/右/下三边缩放边框：仍在客户区之外的非客户区里，由顶层
+//     窗口的 DefWindowProc 判定（见 HandleNcHitTest）；上边缘并入客户区，
+//     让给顶栏拖拽，因此非最大化时上边缘不可缩放（最大化四边本就不可缩放）。
 //
 // 职责边界
 // ========
@@ -88,9 +89,9 @@ class CaptionHost {
                                        LPARAM lparam);
 
  private:
-  // 按窗口当前 DPI 重算系统度量。每次用到都现算，这样跨显示器拖动、
-  // 系统缩放变化后不需要额外的失效逻辑。
-  void UpdateMetrics();
+// 按窗口当前 DPI（或显式给定的 DPI）重算系统度量。每次用到都现算，
+  // 这样跨显示器拖动、系统缩放变化后不需要额外的失效逻辑。
+  void UpdateMetrics(UINT dpi = 0);
 
   LRESULT HandleNcCalcSize(WPARAM wparam, LPARAM lparam);
   LRESULT HandleNcHitTest(LPARAM lparam);
@@ -126,6 +127,12 @@ class CaptionHost {
   int caption_height_px_ = 0;
   int button_width_px_ = 0;
   int frame_y_px_ = 0;
+  UINT dpi_ = USER_DEFAULT_SCREEN_DPI;
+
+  // 上一次推送过的度量，用于 NotifyMetricsChanged 去重。
+  int last_notified_caption_height_px_ = 0;
+  int last_notified_button_width_px_ = 0;
+  UINT last_notified_dpi_ = 0;
 
   bool installed_ = false;
 

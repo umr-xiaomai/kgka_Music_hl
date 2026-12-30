@@ -353,6 +353,13 @@ class PlayerRoute extends PageRoute<void> {
   }
 
   @override
+  void dispose() {
+    // removeRoute / pushAndRemoveUntil 移除本路由时不走 didPop，必须兜底复位。
+    AppEvents.playerPageOnTop.value = false;
+    super.dispose();
+  }
+
+  @override
   Duration get transitionDuration => const Duration(milliseconds: 280);
   @override
   Duration get reverseTransitionDuration => const Duration(milliseconds: 240);

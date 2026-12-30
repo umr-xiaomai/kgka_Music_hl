@@ -4844,10 +4844,10 @@ class PlayerController extends ChangeNotifier {
   /// 队列内容或已发起加载的信号：[_queueEditSerial]、[_queueStateVersion]、
   /// [_playRequestSerial]。
   ///
-  /// 条件：本地恢复还没完成，且用户尚未做任何会取消恢复的操作。这里的
-  /// 判定与 [restoreQueueState] 里的 superseded 同源：点歌、切歌、编辑
-  /// 队列或开始加载私人 FM 后，恢复会被取消，用户已经产生了新状态，此时
-  /// 应照常保存（包括用户主动清空队列）。
+  /// 条件：本地恢复还没完成，且用户尚未做任何真正改变队列/当前曲的操作。
+  /// 点歌、切歌、编辑队列会改变上述落盘信号，此时应照常保存（包括用户主动
+  /// 清空队列）；而点「私人 FM」后网络请求仍在途、或请求失败返回时，队列与
+  /// 当前曲都没变，不能仅凭「加载中」让保护失效去覆盖磁盘上的旧状态。
   ///
   /// 窗口退出、托盘退出、失焦保存和 dispose 都共用这一判断：退出前保存
   /// 不再把「还没恢复」误当成「用户清空了队列」。
@@ -4855,8 +4855,7 @@ class PlayerController extends ChangeNotifier {
       !_queueStateRestored &&
       _queueEditSerial == 0 &&
       _queueStateVersion == 1 &&
-      _playRequestSerial == 0 &&
-      !_isLoadingPersonalFm;
+      _playRequestSerial == 0;
 
   bool get _queueDirty =>
       _persistedQueueVersion != _queueStateVersion ||

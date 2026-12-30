@@ -19,6 +19,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/playback.dart';
 
+class _HangDisposePlayer extends ControllableAudioPlayer {
+  final Completer<void> disposeCompleter = Completer<void>();
+
+  @override
+  Future<void> dispose() => disposeCompleter.future;
+}
+
 /// 关闭策略必须等托盘图标真的挂上才生效。
 ///
 /// 通过真实 KaMusicApp 入口 + 模拟 Windows 通道复现：
@@ -54,14 +61,19 @@ void main() {
         (call.arguments as Map)['hideOnClose'],
   ];
 
-  Future<void> pumpApp(WidgetTester tester) async {
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    ControllableAudioPlayer? audioPlayer,
+  }) async {
     final client = ApiClient(
       client: MockClient((_) async => http.Response('{}', 200)),
     );
     addTearDown(client.close);
     final theme = ThemeController();
     addTearDown(theme.dispose);
-    final handler = MusicAudioHandler(player: ControllableAudioPlayer());
+    final handler = MusicAudioHandler(
+      player: audioPlayer ?? ControllableAudioPlayer(),
+    );
     await tester.pumpWidget(
       KaMusicApp(
         client: client,
@@ -263,6 +275,72 @@ void main() {
 
     expect(calls.where((c) => c.method == 'close'), hasLength(1));
 
+    await disposeApp(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('卸载 KaMusicApp：释放托盘、注销 window 静态 handler，不再响应关窗回调', (tester) async {
+    await pumpApp(tester);
+    expect(calls.where((c) => c.method == 'install'), hasLength(1));
+
+    await disposeApp(tester);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(calls.where((c) => c.method == 'remove'), isNotEmpty);
+
+    calls.clear();
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('初始化未完成即卸载：已发起的安装被移除，不残留 window 回调', (tester) async {
+    final client = ApiClient(
+      client: MockClient((_) async => http.Response('{}', 200)),
+    );
+    addTearDown(client.close);
+    final theme = ThemeController();
+    addTearDown(theme.dispose);
+    final handler = MusicAudioHandler(player: ControllableAudioPlayer());
+
+    await tester.pumpWidget(
+      KaMusicApp(
+        client: client,
+        api: MusicApi(client),
+        audioHandler: handler,
+        themeController: theme,
+      ),
+    );
+    // 不等 _initializeDesktopIntegration 的异步链推进，直接卸载。
+    // 注：pumpWidget 与 finalizeTree(unmount) 之间微任务可能已发出 install，
+    // 因此锁定的是「卸载后必须清掉已装图标，且不再响应后续关窗回调」。
+    await disposeApp(tester);
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    final installs = calls.where((c) => c.method == 'install').length;
+    expect(calls.where((c) => c.method == 'remove').length, greaterThanOrEqualTo(installs));
+    calls.clear();
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('托盘「退出」时 audioPlayer.dispose 阻塞：2 秒超时后仍继续销毁窗口', (tester) async {
+    installResult = false;
+    final slowPlayer = _HangDisposePlayer();
+    await pumpApp(tester, audioPlayer: slowPlayer);
+    calls.clear();
+
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(calls.where((c) => c.method == 'close'), isEmpty);
+
+    // 推进超过 2 秒超时阈值：不应卡在 _quitting=true 而永远关不掉窗口。
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(calls.where((c) => c.method == 'close'), hasLength(1));
+
+    slowPlayer.disposeCompleter.complete();
     await disposeApp(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

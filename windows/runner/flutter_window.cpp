@@ -29,18 +29,11 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
-  flutter_controller_->ForceRedraw();
-
-  // 托盘在窗口创建完成后挂载：此时才拿得到确定的顶层 HWND，也才拿得到
-  // 引擎的 messenger。挂在 RegisterPlugins 之后，保证 Dart 侧第一次
-  // invokeMethod 时 channel 已就绪。
+  // 通道注册放在 SetNextFrameCallback / ForceRedraw() 之前：首帧一完成窗口
+  // 就会显示并可能立刻收到 Dart 的 invokeMethod，必须保证那时通道已就绪。
+  //
+  // 托盘与窗口控制在窗口创建完成后挂载：此时才拿得到确定的顶层 HWND，也才
+  // 拿得到引擎的 messenger。
   tray_ = std::make_unique<TrayHost>(
       GetHandle(), flutter_controller_->engine()->messenger());
   window_host_ = std::make_unique<WindowHost>(
@@ -63,6 +56,15 @@ bool FlutterWindow::OnCreate() {
   short_path_ = std::make_unique<ShortPath>(
       flutter_controller_->engine()->messenger());
   short_path_->Install();
+
+  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    this->Show();
+  });
+
+  // Flutter can complete the first frame before the "show window" callback is
+  // registered. The following call ensures a frame is pending to ensure the
+  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  flutter_controller_->ForceRedraw();
 
   return true;
 }
