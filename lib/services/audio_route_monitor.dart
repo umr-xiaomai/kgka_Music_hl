@@ -29,11 +29,15 @@ AudioDeviceType? resolveAndroidAudioDeviceType(int rawType) =>
       _ => null,
     };
 
-/// 只把「可作为媒体输出的外部设备」算作外部输出。
+/// 只把「可作为媒体输出的外部/车载设备」算作媒体输出。
 ///
 /// 修复 B5：原实现不检查 [AudioDevice.isOutput] 且把 bluetoothSco
 /// （通话通道）也当作新音频设备，导致只连 HFP 的车机触发自动播放后
 /// 直接从手机扬声器外放。
+/// 同时纳入 Android Automotive 车载音频总线（[AudioDeviceType.bus]）与有线
+/// 模拟/数字/AUX 线路输出（[AudioDeviceType.lineAnalog] /
+/// [AudioDeviceType.lineDigital] / [AudioDeviceType.auxLine]），避免车机外接
+/// 手机通话蓝牙（SCO/HFP）时被误判为「仅通话蓝牙」而拦截方向盘方控。
 bool isMediaOutput(AudioDevice device) {
   if (!device.isOutput) return false;
   return switch (device.type) {
@@ -41,8 +45,12 @@ bool isMediaOutput(AudioDevice device) {
     AudioDeviceType.bluetoothLe ||
     AudioDeviceType.wiredHeadset ||
     AudioDeviceType.wiredHeadphones ||
+    AudioDeviceType.lineAnalog ||
+    AudioDeviceType.lineDigital ||
+    AudioDeviceType.auxLine ||
     AudioDeviceType.usbAudio ||
     AudioDeviceType.carAudio ||
+    AudioDeviceType.bus ||
     AudioDeviceType.hearingAid ||
     AudioDeviceType.airPlay => true,
     _ => false,
@@ -56,9 +64,9 @@ bool _isSco(AudioDevice device) => device.type == AudioDeviceType.bluetoothSco;
 /// 不直接暴露设备列表，只暴露闸门关心的三个信号：
 /// - [known]：是否有真实路由信息（不支持 audio_session 的桌面平台
 ///   永远是 false，闸门对此不做路由拦截，沿用旧平台行为）；
-/// - [hasExternalOutput]：是否存在耳机/蓝牙/USB/车机等外部媒体输出
-///   （A2DP、LE Audio、有线、USB、车机、助听器、AirPlay，且 isOutput）；
-///   注意 SCO（通话通道）不算媒体输出；
+/// - [hasExternalOutput]：是否存在耳机/蓝牙/USB/线路/车载总线等媒体输出
+///   （A2DP、LE Audio、有线耳机、模拟/数字/AUX 线路、USB、车机总线/CarPlay、
+///   助听器、AirPlay，且 isOutput）；注意 SCO（通话通道）不算媒体输出；
 /// - [hasCallOnlyBluetooth]：存在 SCO 设备但没有外部媒体输出——
 ///   典型是车机/耳机「只连了电话（HFP）」：媒体必然走手机扬声器，
 ///   这是意外外放的高危状态（isAmbiguous）。

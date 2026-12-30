@@ -97,6 +97,24 @@ class _Session extends Fake implements AudioSession {
     );
   }
 
+  void addCarBusDevice() {
+    final device = AudioDevice(
+      id: 'car-bus',
+      name: 'Automotive Bus',
+      isInput: false,
+      isOutput: true,
+      // ignore: experimental_member_use
+      type: AudioDeviceType.bus,
+    );
+    currentDevices = {...currentDevices, device};
+    devicesChanged.add(
+      AudioDevicesChangedEvent(
+        devicesAdded: {device},
+        devicesRemoved: const {},
+      ),
+    );
+  }
+
   void addScoOnlyDevice() {
     final device = AudioDevice(
       id: 'bt-sco',
@@ -143,9 +161,18 @@ class _Session extends Fake implements AudioSession {
 class _Player extends Fake implements AudioPlayer {
   final states = StreamController<PlayerState>.broadcast(sync: true);
   final processing = StreamController<ProcessingState>.broadcast(sync: true);
+  final positions = StreamController<Duration>.broadcast(sync: true);
+  final durations = StreamController<Duration?>.broadcast(sync: true);
   bool _playing = false;
   double _volume = 1;
   ProcessingState _processingState = ProcessingState.ready;
+  Duration _currentPosition = Duration.zero;
+
+  void emitDuration(Duration? value) => durations.add(value);
+  void emitPosition(Duration value) {
+    _currentPosition = value;
+    positions.add(value);
+  }
 
   void complete() {
     setProcessingState(ProcessingState.completed);
@@ -189,20 +216,22 @@ class _Player extends Fake implements AudioPlayer {
   Future<void> dispose() async {
     await states.close();
     await processing.close();
+    await positions.close();
+    await durations.close();
   }
 
   @override
   Stream<PlayerState> get playerStateStream => states.stream;
   @override
-  Stream<Duration> get positionStream => const Stream.empty();
+  Stream<Duration> get positionStream => positions.stream;
   @override
-  Stream<Duration?> get durationStream => const Stream.empty();
+  Stream<Duration?> get durationStream => durations.stream;
   @override
   Stream<ProcessingState> get processingStateStream => processing.stream;
   @override
   Stream<int?> get androidAudioSessionIdStream => const Stream.empty();
   @override
-  Duration get position => Duration.zero;
+  Duration get position => _currentPosition;
   @override
   int? get androidAudioSessionId => null;
   @override
@@ -357,12 +386,14 @@ class _Handler extends Fake implements MusicAudioHandler {
     Future<void> Function(int index)? onSkipToQueueItem,
   }) {
     skip = onNext;
+    skipBack = onPrevious;
     _onPause = onPause;
     _onPlay = onPlay;
     _onSystemPlayStarted = onSystemPlayStarted;
   }
 
   late Future<void> Function() skip;
+  late Future<void> Function() skipBack;
   @override
   Future<void> setSongQueue({
     required List<Song> queueSongs,
@@ -1422,6 +1453,148 @@ void _timedCases(TargetPlatform platform) {
       await tester.pump(const Duration(milliseconds: 900));
       expect(handler.loadedSong, same(localB));
       expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('Android 车机总线（TYPE_BUS）与通话蓝牙共存时，方控切歌在播放和暂停态均正常生效', (
+      tester,
+    ) async {
+      session.addCarBusDevice();
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.loadedSong, same(localA));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 播放中按方向盘下一曲 / 上一曲。
+      await handler.skip();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      await handler.skipBack();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localA));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 暂停态下车机总线仍属于有效媒体输出，方控切歌继续生效。
+      await player.pause();
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+
+      await handler.skip();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('无 BUS 的定制车机（仅通话蓝牙共存）播放中方控连按切歌生效，暂停后空闲态仍防外放', (
+      tester,
+    ) async {
+      session.addScoOnlyDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      const localC = Song(
+        id: 'c',
+        title: 'C',
+        artist: 'Artist',
+        hash: 'LOCAL_C',
+        source: SongSource.netease,
+      );
+      await player.playSong(localA, queue: [localA, localB, localC]);
+      expect(handler.loadedSong, same(localA));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 模拟加载期间底层短暂停播并连按两次方向盘下一曲：活跃会话切歌必须全部放行。
+      final firstLoad = Completer<void>();
+      handler.sourceLoad = firstLoad;
+      final firstSkip = handler.skip();
+      await tester.pump();
+      handler.audioPlayer.setPlaying(false);
+      final secondSkip = handler.skip();
+      await tester.pump();
+      handler.sourceLoad = null;
+      firstLoad.complete();
+      await firstSkip;
+      await secondSkip;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localC));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      // 暂停后退回空闲态：仅通话蓝牙上的未授权系统切歌与起播仍被拦截。
+      await player.pause();
+      await tester.pump();
+      expect(handler.audioPlayer.playing, isFalse);
+      await handler.skip();
+      await handler.play();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localC));
+      expect(handler.audioPlayer.playing, isFalse);
+    });
+
+    timedTest('车机导航降音（duck）期间方控上下曲切歌正常生效', (tester) async {
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await player.playSong(localA, queue: [localA, localB]);
+      expect(handler.loadedSong, same(localA));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      session.interrupt(true, AudioInterruptionType.duck);
+      await tester.pump();
+
+      await handler.skip();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localB));
+      expect(handler.audioPlayer.playing, isTrue);
+
+      await handler.skipBack();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(handler.loadedSong, same(localA));
+      expect(handler.audioPlayer.playing, isTrue);
+    });
+
+    timedTest('播放中途高频 positionStream 回调不触发 trackTransition 门控日志刷屏', (
+      tester,
+    ) async {
+      session.addBluetoothMediaDevice();
+      await tester.pump(const Duration(milliseconds: 350));
+      await player.playSong(localA, queue: [localA, localB]);
+      handler.audioPlayer.emitDuration(const Duration(seconds: 180));
+      await tester.pump();
+
+      final gateLogs = <String>[];
+      final originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null && message.contains('[KA Music][gate] decide(')) {
+          gateLogs.add(message);
+        }
+      };
+      try {
+        // 模拟播放中途 60 次 200ms 位置推送（1s ~ 120s），距离曲尾远大于 750ms。
+        for (var sec = 1; sec <= 60; sec++) {
+          handler.audioPlayer.emitPosition(Duration(seconds: sec * 2));
+        }
+        await tester.pump();
+        expect(
+          gateLogs,
+          isEmpty,
+          reason:
+              '未进入曲尾 750ms 窗口前不应评估 _canHandleCompletion / decide(trackTransition)',
+        );
+
+        // 进入曲尾 750ms 兜底窗口后，连续多次位置推送也只登记一次定时器、最多记录一次日志。
+        handler.audioPlayer.emitPosition(const Duration(milliseconds: 179400));
+        handler.audioPlayer.emitPosition(const Duration(milliseconds: 179600));
+        handler.audioPlayer.emitPosition(const Duration(milliseconds: 179800));
+        await tester.pump();
+        expect(
+          gateLogs.where((l) => l.contains('trackTransition')).length,
+          1,
+        );
+      } finally {
+        debugPrint = originalDebugPrint;
+      }
     });
   }
 }

@@ -891,6 +891,80 @@ void main() {
       }
     },
   );
+
+  testWidgets('macOS 侧边栏菜单项高亮容器铺满统一宽度，不随文字长度缩瘪', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final theme = ThemeController();
+      await theme.setCarModeEnabled(false);
+      addTearDown(theme.dispose);
+      final client = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final auth = AuthController(api, CacheService());
+      addTearDown(auth.dispose);
+      auth.session = const LoginSession(token: 'test', userId: '1');
+      await auth.restore();
+      final player = PlayerController(
+        api,
+        _FakeHandler(),
+        audioSessionProvider: () async => _FakeSession(),
+      );
+      await player.settingsRestored;
+      addTearDown(player.dispose);
+      final service = DownloadService();
+      addTearDown(service.dispose);
+      final downloads = DownloadController(service, api);
+      addTearDown(downloads.dispose);
+      final local = LocalMusicController(autoInit: false);
+      addTearDown(local.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppShell(
+            api: api,
+            auth: auth,
+            player: player,
+            theme: theme,
+            downloads: downloads,
+            cache: CacheService(),
+            localMusic: local,
+            playbackRestored: Future<void>.value(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      double highlightWidthFor(String label) {
+        final containerFinder = find.ancestor(
+          of: find.text(label),
+          matching: find.byType(AnimatedContainer),
+        );
+        expect(containerFinder, findsOneWidget);
+        return tester.getSize(containerFinder).width;
+      }
+
+      final homeWidth = highlightWidthFor('首页');
+      final rankWidth = highlightWidthFor('排行榜');
+      final radioWidth = highlightWidthFor('电台');
+      final libraryWidth = highlightWidthFor('我的');
+
+      // 88px 侧边栏扣除 1px 右边框与左右 8px 边距后应统一铺满约 71px，不缩成文字宽度。
+      expect(homeWidth, greaterThanOrEqualTo(68));
+      expect(homeWidth, closeTo(rankWidth, 0.5));
+      expect(homeWidth, closeTo(radioWidth, 0.5));
+      expect(homeWidth, closeTo(libraryWidth, 0.5));
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }
 
 class _QualitySpyPlayer extends PlayerController {

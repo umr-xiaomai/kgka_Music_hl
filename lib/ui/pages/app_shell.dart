@@ -1240,6 +1240,7 @@ class _KaNavigationRail extends StatelessWidget {
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (onSearch != null) ...[
                           _KaRailDestination(
@@ -1333,7 +1334,7 @@ class _KaRailDestination extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1342,10 +1343,12 @@ class _KaRailDestination extends StatelessWidget {
           child: AnimatedContainer(
             duration: AppMotion.fast,
             curve: AppMotion.ease,
-            height: 58,
+            width: double.infinity,
+            height: 56,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             decoration: BoxDecoration(
               color: selected
-                  ? colorScheme.primary.withValues(alpha: .10)
+                  ? colorScheme.primary.withValues(alpha: .12)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(AppRadius.lg),
             ),
@@ -1362,6 +1365,9 @@ class _KaRailDestination extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: selected
                         ? colorScheme.onSurface

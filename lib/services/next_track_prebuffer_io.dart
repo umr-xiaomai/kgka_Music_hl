@@ -236,7 +236,7 @@ class NextTrackPrebuffer {
     try {
       server = await _ensureServer();
     } catch (error) {
-      debugPrint('[KaMusic][prebuffer] loopback bind failed: $error');
+      debugPrint('[KA Music][prebuffer] loopback bind failed: $error');
       _cancelPreparedEntry(entry, countCancellation: !entry.prefixDone);
       return null;
     }
@@ -271,7 +271,7 @@ class NextTrackPrebuffer {
     final proxyUrl =
         'http://127.0.0.1:${server.port}/pb/$_sessionToken/${entry.sessionId}.${entry.extension}';
     debugPrint(
-      '[KaMusic][prebuffer] claim track=${entry.target.trackKey} '
+      '[KA Music][prebuffer] claim track=${entry.target.trackKey} '
       'buffered=${entry.bufferedLength}/${entry.totalLength} '
       'inFlight=$wasInFlight',
     );
@@ -352,7 +352,7 @@ class NextTrackPrebuffer {
       if (entry.cancelled || entry.prefixDone || _disposed) return;
       _timeouts++;
       debugPrint(
-        '[KaMusic][prebuffer] timeout track=${entry.target.trackKey} '
+        '[KA Music][prebuffer] timeout track=${entry.target.trackKey} '
         'buffered=${entry.bufferedLength}',
       );
       if (entry.claimed && entry.headersReady) {
@@ -468,7 +468,7 @@ class NextTrackPrebuffer {
           // 服务器忽略 Range 返回全量/未知长度 200：响应头阶段立即断开，0 正文浪费。
           _nonRangeSkips++;
           debugPrint(
-            '[KaMusic][prebuffer] skip non-range 200 (len=$contentLength) '
+            '[KA Music][prebuffer] skip non-range 200 (len=$contentLength) '
             'track=${entry.target.trackKey}',
           );
           _failAndDiscardPrepared(entry);
@@ -559,7 +559,7 @@ class NextTrackPrebuffer {
       } else {
         _failures++;
         debugPrint(
-          '[KaMusic][prebuffer] fetch failed track=${entry.target.trackKey}: '
+          '[KA Music][prebuffer] fetch failed track=${entry.target.trackKey}: '
           '$error',
         );
         _failAndDiscardPrepared(entry);
@@ -583,7 +583,7 @@ class NextTrackPrebuffer {
     _closePrefixResources(entry, forceClient: forceClose);
     entry.notifyWaiters();
     debugPrint(
-      '[KaMusic][prebuffer] ready track=${entry.target.trackKey} '
+      '[KA Music][prebuffer] ready track=${entry.target.trackKey} '
       'bytes=${entry.bufferedLength}/${entry.totalLength}',
     );
   }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/services/audio_route_monitor.dart';
 import 'package:kgka_music_hl/services/playback_guard.dart';
@@ -102,6 +103,15 @@ void main() {
         guard.decide(PlayOrigin.automatic, _bluetooth),
         PlayDecision.defer,
       );
+      expect(
+        guard.decide(PlayOrigin.externalLink, _bluetooth),
+        PlayDecision.defer,
+      );
+      // 降音期间（导航播报/提示音）车机方控/耳机媒体键仍应放行。
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.allow,
+      );
     });
 
     test('焦点归还后解除 deny', () {
@@ -201,6 +211,66 @@ void main() {
       expect(
         guard.decide(PlayOrigin.trackTransition, _callOnlyBluetooth),
         PlayDecision.allow,
+      );
+      // 活跃播放会话内的系统切歌（如车机内置功放+手机蓝牙通话共存时的方控）放行，
+      // 但空闲态 systemMedia 仍严格拒绝，避免连接 HFP 自动外放。
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.allow,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.automatic,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.deny,
+      );
+    });
+
+    test('活跃会话内 systemMedia 仍严格受断连、来电与永久失焦约束', () {
+      final guard = PlaybackGuard();
+
+      guard.recordPause(PauseCause.disconnect, _bluetooth);
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.defer,
+      );
+      guard.recordUserPlay();
+
+      guard.recordInterruptionBegin(
+        InterruptionPhase.transient,
+        wasPlaying: true,
+        currentRoute: _callOnlyBluetooth,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.defer,
+      );
+      guard.recordInterruptionBegin(
+        InterruptionPhase.permanent,
+        wasPlaying: true,
+        currentRoute: _callOnlyBluetooth,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.deny,
       );
     });
 
@@ -468,6 +538,73 @@ void main() {
 
     test('matches：unknown 宽松一致', () {
       expect(_unknown.matches(_bluetooth), isTrue);
+    });
+  });
+
+  group('decide 日志去重', () {
+    test('连续相同的 allow 裁决只输出一次日志，状态变化或非 allow 仍正常输出', () {
+      final logs = <String>[];
+      final originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      addTearDown(() => debugPrint = originalDebugPrint);
+
+      final guard = PlaybackGuard();
+      for (var i = 0; i < 5; i++) {
+        expect(
+          guard.decide(PlayOrigin.trackTransition, _bluetooth),
+          PlayDecision.allow,
+        );
+      }
+      expect(
+        logs.where((l) => l.contains('[KA Music][gate] decide(')).length,
+        1,
+      );
+
+      // 路由或来源变化后应重新记录一次。
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.allow,
+      );
+      expect(
+        logs.where((l) => l.contains('[KA Music][gate] decide(')).length,
+        2,
+      );
+
+      // 状态变更（如降音开始/结束）清空去重键，随后的 allow 再次记录。
+      guard.recordInterruptionBegin(
+        InterruptionPhase.ducked,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.allow,
+      );
+      expect(
+        logs.where((l) => l.contains('[KA Music][gate] decide(')).length,
+        3,
+      );
+
+      // deny/defer 每次都保留完整日志，不被去重吞掉。
+      guard.recordInterruptionBegin(
+        InterruptionPhase.permanent,
+        wasPlaying: true,
+        currentRoute: _bluetooth,
+      );
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.deny,
+      );
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.deny,
+      );
+      expect(
+        logs.where((l) => l.contains('-> deny')).length,
+        2,
+      );
     });
   });
 }

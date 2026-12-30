@@ -192,7 +192,11 @@ class PlayerController extends ChangeNotifier {
     );
     // 系统媒体会话（耳机键/车机/锁屏）直达 play()，必须过同一套闸门。
     _audioHandler.attachPlaybackGate(
-      (origin) => _guard.decide(origin, _currentRouteSnapshot()),
+      (origin) => _guard.decide(
+        origin,
+        _currentRouteSnapshot(),
+        activeSession: _isSystemMediaSessionActive(origin),
+      ),
     );
     _audioHandler.attachGateReady(() => _settingsRestored.future);
     _desktopLyrics.setVisibilityChangedHandler(_handleDesktopLyricsVisibility);
@@ -662,7 +666,17 @@ class PlayerController extends ChangeNotifier {
   int _autoResumeSerial = 0;
   int _playbackIntentSerial = 0;
   int? _pendingPlaybackIntent;
+  int? _activeSystemMediaIntent;
   int? _interruptedIntent;
+
+  bool get _isPlaybackSessionActive =>
+      audioPlayer.playing ||
+      (_isChangingSource && _pendingPlaybackIntent == _playbackIntentSerial);
+
+  bool _isSystemMediaSessionActive(PlayOrigin origin) =>
+      origin == PlayOrigin.systemMedia &&
+      (_isPlaybackSessionActive ||
+          _activeSystemMediaIntent == _playbackIntentSerial);
   Duration? get sleepTimerRemaining => sleepTimerRemainingNotifier.value;
   set sleepTimerRemaining(Duration? value) {
     if (sleepTimerRemainingNotifier.value != value) {
@@ -1397,6 +1411,7 @@ class PlayerController extends ChangeNotifier {
   void _finishSourceChange(int requestSerial) {
     if (requestSerial != _playRequestSerial) return;
     _pendingPlaybackIntent = null;
+    _activeSystemMediaIntent = null;
     _isChangingSource = false;
     if (_pendingLyrics != null &&
         (_pendingLyrics!.lyricSession != _loadedLyricSessionSerial ||
@@ -1550,7 +1565,11 @@ class PlayerController extends ChangeNotifier {
         !identical(_audioHandler.loadedSong, currentSong)) {
       return;
     }
-    final decision = _guard.decide(origin, _currentRouteSnapshot());
+    final decision = _guard.decide(
+      origin,
+      _currentRouteSnapshot(),
+      activeSession: _isSystemMediaSessionActive(origin),
+    );
     if (decision != PlayDecision.allow) {
       debugPrint(
         '[KA Music][gate] ${origin.name} -> ${decision.name} '
@@ -1865,9 +1884,9 @@ class PlayerController extends ChangeNotifier {
           return;
         }
         _warmCache.store(key, quality, url);
-        debugPrint('[KaMusic][prefetch] warm ${next.title} (${quality.badge})');
+        debugPrint('[KA Music][prefetch] warm ${next.title} (${quality.badge})');
       } catch (error) {
-        debugPrint('[KaMusic][prefetch] skip ${next.title}: $error');
+        debugPrint('[KA Music][prefetch] skip ${next.title}: $error');
       } finally {
         _prefetching.remove(key);
         if (!_disposed && isPlaying) {
@@ -2148,7 +2167,7 @@ class PlayerController extends ChangeNotifier {
           _warmCache.store(nextKey, planned, resolvedUrl, now: now);
           warmEntry = (url: resolvedUrl, at: now);
         } catch (error) {
-          debugPrint('[KaMusic][prebuffer] resolve skip ${next.title}: $error');
+          debugPrint('[KA Music][prebuffer] resolve skip ${next.title}: $error');
           _prebufferAttemptedKey = attemptKey;
           return;
         } finally {
@@ -2203,7 +2222,7 @@ class PlayerController extends ChangeNotifier {
     // 预取命中：直接复用预热地址，省掉一次解析往返。
     final warm = _warmCache.take(songKey, planned);
     if (warm != null) {
-      debugPrint('[KaMusic][prefetch] hit ${song.title} (${planned.badge})');
+      debugPrint('[KA Music][prefetch] hit ${song.title} (${planned.badge})');
       unawaited(
         _statsService.recordQualityOutcome(prefetchHits: 1).catchError((_) {}),
       );
@@ -2266,7 +2285,12 @@ class PlayerController extends ChangeNotifier {
   Future<void> _playMediaQueueAt(int index) async {
     final published = _audioHandler.queue.value;
     if (index < 0 || index >= published.length) return;
-    if (!await _allowExternal(PlayOrigin.systemMedia) ||
+    final activeSession = _isPlaybackSessionActive;
+    final intentAtEntry = _playbackIntentSerial;
+    if (!await _allowExternal(
+          PlayOrigin.systemMedia,
+          activeSession: activeSession,
+        ) ||
         !identical(published, _audioHandler.queue.value)) {
       return;
     }
@@ -2274,7 +2298,18 @@ class PlayerController extends ChangeNotifier {
     if (step == null) return;
     final song = step.song;
     if (published[index].id != (song.hash.isEmpty ? song.id : song.hash)) return;
-    await _playStep(step, PlayOrigin.systemMedia);
+    if (activeSession) {
+      _activeSystemMediaIntent = intentAtEntry;
+    }
+    try {
+      await _playStep(step, PlayOrigin.systemMedia);
+    } finally {
+      if (activeSession &&
+          _activeSystemMediaIntent == intentAtEntry &&
+          !_isChangingSource) {
+        _activeSystemMediaIntent = null;
+      }
+    }
   }
 
   Future<void> _publishQueue({bool edited = true}) {
@@ -3140,14 +3175,25 @@ class PlayerController extends ChangeNotifier {
   Future<void> externalSkip({bool back = false}) =>
       _navigate(PlayOrigin.externalLink, back: back);
 
-  Future<bool> _allowExternal(PlayOrigin origin) async {
+  Future<bool> _allowExternal(
+    PlayOrigin origin, {
+    bool activeSession = false,
+  }) async {
     final intent = _playbackIntentSerial;
     await _audioSessionReady;
     return intent == _playbackIntentSerial &&
-        _guard.decide(origin, _currentRouteSnapshot()) == PlayDecision.allow;
+        _guard.decide(
+              origin,
+              _currentRouteSnapshot(),
+              activeSession: activeSession,
+            ) ==
+            PlayDecision.allow;
   }
 
   Future<void> _navigate(PlayOrigin origin, {bool back = false}) async {
+    final activeSession =
+        origin == PlayOrigin.systemMedia && _isPlaybackSessionActive;
+    final intentAtEntry = _playbackIntentSerial;
     if (origin == PlayOrigin.userTap) {
       if (_isLoadingPersonalFm &&
           _isPersonalFmActive &&
@@ -3158,18 +3204,29 @@ class PlayerController extends ChangeNotifier {
       _handleManualPlay();
     } else if (origin != PlayOrigin.automatic &&
         origin != PlayOrigin.trackTransition &&
-        !await _allowExternal(origin)) {
+        !await _allowExternal(origin, activeSession: activeSession)) {
       return;
+    }
+    if (activeSession) {
+      _activeSystemMediaIntent = intentAtEntry;
     }
     final step = back
         ? _order.previous(shuffle: _shuffle, fm: _isPersonalFmActive)
         : _order.next(shuffle: _shuffle, fm: _isPersonalFmActive);
-    if (step != null) {
-      await _playStep(step, origin);
-    } else if (!back && _isPersonalFmActive) {
-      await _loadNextPersonalFmBatch(origin);
-    } else if (back) {
-      await seek(Duration.zero);
+    try {
+      if (step != null) {
+        await _playStep(step, origin);
+      } else if (!back && _isPersonalFmActive) {
+        await _loadNextPersonalFmBatch(origin);
+      } else if (back) {
+        await seek(Duration.zero);
+      }
+    } finally {
+      if (activeSession &&
+          _activeSystemMediaIntent == intentAtEntry &&
+          !_isChangingSource) {
+        _activeSystemMediaIntent = null;
+      }
     }
   }
 
@@ -3285,39 +3342,41 @@ class PlayerController extends ChangeNotifier {
   void _maybeCompleteFromPosition(Duration value) {
     if (_isSeeking ||
         _isScrubbing ||
-        !_canHandleCompletion ||
-        duration <= Duration.zero) {
-      return;
-    }
-    if (audioPlayer.processingState == ProcessingState.completed) {
+        duration <= Duration.zero ||
+        _completionFallbackTimer?.isActive == true ||
+        audioPlayer.processingState == ProcessingState.completed) {
       return;
     }
 
     final remaining = duration - value;
-    if (remaining.inMilliseconds <= 750 &&
-        (_completionFallbackTimer?.isActive != true)) {
-      final delay =
-          (remaining > Duration.zero ? remaining : Duration.zero) +
-          const Duration(milliseconds: 180);
-      final requestSerial = _playRequestSerial;
-      final intentSerial = _playbackIntentSerial;
-      final seekSerial = _seekSerial;
-      _completionFallbackTimer = Timer(delay, () {
-        if (_isSeeking ||
-            _isScrubbing ||
-            requestSerial != _playRequestSerial ||
-            intentSerial != _playbackIntentSerial ||
-            seekSerial != _seekSerial ||
-            audioPlayer.processingState != ProcessingState.ready) {
-          return;
-        }
-        final currentPosition = audioPlayer.position;
-        if (duration > Duration.zero &&
-            duration - currentPosition <= const Duration(milliseconds: 220)) {
-          unawaited(_handleCompleted());
-        }
-      });
+    if (remaining.inMilliseconds > 750) {
+      return;
     }
+    if (!_canHandleCompletion) {
+      return;
+    }
+
+    final delay =
+        (remaining > Duration.zero ? remaining : Duration.zero) +
+        const Duration(milliseconds: 180);
+    final requestSerial = _playRequestSerial;
+    final intentSerial = _playbackIntentSerial;
+    final seekSerial = _seekSerial;
+    _completionFallbackTimer = Timer(delay, () {
+      if (_isSeeking ||
+          _isScrubbing ||
+          requestSerial != _playRequestSerial ||
+          intentSerial != _playbackIntentSerial ||
+          seekSerial != _seekSerial ||
+          audioPlayer.processingState != ProcessingState.ready) {
+        return;
+      }
+      final currentPosition = audioPlayer.position;
+      if (duration > Duration.zero &&
+          duration - currentPosition <= const Duration(milliseconds: 220)) {
+        unawaited(_handleCompleted());
+      }
+    });
   }
 
   // 换源会把引擎位置重置到零。取源期间收到的定位优先于操作开始时的快照。
@@ -3693,6 +3752,7 @@ class PlayerController extends ChangeNotifier {
   void _cancelAutomaticResume() {
     _autoResumeTimer?.cancel();
     _autoResumeTimer = null;
+    _activeSystemMediaIntent = null;
     _autoResumeSerial++;
     _playbackIntentSerial++;
   }

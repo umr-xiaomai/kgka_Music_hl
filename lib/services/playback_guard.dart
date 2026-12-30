@@ -87,6 +87,10 @@ class PlaybackGuard extends ChangeNotifier {
   AudioRouteSnapshot? _routeAtPause;
   bool _resumeAfterInterruption = false;
 
+  /// 上次输出 [PlayDecision.allow] 日志的状态键，用于去重连续相同的放行日志，
+  /// 避免在状态未变化时高频刷屏冲掉关键诊断记录。
+  String? _lastAllowLogKey;
+
   /// 最近一次暂停归因的记录时间。
   ///
   /// 用于区分「真实的用户暂停」与「系统转发的 pause 命令」（真机实测
@@ -127,7 +131,13 @@ class PlaybackGuard extends ChangeNotifier {
       }
       _resumeAfterInterruption = wasPlaying && _lastPause == PauseCause.interruption;
     }
-    if (previous != _focus) notifyListeners();
+    if (previous != _focus) {
+      _lastAllowLogKey = null;
+      notifyListeners();
+    } else if (phase != InterruptionPhase.ducked &&
+        phase != InterruptionPhase.none) {
+      _lastAllowLogKey = null;
+    }
   }
 
   /// 记录音频焦点归还/打断结束。
@@ -144,7 +154,10 @@ class PlaybackGuard extends ChangeNotifier {
         _resumeAfterInterruption = true;
       }
     }
-    if (previous != InterruptionPhase.none) notifyListeners();
+    if (previous != InterruptionPhase.none) {
+      _lastAllowLogKey = null;
+      notifyListeners();
+    }
   }
 
   /// 用户显式播放：清除「用户暂停/断连暂停」的挂起状态（I3/I4）。
@@ -165,6 +178,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.user || _lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
+      _lastAllowLogKey = null;
       notifyListeners();
     }
   }
@@ -173,6 +187,7 @@ class PlaybackGuard extends ChangeNotifier {
   void clearFocus() {
     if (_focus != InterruptionPhase.none) {
       _focus = InterruptionPhase.none;
+      _lastAllowLogKey = null;
       notifyListeners();
     }
   }
@@ -199,6 +214,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
+      _lastAllowLogKey = null;
       notifyListeners();
       return;
     }
@@ -235,6 +251,7 @@ class PlaybackGuard extends ChangeNotifier {
         _routeAtPause = currentRoute;
       }
       debugPrint('[KA Music][gate] pause recorded: disconnect');
+      _lastAllowLogKey = null;
       notifyListeners();
       return;
     }
@@ -244,6 +261,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
+      _lastAllowLogKey = null;
       debugPrint('[KA Music][gate] pause recorded: $cause');
       notifyListeners();
     }
@@ -257,6 +275,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
+      _lastAllowLogKey = null;
       notifyListeners();
     }
   }
@@ -277,6 +296,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = null;
       _routeAtPause = null;
       _resumeAfterInterruption = false;
+      _lastAllowLogKey = null;
       notifyListeners();
     }
   }
@@ -298,6 +318,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput == snapshot.hasExternalOutput ||
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
+          _lastAllowLogKey = null;
           // 只给「可恢复」信号，不在这里清除归因：真正续播可能因焦点
           // 占用/起播失败而未发生，提前清会让内存与磁盘标记不一致。
           // 归因由 _startPlayback 在确认起播成功后统一清除。
@@ -313,6 +334,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput &&
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
+          _lastAllowLogKey = null;
           return true;
         }
         return false;
@@ -325,17 +347,41 @@ class PlaybackGuard extends ChangeNotifier {
 
   /// 播放闸门：给定来源与当前路由，裁决是否允许出声。
   ///
+  /// [activeSession] 表示当前已处于活跃播放会话中（例如正在播放或连按切歌加载中），
+  /// 用于区分「活跃播放中的方向盘/耳机切歌」与「空闲态收到未授权系统起播」。
+  ///
   /// 这是全应用唯一判断「现在能不能播放」的函数（I5）。
-  PlayDecision decide(PlayOrigin origin, AudioRouteSnapshot route) {
-    final decision = _decide(origin, route);
-    debugPrint(
-      '[KA Music][gate] decide(${origin.name}, ${route.short}) '
-      '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
-    );
+  PlayDecision decide(
+    PlayOrigin origin,
+    AudioRouteSnapshot route, {
+    bool activeSession = false,
+  }) {
+    final decision = _decide(origin, route, activeSession: activeSession);
+    if (decision == PlayDecision.allow) {
+      final logKey =
+          '${origin.name}|${route.short}|$activeSession|$_focus|$_lastPause';
+      if (logKey != _lastAllowLogKey) {
+        _lastAllowLogKey = logKey;
+        debugPrint(
+          '[KA Music][gate] decide(${origin.name}, ${route.short}) '
+          '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
+        );
+      }
+    } else {
+      _lastAllowLogKey = null;
+      debugPrint(
+        '[KA Music][gate] decide(${origin.name}, ${route.short}) '
+        '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
+      );
+    }
     return decision;
   }
 
-  PlayDecision _decide(PlayOrigin origin, AudioRouteSnapshot route) {
+  PlayDecision _decide(
+    PlayOrigin origin,
+    AudioRouteSnapshot route, {
+    bool activeSession = false,
+  }) {
     if (origin == PlayOrigin.userTap) {
       // I3/I4：用户的显式操作不因路由/断连被拦（那些挂起已在
       // recordUserPlay 中清除）。但来电等瞬时打断（transient）下
@@ -354,9 +400,11 @@ class PlaybackGuard extends ChangeNotifier {
       case InterruptionPhase.none:
         break;
       case InterruptionPhase.ducked:
-        // 降音期间当前曲本身仍在低音量播放，曲终顺播下一首应保持低音量继续，
-        // 避免曲尾恰逢通知/导航提示音时把队列永久卡死在 completed。
-        if (origin != PlayOrigin.trackTransition) {
+        // 降音期间当前曲本身仍在低音量播放：曲终顺播（trackTransition）与
+        // 系统播控操作（systemMedia，如方向盘切歌/耳机键）均应保持低音量继续，
+        // 避免导航播报或提示音期间方向盘方控失效、队列卡死在 completed。
+        if (origin != PlayOrigin.trackTransition &&
+            origin != PlayOrigin.systemMedia) {
           return PlayDecision.defer;
         }
       case InterruptionPhase.transient:
@@ -386,10 +434,13 @@ class PlaybackGuard extends ChangeNotifier {
 
     if (route.known) {
       // 疑似外放态：通话通道占用的蓝牙（车机/耳机只连 HFP），
-      // 媒体必然走手机扬声器——非用户发起的自动/系统起播一律拒绝（B3/B5）。
-      // 已处于活跃播放中的曲终顺播（trackTransition）不触发新的外放风险
-      // （若中途发生蓝牙媒体断连，上面的 PauseCause.disconnect 已拦截）。
-      if (route.isAmbiguous && origin != PlayOrigin.trackTransition) {
+      // 媒体必然走手机扬声器——非用户发起的自动/空闲态系统起播一律拒绝（B3/B5）。
+      // 已处于活跃播放中的曲终顺播（trackTransition）与系统播控切歌（activeSession
+      // 的 systemMedia，如定制车机内置功放叠加手机蓝牙通话时的方向盘切歌）
+      // 不触发新的外放风险（若中途发生蓝牙媒体断连，上面的 PauseCause.disconnect 已拦截）。
+      if (route.isAmbiguous &&
+          origin != PlayOrigin.trackTransition &&
+          !(activeSession && origin == PlayOrigin.systemMedia)) {
         return PlayDecision.deny;
       }
       // I1：automatic/trackTransition 必须与暂停前路由一致
