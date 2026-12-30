@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -245,6 +246,10 @@ void main() {
     test(
       'userPlaylistsAll loads 350 playlists (4 pages) in bounded parallel waves with exact order',
       () async {
+        final previousDebugPrint = debugPrint;
+        debugPrint = (_, {wrapWidth}) {};
+        addTearDown(() => debugPrint = previousDebugPrint);
+
         const total = 350;
         const pageSize = 100;
         const rtt = Duration(milliseconds: 100);

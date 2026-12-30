@@ -1,9 +1,8 @@
-import 'dart:io';
 import '../../services/platform_file_dialog.dart';
 import 'package:flutter/material.dart';
 import '../../core/playback_queue.dart';
 import '../../models/music_models.dart';
-import '../../services/macos_system_service.dart';
+import '../../services/folder_reveal_service.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
 import '../adaptive_layout.dart';
@@ -218,11 +217,11 @@ class _LocalSongsPageState extends State<LocalSongsPage> {
               : null,
           onTap: () => _runAction(action, song: song),
         ),
-      if (widget.localMusic.isDesktopMode && Platform.isMacOS)
+      if (widget.localMusic.isDesktopMode)
         SongSheetAction(
           icon: Icons.folder_open_rounded,
-          title: '在访达中显示',
-          onTap: () => MacosSystemService.revealInFinder(song.id),
+          title: FolderRevealService.revealLabel,
+          onTap: () => FolderRevealService.revealFileInFolder(song.id),
         ),
     ];
     if (widget.localMusic.isDesktopMode) {

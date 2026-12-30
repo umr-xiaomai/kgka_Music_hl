@@ -1749,7 +1749,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('Android 横屏/车机暂停浏览保持选行且显示回到当前歌词，更多菜单不展示无效音乐游戏开关', (tester) async {
+  testWidgets('Android 横屏/车机暂停浏览保持选行且显示回到当前歌词，车机模式隐藏音乐游戏开关', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     try {
       final player = await openPlayer(tester, size: const Size(960, 440));
@@ -1770,7 +1770,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.isSelectingNotifier.value, isFalse);
 
-      // Android 横屏更多菜单中「进入音乐游戏」与「播放页音乐游戏」保持一致隐藏。
+      // 非车机 Android 横屏恢复「播放页音乐游戏」入口。
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('播放页音乐游戏'),
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('播放页音乐游戏'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(PlayerPage))).pop();
+      await tester.pumpAndSettle();
+
+      // 车机模式下更多菜单中「进入音乐游戏」与「播放页音乐游戏」保持隐藏。
+      await ThemeController.instance.setCarModeEnabled(true);
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('更多'));
       await tester.pumpAndSettle();
       expect(find.text('进入音乐游戏'), findsNothing);
@@ -1778,6 +1792,7 @@ void main() {
       Navigator.of(tester.element(find.byType(PlayerPage))).pop();
       await tester.pumpAndSettle();
     } finally {
+      await ThemeController.instance.setCarModeEnabled(false);
       debugDefaultTargetPlatformOverride = null;
     }
   });

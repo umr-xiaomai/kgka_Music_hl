@@ -126,7 +126,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _downloads = DownloadController(_downloadService, _api);
     _auth = AuthController(_api, _cacheService);
     _localMusic = LocalMusicController(
-      downloads: !kIsWeb && Platform.isMacOS ? _downloads : null,
+      downloads:
+          !kIsWeb &&
+              (Platform.isMacOS || Platform.isWindows || Platform.isLinux)
+          ? _downloads
+          : null,
     );
     _player = PlayerController(_api, widget.audioHandler)
       ..downloadController = kIsWeb ? null : _downloads
