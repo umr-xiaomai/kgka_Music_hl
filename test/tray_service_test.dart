@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -217,6 +219,51 @@ void main() {
         const TrayMenuItem(action: TrayAction.togglePlay, label: '播放'),
       ]);
       expect(calls, isEmpty, reason: '图标没挂上时不该下发菜单内容');
+    });
+
+    test('remove 在未成功 initialize 时也下发原生 remove 并断开回调', () async {
+      messenger.setMockMethodCallHandler(trayChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'install') return false;
+        return null;
+      });
+
+      final service = TrayService();
+      var activated = 0;
+      service.onActivate = () => activated++;
+      expect(await service.initialize(), isFalse);
+
+      calls.clear();
+      await service.remove();
+      expect(calls.single.method, 'remove');
+      expect(service.isInitialized, isFalse);
+      expect(service.onActivate, isNull);
+
+      await messenger.handlePlatformMessage(
+        'kgka_music_hl/tray',
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('onActivate')),
+        (_) {},
+      );
+      expect(activated, 0);
+    });
+
+    test('install 在途时调用 remove：迟到的 install 结果不把状态改回已初始化', () async {
+      final gate = Completer<bool>();
+      messenger.setMockMethodCallHandler(trayChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'install') return gate.future;
+        return null;
+      });
+
+      final service = TrayService();
+      final pendingInit = service.initialize();
+      await service.remove();
+
+      gate.complete(true);
+      expect(await pendingInit, isFalse);
+      expect(service.isInitialized, isFalse);
+      expect(calls.map((c) => c.method).toList(), ['install', 'remove']);
     });
   });
 

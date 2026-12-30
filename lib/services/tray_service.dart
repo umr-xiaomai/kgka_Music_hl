@@ -76,6 +76,10 @@ class TrayService {
 
   bool _initialized = false;
 
+  /// 生命周期代次：每次 remove 自增。用于识别「install 在途时又调了 remove」，
+  /// 防止迟到的 install 结果把 _initialized 重新置回 true（与原生图标不一致）。
+  int _lifecycleEpoch = 0;
+
   bool get isInitialized => _initialized;
 
   /// 挂上托盘图标并开始接收事件。
@@ -91,10 +95,20 @@ class TrayService {
       _handlerRegistered = true;
     }
 
+    final epoch = _lifecycleEpoch;
     try {
       // 原生返回 bool：窗口句柄无效等情况下挂图标会失败，此时不该标记
       // 为已初始化，否则后续 setMenu 会往一个不存在的图标上下发内容。
       final installed = await _channel.invokeMethod<bool>('install');
+      if (epoch != _lifecycleEpoch) {
+        // 等待 install 期间已执行 remove（原生侧 channel 调用按序执行，图标
+        // 已随 remove 摘掉），这里保持未初始化状态并确保 Dart handler 已注销。
+        if (!_initialized && _handlerRegistered) {
+          _channel.setMethodCallHandler(null);
+          _handlerRegistered = false;
+        }
+        return false;
+      }
       if (installed != true) {
         debugPrint('[KA Music][tray] install returned $installed');
         return false;
@@ -180,19 +194,26 @@ class TrayService {
     }
   }
 
-  /// 移除托盘图标。退出前调用，否则任务栏会残留一个点不掉的图标。
+  /// 移除托盘图标并断开事件回调。退出前调用，否则任务栏会残留一个点不掉的图标。
+  ///
+  /// 即使此前 [initialize] 失败（[_initialized] 为 false）也照常下发原生
+  /// `remove`：原生侧 `Remove()` 幂等且会置 `removed_ = true`，确保半截安装
+  /// 状态在后续 Explorer 重启时也不会复活图标。再次使用需重新 [initialize]。
   Future<void> remove() async {
     if (!isSupported) return;
+    _lifecycleEpoch++;
+    onAction = null;
+    onActivate = null;
+    onUnavailable = null;
     if (_handlerRegistered) {
       _channel.setMethodCallHandler(null);
       _handlerRegistered = false;
     }
-    if (!_initialized) return;
     _initialized = false;
     try {
       await _channel.invokeMethod<void>('remove');
     } on MissingPluginException {
-      // 同上。
+      // 原生缺失：进程/窗口退出时也会清理，忽略。
     } on PlatformException {
       // 图标可能已随进程消失，忽略。
     }

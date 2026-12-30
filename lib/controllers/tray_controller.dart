@@ -93,7 +93,15 @@ class TrayController {
     // 初始化是异步的：等待期间控制器可能已被 dispose（页面卸载、托盘重建）。
     // 此时不能再挂监听或刷菜单，否则会在已释放的控制器上派发。
     if (_disposed) return false;
-    if (!available) return false;
+    if (!available) {
+      // 安装失败主动回滚：断开原生事件回调并下发幂等 remove（确保原生侧
+      // removed_ = true），即使调用方忘记 dispose 也不残留半初始化状态。
+      _tray.onAction = null;
+      _tray.onActivate = null;
+      _tray.onUnavailable = null;
+      await _tray.remove();
+      return false;
+    }
     _trayInitialized = true;
 
     // 状态变化后刷新菜单与 tooltip。

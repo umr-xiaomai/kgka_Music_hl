@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -471,6 +473,61 @@ void main() {
       expect(favorite['enabled'], isFalse);
       final tip = calls.lastWhere((c) => c.method == 'setToolTip');
       expect((tip.arguments as Map)['tooltip'], 'KA Music');
+    });
+  });
+
+  group('生命周期与失败回滚', () {
+    test('install 失败时主动回滚：下发原生 remove 且不再下发菜单', () async {
+      messenger.setMockMethodCallHandler(trayChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'install') return false;
+        return null;
+      });
+
+      final tray = TrayController(
+        player: _FakePlayer(),
+        auth: _FakeAuth(),
+        tray: TrayService(),
+        window: WindowService(),
+        onQuit: () {},
+      );
+      addTearDown(tray.dispose);
+
+      expect(await tray.initialize(), isFalse);
+      expect(calls.where((c) => c.method == 'remove'), hasLength(1));
+      expect(calls.where((c) => c.method == 'setMenu'), isEmpty);
+    });
+
+    test('initialize 未完成时 dispose：安装返回后不挂监听、不刷菜单，图标保持移除', () async {
+      final gate = Completer<bool>();
+      messenger.setMockMethodCallHandler(trayChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'install') return gate.future;
+        return null;
+      });
+
+      final player = _FakePlayer();
+      final tray = TrayController(
+        player: player,
+        auth: _FakeAuth(),
+        tray: TrayService(),
+        window: WindowService(),
+        onQuit: () {},
+      );
+
+      final pendingInit = tray.initialize();
+      await tray.dispose();
+      gate.complete(true);
+
+      expect(await pendingInit, isFalse);
+      expect(tray.isActive, isFalse);
+      expect(calls.where((c) => c.method == 'setMenu'), isEmpty);
+      expect(calls.where((c) => c.method == 'remove'), isNotEmpty);
+      // dispose 后玩家状态变化不再触发菜单刷新。
+      player.isPlaying = true;
+      player.notify();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(calls.where((c) => c.method == 'setMenu'), isEmpty);
     });
   });
 

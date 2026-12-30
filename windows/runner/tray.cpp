@@ -129,6 +129,11 @@ void TrayIcon::Remove() {
   // 入口无条件先标记主动移除：Install() 失败时 installed_ 本来就是 false，
   // 若因提前返回跳过这一步，后续 TaskbarCreated 仍会挂出无人接管的僵尸图标。
   removed_ = true;
+  // 若右键菜单还开在 TrackPopupMenu 模态循环里（例如菜单展开期间窗口被销毁
+  // 走到析构/Remove），先 EndMenu 让模态循环正常退出，不直接掐断循环。
+  if (menu_open_) {
+    ::EndMenu();
+  }
   if (installed_ && window_ != nullptr) {
     NOTIFYICONDATAW data{};
     data.cbSize = sizeof(data);
@@ -561,12 +566,13 @@ bool WindowHost::HandleClose() {
 }
 
 void WindowHost::OnQuitFallbackTimer() {
-  ::KillTimer(window_, kQuitFallbackTimerId);
-  if (window_ != nullptr) {
-    // Dart 没能在期限内完成落盘并回调 close：放弃等待，直接销毁窗口，
-    // 让进程正常退出。宁可少存一次状态，也不要把窗口留在关不掉的状态。
-    ::DestroyWindow(window_);
+  if (window_ == nullptr) {
+    return;
   }
+  ::KillTimer(window_, kQuitFallbackTimerId);
+  // Dart 没能在期限内完成落盘并回调 close：放弃等待，直接销毁窗口，
+  // 让进程正常退出。宁可少存一次状态，也不要把窗口留在关不掉的状态。
+  ::DestroyWindow(window_);
 }
 
 void WindowHost::HandleMethodCall(

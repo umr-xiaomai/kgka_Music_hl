@@ -158,8 +158,12 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   /// 都必须沿用这里缓存的值，而不是重新读设置。
   bool _hideOnClose = false;
 
-  /// 退出流程的防重入标记（见 [_performQuit]）。
+  /// 退出流程的防重入标记（见 [_ensureShutdown]）。
   bool _quitting = false;
+
+  /// 同一趟退出收尾的共享 Future：窗口关闭、托盘「退出」与 didRequestAppExit
+  /// 并发触发时只落盘/释放一次，后来的调用方等待同一 Future 再销毁窗口。
+  Future<void>? _shutdownFuture;
 
   @override
   void initState() {
@@ -353,6 +357,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   /// 只沿用本次启动实际生效的策略（[_hideOnClose]），不再重新读设置：
   /// 设置页的改动要重启才生效，且托盘不可用时绝不能按设置去隐藏窗口。
   Future<void> _handleCloseRequested() async {
+    // 已在退出：迟到的关窗请求不能再把窗口藏起来或再走一遍收尾。
+    if (_quitting) return;
     final hideOnClose = _hideOnClose;
     debugPrint('[KA Music][window] close requested, hideOnClose=$hideOnClose');
     if (hideOnClose) {
@@ -360,12 +366,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       return;
     }
 
-    // 与托盘「退出」、didRequestAppExit 共用防重入：原生侧可能重复转发关闭，
-    // 走两遍会重复落盘并二次销毁窗口。
-    if (_quitting) return;
-    _quitting = true;
-
-    await _shutdownAndClose();
+    await _ensureShutdown();
+    await _window.close();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -561,6 +563,24 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     }
   }
 
+  @override
+  void didChangeMetrics() {
+    // 视图尺寸 / DPR 变化时兜底重算一次顶栏几何，不完全依赖原生
+    // WM_DPICHANGED 推送（原生推送在 Win32Window 调整窗口矩形之前到达，
+    // 视图随后若还有尺寸调整，这里能把最终状态对齐）。内容未变时 setState
+    // 被跳过，不会形成布局回路。
+    if (!mounted || !widget.captionBarEnabled || _captionMetrics == null) {
+      return;
+    }
+    unawaited(_refreshCaptionMetrics());
+  }
+
+  Future<void> _refreshCaptionMetrics() async {
+    final metrics = await _caption.getMetrics();
+    if (!mounted || metrics == null || metrics == _captionMetrics) return;
+    setState(() => _captionMetrics = metrics);
+  }
+
   void _ensureThemes() {
     final seed = _theme.seedColor;
     final transparent = _theme.backgroundEnabled;
@@ -597,22 +617,17 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       return AppExitResponse.exit;
     }
 
-    if (_hideOnClose) {
+    if (!_quitting && _hideOnClose) {
       await _window.hide();
       return AppExitResponse.cancel;
     }
 
-    // 与关闭按钮、托盘退出共用防重入（三处入口同一语义）。
-    if (_quitting) return AppExitResponse.exit;
-    _quitting = true;
-
     // 这条路径由引擎发起，窗口随后会被引擎自己销毁，所以不能调用
-    // _window.close()（那会二次销毁）。但落盘与释放播放器同样要做：引擎销毁
-    // 窗口之后 MediaPlayer.Close() 就再也等不到窗口消息了。
-    await _player.persistCurrentStateAndWait();
-    await _tray?.dispose();
-    await _disposeAudioPlayerWithTimeout();
-    await _flushLogsBeforeExit();
+    // _window.close()（那会二次销毁）。与关闭按钮、托盘退出共用同一份
+    // 收尾 Future：若另一入口的收尾已在进行，等它完成再返回 exit，避免
+    // 引擎提前销毁窗口打断落盘。播放器已释放后引擎的 MediaPlayer.Close
+    // 不会再阻塞消息循环。
+    await _ensureShutdown();
     return AppExitResponse.exit;
   }
 
@@ -632,38 +647,62 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   Future<void> _performQuit() async {
     // 防重入：连点两次「退出」不应走两遍销毁流程。
     if (_quitting) return;
-    _quitting = true;
-    await _shutdownAndClose();
+    await _ensureShutdown();
+    await _window.close();
   }
 
-  /// 退出时的统一收尾：落盘 → 释放播放器 → 销毁窗口。
+  /// 退出时的统一收尾（幂等）：落盘 → 摘托盘 → 释放播放器 → 刷日志。
   ///
-  /// 三步的顺序都是有原因的，改之前先看清楚：
+  /// 顺序都是有原因的，改之前先看清楚：
   ///
-  /// 1. **先落盘**。这是「重开软件能接着播」的保证；dispose 里的保存是
-  ///    fire-and-forget，进程随后结束就会丢。原生侧有 3 秒兜底，够用。
-  /// 2. **再释放播放器，且必须在窗口还活着的时候**。just_audio_windows 的
-  ///    MediaPlayer 属于 Flutter 平台线程，它自建的 SMTC 窗口也在同一线程；
-  ///    窗口一销毁消息泵就停了，而 MediaPlayer.Close() 内部走
-  ///    CoWaitForMultipleHandles 等一条窗口消息 —— 那条消息永远不会来，
-  ///    进程要卡到系统强制回收才退出（实测超过 5 分钟）。此时窗口还在，
-  ///    Close() 能立刻完成。
-  /// 3. **最后销毁窗口**。runner 的 OnDestroy 会摘托盘并结束消息循环。
-  ///
-  /// 播放器释放失败不阻止退出：宁可少一次干净收尾，也不要让用户关不掉窗口。
-  Future<void> _shutdownAndClose() async {
-    await _player.persistCurrentStateAndWait();
-    await _tray?.dispose();
+  /// 1. **先落盘**（限 2 秒）。这是「重开软件能接着播」的保证；dispose 里的
+  ///    保存是 fire-and-forget，进程随后结束就会丢。超时兜底确保磁盘异常时
+  ///    进程仍能退出（窗口路径原生侧另有 3 秒强拆兜底）。
+  /// 2. **摘托盘**。释放播放器期间菜单可能因状态变化重刷，先摘掉图标与
+  ///    监听避免退出途中还触发播放/收藏动作。
+  /// 3. **再释放播放器，且必须在窗口还活着的时候**（限 2 秒）。
+  ///    just_audio_windows 的 MediaPlayer 属于 Flutter 平台线程，它自建的
+  ///    SMTC 窗口也在同一线程；窗口一销毁消息泵就停了，而 MediaPlayer.Close()
+  ///    内部走 CoWaitForMultipleHandles 等一条窗口消息 —— 那条消息永远不会
+  ///    来，进程要卡到系统强制回收才退出。窗口还在时 Close() 能立刻完成；
+  ///    若仍卡死则由超时放行，不让用户关不掉窗口。
+  /// 4. **刷出缓冲日志**，随后由调用方决定是否主动销毁窗口。
+  Future<void> _ensureShutdown() {
+    _quitting = true;
+    return _shutdownFuture ??= _runShutdownSteps();
+  }
+
+  Future<void> _runShutdownSteps() async {
+    try {
+      await _player.persistCurrentStateAndWait().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          debugPrint('[KA Music][window] persist before exit timed out (2s)');
+        },
+      );
+    } catch (error) {
+      debugPrint('[KA Music][window] persist before exit failed: $error');
+    }
+
+    final tray = _tray;
+    _tray = null;
+    if (tray != null) {
+      try {
+        await tray.dispose().timeout(const Duration(milliseconds: 500));
+      } catch (_) {
+        // 原生侧 OnDestroy 还会兜底 Shutdown/Remove 一次。
+      }
+    }
+
     await _disposeAudioPlayerWithTimeout();
     await _flushLogsBeforeExit();
-    await _window.close();
   }
 
   /// 释放底层播放器并限时等待（2 秒）。
   ///
-  /// 托盘菜单点「退出」走 _shutdownAndClose，没有 WindowHost 的 3 秒原生兜底
+  /// 托盘菜单点「退出」走 _runShutdownSteps，没有 WindowHost 的 3 秒原生兜底
   /// 定时器；didRequestAppExit 同样没有。若 MediaPlayer.dispose 阻塞，不能
-  /// 因为 _quitting 已置位而永远走不到 _window.close()。超时后继续退出流程，
+  /// 因为 _quitting 已置位而永远走不到销毁窗口。超时后继续退出流程，
   /// 剩余底层资源由随后的窗口销毁与进程退出回收。
   Future<void> _disposeAudioPlayerWithTimeout() async {
     try {

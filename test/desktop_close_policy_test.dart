@@ -343,4 +343,21 @@ void main() {
     slowPlayer.disposeCompleter.complete();
     await disposeApp(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('托盘退出进行中收到迟到的关窗请求：不再隐藏窗口，且只销毁一次', (tester) async {
+    // installResult=true 且 close_to_tray=true：正常关窗是隐藏，但「退出」必须无条件退出。
+    await pumpApp(tester);
+    expect(policyValues(), [false, true]);
+    calls.clear();
+
+    // 先从托盘菜单触发「退出」，紧接着原生又转发了一次 WM_CLOSE（hideOnClose 仍缓存为 true）。
+    await sendNative(trayChannel.name, 'onMenuCommand', 'quit');
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(calls.where((c) => c.method == 'hide'), isEmpty);
+    expect(calls.where((c) => c.method == 'close'), hasLength(1));
+
+    await disposeApp(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }
