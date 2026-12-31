@@ -31,6 +31,10 @@ class StatusBarLyricsService : Service() {
         const val EXTRA_OFFSET_X = "offset_x"
         const val EXTRA_OFFSET_Y = "offset_y"
         const val EXTRA_PROGRESS = "progress"
+
+        @Volatile
+        var isServiceRunning = false
+            private set
     }
 
     private var windowManager: WindowManager? = null
@@ -48,6 +52,7 @@ class StatusBarLyricsService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
@@ -168,6 +173,7 @@ class StatusBarLyricsService : Service() {
 
     override fun onDestroy() {
         removeLabel()
+        isServiceRunning = false
         super.onDestroy()
     }
 }

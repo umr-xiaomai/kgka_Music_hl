@@ -63,11 +63,18 @@ class StatusBarLyricView @JvmOverloads constructor(
         ).toString()
         val baseline = height / 2f - (paint.ascent() + paint.descent()) / 2f
         val center = width / 2f
+        val textWidth = paint.measureText(text)
+        val textStart = center - textWidth / 2f
         paint.color = unplayedColor
         canvas.drawText(text, center, baseline, paint)
         if (progress > 0f) {
             canvas.save()
-            canvas.clipRect(0f, 0f, width * progress, height.toFloat())
+            canvas.clipRect(
+                textStart,
+                0f,
+                textStart + textWidth * progress,
+                height.toFloat(),
+            )
             paint.color = playedColor
             canvas.drawText(text, center, baseline, paint)
             canvas.restore()

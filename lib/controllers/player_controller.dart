@@ -254,6 +254,7 @@ class PlayerController extends ChangeNotifier {
       _syncListeningTimeTracker();
       if (isPlaying != wasPlaying) {
         _syncDesktopPlayState();
+        _syncStatusBarOverlayPlayState();
         if (!isPlaying) {
           _saveCurrentPosition();
         }
@@ -705,6 +706,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Timer? _sleepTimer;
+  Timer? _statusBarOverlayHideTimer;
   DateTime? _sleepTimerEnd;
   bool _sleepFinishCurrentSong = false;
   bool _sleepFinishCurrentSongOption = false;
@@ -4282,6 +4284,7 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     statusBarOverlayLyricsEnabled = enabled;
+    _statusBarOverlayHideTimer?.cancel();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_statusBarOverlayLyricsEnabledSettingKey, enabled);
     if (enabled) {
@@ -4320,6 +4323,19 @@ class PlayerController extends ChangeNotifier {
       settings: statusBarOverlayLyricsSettings,
       progress: progress,
     );
+  }
+
+  void _syncStatusBarOverlayPlayState() {
+    if (!statusBarOverlayLyricsEnabled) return;
+    _statusBarOverlayHideTimer?.cancel();
+    if (isPlaying) {
+      unawaited(_syncStatusBarOverlayLyricsVisibility());
+    } else {
+      _statusBarOverlayHideTimer = Timer(const Duration(seconds: 3), () {
+        if (!statusBarOverlayLyricsEnabled || isPlaying) return;
+        unawaited(_statusBarOverlayLyrics.hide());
+      });
+    }
   }
 
   double _statusBarOverlayProgress(int index) {
@@ -5053,6 +5069,7 @@ class PlayerController extends ChangeNotifier {
     _queueSaveTimer?.cancel();
     _playCacheTimer?.cancel();
     _bluetoothAnnounceTimer?.cancel();
+    _statusBarOverlayHideTimer?.cancel();
     _sleepTimer?.cancel();
     _positionSub.cancel();
     _durationSub.cancel();

@@ -704,7 +704,11 @@ internal class KaMusicEnginePlugin :
                             putExtra(StatusBarLyricsService.EXTRA_PROGRESS, call.argument<Double>("progress")?.toFloat() ?: 0f)
                         }
                         try {
-                            ContextCompat.startForegroundService(appContext, intent)
+                            if (call.method == "show" || !StatusBarLyricsService.isServiceRunning) {
+                                ContextCompat.startForegroundService(appContext, intent)
+                            } else {
+                                appContext.startService(intent)
+                            }
                             result.success(null)
                         } catch (error: Exception) {
                             result.error("service_start_failed", error.message, null)
