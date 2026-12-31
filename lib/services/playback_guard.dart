@@ -95,7 +95,7 @@ class PlaybackGuard extends ChangeNotifier {
   DateTime? _lastPauseRecordedAt;
 
   /// 最近一次 [decide] 日志的去重键，仅用于折叠连续完全相同的 allow 日志。
-  (PlayOrigin, String, PlayDecision, InterruptionPhase, PauseCause?)?
+  (PlayOrigin, String, bool, PlayDecision, InterruptionPhase, PauseCause?)?
   _lastDecisionLogKey;
 
   /// 当前焦点占用阶段。
@@ -343,11 +343,25 @@ class PlaybackGuard extends ChangeNotifier {
 
   /// 播放闸门：给定来源与当前路由，裁决是否允许出声。
   ///
+  /// [activeSession] 表示当前已处于活跃播放会话中（例如正在播放或连按切歌加载中），
+  /// 用于区分「活跃播放中的方向盘/耳机切歌」与「空闲态收到未授权系统起播」。
+  ///
   /// 这是全应用唯一判断「现在能不能播放」的函数（I5）。
-  PlayDecision decide(PlayOrigin origin, AudioRouteSnapshot route) {
-    final decision = _decide(origin, route);
+  PlayDecision decide(
+    PlayOrigin origin,
+    AudioRouteSnapshot route, {
+    bool activeSession = false,
+  }) {
+    final decision = _decide(origin, route, activeSession: activeSession);
     final routeShort = route.short;
-    final logKey = (origin, routeShort, decision, _focus, _lastPause);
+    final logKey = (
+      origin,
+      routeShort,
+      activeSession,
+      decision,
+      _focus,
+      _lastPause,
+    );
     final shouldLog =
         decision != PlayDecision.allow || logKey != _lastDecisionLogKey;
     _lastDecisionLogKey = logKey;
@@ -360,7 +374,11 @@ class PlaybackGuard extends ChangeNotifier {
     return decision;
   }
 
-  PlayDecision _decide(PlayOrigin origin, AudioRouteSnapshot route) {
+  PlayDecision _decide(
+    PlayOrigin origin,
+    AudioRouteSnapshot route, {
+    bool activeSession = false,
+  }) {
     if (origin == PlayOrigin.userTap) {
       // I3/I4：用户的显式操作不因路由/断连被拦（那些挂起已在
       // recordUserPlay 中清除）。但来电等瞬时打断（transient）下
@@ -379,9 +397,11 @@ class PlaybackGuard extends ChangeNotifier {
       case InterruptionPhase.none:
         break;
       case InterruptionPhase.ducked:
-        // 降音期间当前曲本身仍在低音量播放，曲终顺播下一首应保持低音量继续，
-        // 避免曲尾恰逢通知/导航提示音时把队列永久卡死在 completed。
-        if (origin != PlayOrigin.trackTransition) {
+        // 降音期间当前曲本身仍在低音量播放：曲终顺播（trackTransition）与
+        // 系统播控操作（systemMedia，如方向盘切歌/耳机键）均应保持低音量继续，
+        // 避免导航播报或提示音期间方向盘方控失效、队列卡死在 completed。
+        if (origin != PlayOrigin.trackTransition &&
+            origin != PlayOrigin.systemMedia) {
           return PlayDecision.defer;
         }
       case InterruptionPhase.transient:
@@ -411,10 +431,13 @@ class PlaybackGuard extends ChangeNotifier {
 
     if (route.known) {
       // 疑似外放态：通话通道占用的蓝牙（车机/耳机只连 HFP），
-      // 媒体必然走手机扬声器——非用户发起的自动/系统起播一律拒绝（B3/B5）。
-      // 已处于活跃播放中的曲终顺播（trackTransition）不触发新的外放风险
-      // （若中途发生蓝牙媒体断连，上面的 PauseCause.disconnect 已拦截）。
-      if (route.isAmbiguous && origin != PlayOrigin.trackTransition) {
+      // 媒体必然走手机扬声器——非用户发起的自动/空闲态系统起播一律拒绝（B3/B5）。
+      // 已处于活跃播放中的曲终顺播（trackTransition）与系统播控切歌（activeSession
+      // 的 systemMedia，如定制车机内置功放叠加手机蓝牙通话时的方向盘切歌）
+      // 不触发新的外放风险（若中途发生蓝牙媒体断连，上面的 PauseCause.disconnect 已拦截）。
+      if (route.isAmbiguous &&
+          origin != PlayOrigin.trackTransition &&
+          !(activeSession && origin == PlayOrigin.systemMedia)) {
         return PlayDecision.deny;
       }
       // I1：automatic/trackTransition 必须与暂停前路由一致

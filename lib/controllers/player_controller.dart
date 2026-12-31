@@ -206,7 +206,11 @@ class PlayerController extends ChangeNotifier
           (currentSong == null && _audioHandler.loadedSong != null)) {
         return PlayDecision.deny;
       }
-      return _guard.decide(origin, _currentRouteSnapshot());
+      return _guard.decide(
+        origin,
+        _currentRouteSnapshot(),
+        activeSession: _isSystemMediaSessionActive(origin),
+      );
     });
     _audioHandler.attachGateReady(() => _settingsRestored.future);
     _desktopLyrics.setVisibilityChangedHandler(_handleDesktopLyricsVisibility);
@@ -716,7 +720,16 @@ class PlayerController extends ChangeNotifier
     return null;
   }
 
+  int? _activeSystemMediaIntent;
   int? _interruptedIntent;
+
+  bool get _isPlaybackSessionActive =>
+      audioPlayer.playing || (_isChangingSource && _pendingPlayOrigin != null);
+
+  bool _isSystemMediaSessionActive(PlayOrigin origin) =>
+      origin == PlayOrigin.systemMedia &&
+      (_isPlaybackSessionActive ||
+          _activeSystemMediaIntent == _playbackIntentSerial);
   Duration? get sleepTimerRemaining => sleepTimerRemainingNotifier.value;
   set sleepTimerRemaining(Duration? value) {
     if (sleepTimerRemainingNotifier.value != value) {
@@ -1553,6 +1566,7 @@ class PlayerController extends ChangeNotifier
     if (requestSerial != _playRequestSerial) return;
     _pendingSelectionValid = null;
     _pendingSourcePlay = null;
+    _activeSystemMediaIntent = null;
     _isChangingSource = false;
     _pendingLoadPosition = null;
     // 换源失败只结束音源请求。仍选中这首歌时，音质重载可以提交暂存歌词。
@@ -1751,7 +1765,11 @@ class PlayerController extends ChangeNotifier
     // 并写日志供定位（不再出现「点了没反应」的无声卡死——B1）。
     final selected = _order.selected;
     if (selected != null && !_selectionLoaded(selected)) return;
-    final decision = _guard.decide(origin, _currentRouteSnapshot());
+    final decision = _guard.decide(
+      origin,
+      _currentRouteSnapshot(),
+      activeSession: _isSystemMediaSessionActive(origin),
+    );
     if (decision != PlayDecision.allow) {
       debugPrint(
         '[KA Music][gate] ${origin.name} -> ${decision.name} '
@@ -2560,7 +2578,14 @@ class PlayerController extends ChangeNotifier
         intent != _playbackIntentSerial ||
         edit != _queueEditSerial ||
         !identical(source, _order.source);
-    if (!await _allowExternal(PlayOrigin.systemMedia) || superseded()) return;
+    final activeSession = _isPlaybackSessionActive;
+    if (!await _allowExternal(
+          PlayOrigin.systemMedia,
+          activeSession: activeSession,
+        ) ||
+        superseded()) {
+      return;
+    }
     if (_requiresLocalFilePreflight(song)) {
       final check = await _checkLocalFile(
         song,
@@ -2577,7 +2602,16 @@ class PlayerController extends ChangeNotifier
         target.temporary != step.temporary) {
       return;
     }
-    await _playStep(target, PlayOrigin.systemMedia, incrementAttempt: false);
+    if (activeSession) _activeSystemMediaIntent = intent;
+    try {
+      await _playStep(target, PlayOrigin.systemMedia, incrementAttempt: false);
+    } finally {
+      if (activeSession &&
+          _activeSystemMediaIntent == intent &&
+          !_isChangingSource) {
+        _activeSystemMediaIntent = null;
+      }
+    }
   }
 
   Future<void> _publishQueue({bool edited = true}) async {
@@ -3501,14 +3535,22 @@ class PlayerController extends ChangeNotifier
   Future<void> externalSkip({bool back = false}) =>
       _navigate(PlayOrigin.externalLink, back: back);
 
-  Future<bool> _allowExternal(PlayOrigin origin) async {
+  Future<bool> _allowExternal(
+    PlayOrigin origin, {
+    bool activeSession = false,
+  }) async {
     if (isRecognitionActive) return false;
     final selection = _explicitSelectionSerial;
     final intent = _playbackIntentSerial;
     await _audioSessionReady;
     return selection == _explicitSelectionSerial &&
         intent == _playbackIntentSerial &&
-        _guard.decide(origin, _currentRouteSnapshot()) == PlayDecision.allow;
+        _guard.decide(
+              origin,
+              _currentRouteSnapshot(),
+              activeSession: activeSession,
+            ) ==
+            PlayDecision.allow;
   }
 
   Future<void> _navigate(PlayOrigin origin, {bool back = false}) async {
@@ -3522,22 +3564,35 @@ class PlayerController extends ChangeNotifier
     }
     final isAutomatic =
         origin == PlayOrigin.automatic || origin == PlayOrigin.trackTransition;
+    final activeSession =
+        origin == PlayOrigin.systemMedia && _isPlaybackSessionActive;
+    final intentAtEntry = _playbackIntentSerial;
     final selection = isAutomatic ? null : ++_explicitSelectionSerial;
     if (origin == PlayOrigin.userTap) {
       _handleManualPlay();
-    } else if (!isAutomatic && !await _allowExternal(origin)) {
+    } else if (!isAutomatic &&
+        !await _allowExternal(origin, activeSession: activeSession)) {
       return;
     }
     if (selection != null && selection != _explicitSelectionSerial) return;
+    if (activeSession) _activeSystemMediaIntent = intentAtEntry;
     final step = back
         ? _order.previous(shuffle: _shuffle, fm: _isPersonalFmActive)
         : _order.next(shuffle: _shuffle, fm: _isPersonalFmActive);
-    if (step != null) {
-      await _playStep(step, origin);
-    } else if (!back && _isPersonalFmActive) {
-      await _loadNextPersonalFmBatch(origin);
-    } else if (back) {
-      await seek(Duration.zero);
+    try {
+      if (step != null) {
+        await _playStep(step, origin);
+      } else if (!back && _isPersonalFmActive) {
+        await _loadNextPersonalFmBatch(origin);
+      } else if (back) {
+        await seek(Duration.zero);
+      }
+    } finally {
+      if (activeSession &&
+          _activeSystemMediaIntent == intentAtEntry &&
+          !_isChangingSource) {
+        _activeSystemMediaIntent = null;
+      }
     }
   }
 
@@ -4091,6 +4146,7 @@ class PlayerController extends ChangeNotifier
   void _cancelAutomaticResume() {
     _autoResumeTimer?.cancel();
     _autoResumeTimer = null;
+    _activeSystemMediaIntent = null;
     _autoResumeSerial++;
     _playbackIntentSerial++;
   }

@@ -1226,6 +1226,75 @@ void main() {
       }
     },
   );
+
+  testWidgets('macOS 侧边栏菜单项高亮容器铺满统一宽度，不随文字长度缩瘪', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final theme = ThemeController();
+      await theme.setCarModeEnabled(false);
+      addTearDown(theme.dispose);
+      final client = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final auth = AuthController(api, CacheService());
+      addTearDown(auth.dispose);
+      auth.session = const LoginSession(token: 'test', userId: '1');
+      await auth.restore();
+      final player = PlayerController(
+        api,
+        _FakeHandler(),
+        audioSessionProvider: () async => _FakeSession(),
+      );
+      await player.settingsRestored;
+      addTearDown(player.dispose);
+      final service = DownloadService();
+      addTearDown(service.dispose);
+      final downloads = DownloadController(service, api);
+      addTearDown(downloads.dispose);
+      final local = LocalMusicController(autoInit: false);
+      addTearDown(local.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppShell(
+            api: api,
+            auth: auth,
+            player: player,
+            theme: theme,
+            downloads: downloads,
+            cache: CacheService(),
+            localMusic: local,
+            playbackRestored: Future<void>.value(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 悬浮 Dock 取代固定侧栏后，所有高亮都应铺满两侧各留 8px 的内容区。
+      final dock = tester.getRect(
+        find.byKey(const ValueKey<String>('desktop_floating_dock')),
+      );
+      for (final label in ['首页', '排行榜', '电台', '我的']) {
+        final highlight = tester.getRect(
+          find.ancestor(
+            of: find.text(label),
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        expect(highlight.left, closeTo(dock.left + 8, 0.01), reason: label);
+        expect(highlight.right, closeTo(dock.right - 8, 0.01), reason: label);
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }
 
 class _QualitySpyPlayer extends PlayerController {

@@ -100,6 +100,15 @@ void main() {
         guard.decide(PlayOrigin.automatic, _bluetooth),
         PlayDecision.defer,
       );
+      expect(
+        guard.decide(PlayOrigin.externalLink, _bluetooth),
+        PlayDecision.defer,
+      );
+      // 降音期间（导航播报/提示音）车机方控/耳机媒体键仍应放行。
+      expect(
+        guard.decide(PlayOrigin.systemMedia, _bluetooth),
+        PlayDecision.allow,
+      );
     });
 
     test('焦点归还后解除 deny', () {
@@ -221,6 +230,66 @@ void main() {
       expect(
         guard.decide(PlayOrigin.trackTransition, _callOnlyBluetooth),
         PlayDecision.allow,
+      );
+      // 活跃播放会话内的系统切歌（如车机内置功放+手机蓝牙通话共存时的方控）放行，
+      // 但空闲态 systemMedia 仍严格拒绝，避免连接 HFP 自动外放。
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.allow,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.automatic,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.deny,
+      );
+    });
+
+    test('活跃会话内 systemMedia 仍严格受断连、来电与永久失焦约束', () {
+      final guard = PlaybackGuard();
+
+      guard.recordPause(PauseCause.disconnect, _bluetooth);
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.defer,
+      );
+      guard.recordUserPlay();
+
+      guard.recordInterruptionBegin(
+        InterruptionPhase.transient,
+        wasPlaying: true,
+        currentRoute: _callOnlyBluetooth,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.defer,
+      );
+      guard.recordInterruptionBegin(
+        InterruptionPhase.permanent,
+        wasPlaying: true,
+        currentRoute: _callOnlyBluetooth,
+      );
+      expect(
+        guard.decide(
+          PlayOrigin.systemMedia,
+          _callOnlyBluetooth,
+          activeSession: true,
+        ),
+        PlayDecision.deny,
       );
     });
 

@@ -1585,6 +1585,7 @@ class _KaRailDestination extends StatelessWidget {
             curve: AppMotion.ease,
             width: double.infinity,
             height: 56,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             decoration: BoxDecoration(
               color: selected
                   ? colorScheme.primary.withValues(alpha: .12)
@@ -1606,6 +1607,7 @@ class _KaRailDestination extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: selected
                         ? colorScheme.onSurface

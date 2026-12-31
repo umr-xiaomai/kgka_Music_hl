@@ -375,6 +375,43 @@ void main() {
       expect(speakerOnly.isAmbiguous, isFalse);
     });
 
+    test('Android 车载音频总线与有线线路输出识别为媒体输出，共存 SCO 不误判且不触发蓝牙封顶', () {
+      for (final type in [
+        AudioDeviceType.bus,
+        AudioDeviceType.lineAnalog,
+        AudioDeviceType.lineDigital,
+        AudioDeviceType.auxLine,
+      ]) {
+        final device = AudioDevice(
+          id: 'out-${type.name}',
+          name: type.name,
+          isInput: false,
+          isOutput: true,
+          type: type,
+        );
+        final snapshot = AudioRouteSnapshot.fromDevices({
+          _speaker,
+          device,
+          _sco('car-hfp'),
+        });
+        expect(
+          snapshot.hasExternalOutput,
+          isTrue,
+          reason: '${type.name} 应识别为有效媒体输出',
+        );
+        expect(
+          snapshot.isAmbiguous,
+          isFalse,
+          reason: '${type.name} 与 SCO 共存时不应误判为仅通话蓝牙',
+        );
+        expect(
+          snapshot.hasBluetoothOutput,
+          isFalse,
+          reason: '${type.name} 不应误计为蓝牙音质封顶',
+        );
+      }
+    });
+
     test('非移动平台上 start 失败时快照保持 unknown（B9 行为定义）', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       final monitor = AudioRouteMonitor(
