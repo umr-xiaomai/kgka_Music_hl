@@ -158,6 +158,9 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   /// 都必须沿用这里缓存的值，而不是重新读设置。
   bool _hideOnClose = false;
 
+  /// 本次运行中托盘已被判定不可用：初始化后段不得再开启隐藏策略。
+  bool _trayUnavailable = false;
+
   /// 退出流程的防重入标记（见 [_ensureShutdown]）。
   bool _quitting = false;
 
@@ -331,7 +334,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 图标确实挂上了，才允许按设置隐藏。本次启动生效的策略在这里定下来，
     // 关闭回调与 didRequestAppExit 都只读这个字段。
     final hideOnClose = await WindowService.isCloseToTrayEnabled();
-    if (!mounted || _quitting) {
+    if (!mounted || _quitting || _trayUnavailable) {
       if (identical(_tray, tray)) _tray = null;
       await tray.dispose();
       return;
@@ -346,6 +349,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   /// 正常退出：撤掉隐藏策略，并在窗口不可见时把它显示出来。
   Future<void> _handleTrayUnavailable() async {
     if (!mounted) return;
+    _trayUnavailable = true;
     _hideOnClose = false;
     await _window.setClosePolicy(hideOnClose: false);
     if (!await _window.isVisible()) {

@@ -101,12 +101,8 @@ class TrayService {
       // 为已初始化，否则后续 setMenu 会往一个不存在的图标上下发内容。
       final installed = await _channel.invokeMethod<bool>('install');
       if (epoch != _lifecycleEpoch) {
-        // 等待 install 期间已执行 remove（原生侧 channel 调用按序执行，图标
-        // 已随 remove 摘掉），这里保持未初始化状态并确保 Dart handler 已注销。
-        if (!_initialized && _handlerRegistered) {
-          _channel.setMethodCallHandler(null);
-          _handlerRegistered = false;
-        }
+        // 等待 install 期间已执行 remove，放弃本次迟到结果即可：handler
+        // 已由 remove 注销，或已被后续新一轮 initialize 重新注册，不能再注销。
         return false;
       }
       if (installed != true) {

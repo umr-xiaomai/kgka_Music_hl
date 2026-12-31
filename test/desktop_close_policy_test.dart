@@ -16,6 +16,7 @@ import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/playback_state_store.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'support/playback.dart';
 
@@ -24,6 +25,20 @@ class _HangDisposePlayer extends ControllableAudioPlayer {
 
   @override
   Future<void> dispose() => disposeCompleter.future;
+}
+
+class _GatedPrefsStore extends InMemorySharedPreferencesStore {
+  _GatedPrefsStore(this.gate) : super.empty();
+
+  final Completer<void> gate;
+  bool getAllStarted = false;
+
+  @override
+  Future<Map<String, Object>> getAll() async {
+    getAllStarted = true;
+    await gate.future;
+    return const {'flutter.settings.close_to_tray': true};
+  }
 }
 
 /// 关闭策略必须等托盘图标真的挂上才生效。
@@ -254,6 +269,57 @@ void main() {
     calls.clear();
     await sendNative(windowChannel.name, 'onCloseRequested');
     await tester.pump(const Duration(milliseconds: 20));
+    expect(calls.where((c) => c.method == 'hide'), isEmpty);
+    expect(calls.where((c) => c.method == 'close'), hasLength(1));
+
+    await disposeApp(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('初始化进行中托盘不可用：随后不会重新开启隐藏策略', (tester) async {
+    final installGate = Completer<bool>();
+    messenger.setMockMethodCallHandler(trayChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'install') return installGate.future;
+      return null;
+    });
+    await pumpApp(tester);
+    expect(calls.where((c) => c.method == 'install'), hasLength(1));
+
+    // 卡住隐藏策略的 SharedPreferences 读取，把 onUnavailable 精确放进
+    // 「initialize 已成功、hideOnClose 尚未开启」的时间窗口。
+    SharedPreferences.setMockInitialValues({'settings.close_to_tray': true});
+    final prefsGate = Completer<void>();
+    final store = _GatedPrefsStore(prefsGate);
+    SharedPreferencesStorePlatform.instance = store;
+    addTearDown(() {
+      if (!prefsGate.isCompleted) prefsGate.complete();
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    installGate.complete(true);
+    for (var i = 0; i < 10 && !store.getAllStarted; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(store.getAllStarted, isTrue, reason: '应已进入隐藏策略读取阶段');
+
+    await sendNative(trayChannel.name, 'onUnavailable');
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(policyValues(), everyElement(isFalse));
+    expect(policyValues(), isNotEmpty);
+
+    prefsGate.complete();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    // 缺陷 1A：若初始化后半段把 hideOnClose 重新写回 true，这里会多出 true。
+    expect(policyValues(), everyElement(isFalse));
+
+    calls.clear();
+    await sendNative(windowChannel.name, 'onCloseRequested');
+    for (var i = 0; i < 10 && calls.where((c) => c.method == 'close').isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
     expect(calls.where((c) => c.method == 'hide'), isEmpty);
     expect(calls.where((c) => c.method == 'close'), hasLength(1));
 

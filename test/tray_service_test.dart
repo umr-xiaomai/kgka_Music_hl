@@ -265,6 +265,57 @@ void main() {
       expect(service.isInitialized, isFalse);
       expect(calls.map((c) => c.method).toList(), ['install', 'remove']);
     });
+
+    test('initialize 在途→remove→再次 initialize→旧 initialize 迟到：新 handler 仍有效', () async {
+      final firstInstall = Completer<bool>();
+      final secondInstall = Completer<bool>();
+      var installCount = 0;
+      messenger.setMockMethodCallHandler(trayChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'install') {
+          installCount++;
+          return installCount == 1 ? firstInstall.future : secondInstall.future;
+        }
+        return null;
+      });
+
+      final service = TrayService();
+      final firstInit = service.initialize();
+      await service.remove();
+
+      final actions = <TrayAction>[];
+      var activated = 0;
+      service.onAction = actions.add;
+      service.onActivate = () => activated++;
+      final secondInit = service.initialize();
+      for (var i = 0; i < 5 && installCount < 2; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(installCount, 2, reason: '第二次 install 应已开始但尚未完成');
+
+      firstInstall.complete(true);
+      expect(await firstInit, isFalse);
+
+      secondInstall.complete(true);
+      expect(await secondInit, isTrue);
+      expect(service.isInitialized, isTrue);
+
+      for (final method in const ['onMenuCommand', 'onActivate']) {
+        await messenger.handlePlatformMessage(
+          'kgka_music_hl/tray',
+          const StandardMethodCodec().encodeMethodCall(
+            method == 'onMenuCommand'
+                ? const MethodCall('onMenuCommand', 'quit')
+                : const MethodCall('onActivate'),
+          ),
+          (_) {},
+        );
+      }
+
+      expect(actions, [TrayAction.quit]);
+      expect(activated, 1);
+      await service.remove();
+    });
   });
 
   group('托盘重建失败', () {
