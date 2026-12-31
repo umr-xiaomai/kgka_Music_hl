@@ -116,6 +116,8 @@ class PlayerController extends ChangeNotifier {
   static const _pendingListenTimeKey = 'settings.pending_listen_time_ms';
   static const _bluetoothLyricsTitleSyncSettingKey =
       'settings.bluetooth_lyrics_title_sync_enabled';
+  static const _statusBarLyricsEnabledSettingKey =
+      'settings.status_bar_lyrics_enabled';
   static const _defaultEqualizerLevels = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   static const equalizerPresets = [
     AudioEffectPreset(name: '平直', levels: _defaultEqualizerLevels),
@@ -649,6 +651,7 @@ class PlayerController extends ChangeNotifier {
   bool bluetoothLyricsEnabled = false;
   // 普通蓝牙车机只读取 AVRCP 标题，不会读取手机上的歌词广播或 extras。
   bool bluetoothLyricsTitleSyncEnabled = true;
+  bool statusBarLyricsEnabled = false;
   bool desktopLyricsEnabled = false;
   DesktopLyricsSettings desktopLyricsSettings = const DesktopLyricsSettings();
   Timer? _autoResumeTimer;
@@ -2562,13 +2565,27 @@ class PlayerController extends ChangeNotifier {
   bool get isBluetoothLyricsSupported =>
       BluetoothLyricsService.isSupportedPlatform;
 
+  /// Android MediaSession 可被通知栏、锁屏和部分厂商状态栏读取。
+  bool get isStatusBarLyricsSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _shouldPublishSystemLyrics =>
+      bluetoothLyricsEnabled || statusBarLyricsEnabled;
+
+  bool get _shouldSyncSystemLyricTitle =>
+      statusBarLyricsEnabled ||
+      (bluetoothLyricsEnabled && bluetoothLyricsTitleSyncEnabled);
+
+  void _syncSystemLyricTitleMode() {
+    _audioHandler.setBluetoothLyricsTitleSync(_shouldSyncSystemLyricTitle);
+    _audioHandler.setStatusBarLyricsEnabled(statusBarLyricsEnabled);
+  }
+
   /// 开关向普通蓝牙车机同步歌词标题。
   Future<void> setBluetoothLyricsTitleSyncEnabled(bool enabled) async {
     if (bluetoothLyricsTitleSyncEnabled == enabled) return;
     bluetoothLyricsTitleSyncEnabled = enabled;
-    _audioHandler.setBluetoothLyricsTitleSync(
-      bluetoothLyricsEnabled && enabled,
-    );
+    _syncSystemLyricTitleMode();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bluetoothLyricsTitleSyncSettingKey, enabled);
     _announceBluetoothLyrics();
@@ -2578,13 +2595,11 @@ class PlayerController extends ChangeNotifier {
   Future<void> setBluetoothLyricsEnabled(bool enabled) async {
     if (bluetoothLyricsEnabled == enabled) return;
     bluetoothLyricsEnabled = enabled;
-    _audioHandler.setBluetoothLyricsTitleSync(
-      enabled && bluetoothLyricsTitleSyncEnabled,
-    );
+    _syncSystemLyricTitleMode();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bluetoothLyricsEnabledSettingKey, enabled);
     // 关闭时，清理残留广播
-    if (!enabled && currentSong != null) {
+    if (!enabled && currentSong != null && !statusBarLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastMetaChanged(
           title: currentSong!.title,
@@ -2602,6 +2617,25 @@ class PlayerController extends ChangeNotifier {
     } else if (enabled) {
       // 打开时立即推送一次当前状态
       _announceBluetoothLyrics();
+    }
+    notifyListeners();
+  }
+
+  /// 开关 Android 系统通知栏/锁屏状态栏歌词。
+  ///
+  /// Android 不允许普通应用直接绘制到系统状态栏。这里通过 MediaSession
+  /// 标题和 LyricInfo 扩展字段发布当前句，由系统通知、锁屏媒体卡片和支持
+  /// 该协议的厂商状态栏负责展示。
+  Future<void> setStatusBarLyricsEnabled(bool enabled) async {
+    if (statusBarLyricsEnabled == enabled) return;
+    statusBarLyricsEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_statusBarLyricsEnabledSettingKey, enabled);
+    _syncSystemLyricTitleMode();
+    if (enabled) {
+      _announceBluetoothLyrics();
+    } else if (!bluetoothLyricsEnabled) {
+      _audioHandler.updateLyricMetadata(lyricText: null);
     }
     notifyListeners();
   }
@@ -4023,7 +4057,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 位置流中的车载蓝牙歌词同步入口。
   void _syncBluetoothLyricsFromPosition([int? currentIndex]) {
-    if (!bluetoothLyricsEnabled) return;
+    if (!_shouldPublishSystemLyrics) return;
     if (currentSong == null) return;
     final index = currentIndex ?? activeLyricIndex;
     final lineChanged = index != _lastBluetoothLyricIndex;
@@ -4046,7 +4080,7 @@ class PlayerController extends ChangeNotifier {
   ///
   /// 这些场景必须忽略缓存，主动发送一次完整状态。
   void _announceBluetoothLyrics() {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     _lastBluetoothLyricIndex = -1;
     _pushBluetoothLyricForCurrentLine(force: true, forcePlayState: true);
   }
@@ -4055,7 +4089,7 @@ class PlayerController extends ChangeNotifier {
   void _scheduleBluetoothLyricsAnnouncement({
     Duration delay = const Duration(milliseconds: 900),
   }) {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     _bluetoothAnnounceTimer?.cancel();
     _bluetoothAnnounceTimer = Timer(delay, _announceBluetoothLyrics);
   }
@@ -4070,7 +4104,7 @@ class PlayerController extends ChangeNotifier {
     int? index,
     bool forcePlayState = false,
   }) {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     final song = currentSong!;
     if (!_matchesLoadedMediaSong(song)) return;
     final resolvedIndex = index ?? activeLyricIndex;
@@ -4109,7 +4143,7 @@ class PlayerController extends ChangeNotifier {
     // 播放/暂停状态广播会被静默吞掉。
     final trackDuration = _effectiveTrackDuration(song);
     final lineChanged = force || prevIndex != _lastBluetoothLyricIndex;
-    if (lineChanged) {
+    if (lineChanged && bluetoothLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastMetaChanged(
           title: song.title,
@@ -4125,7 +4159,7 @@ class PlayerController extends ChangeNotifier {
       );
     }
     // 播放/暂停状态变化独立发送，不依赖行是否变化。
-    if (forcePlayState) {
+    if (forcePlayState && bluetoothLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastPlayStateChanged(
           title: song.title,
@@ -4474,6 +4508,9 @@ class PlayerController extends ChangeNotifier {
     _switchListeningAccount();
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ?? true;
+    statusBarLyricsEnabled =
+        prefs.getBool(_statusBarLyricsEnabledSettingKey) ??
+        statusBarLyricsEnabled;
     // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则「开机自启播放」
     // 与系统媒体入口会在扬声器上放行（B6 的跨重启语义）。
     final restoredDisconnectPause = prefs.getBool(_disconnectPauseKey) ?? false;
@@ -4482,9 +4519,7 @@ class PlayerController extends ChangeNotifier {
       _guard.recordPause(PauseCause.disconnect, _currentRouteSnapshot());
       debugPrint('[KA Music][gate] restored disconnect hold from disk');
     }
-    _audioHandler.setBluetoothLyricsTitleSync(
-      bluetoothLyricsEnabled && bluetoothLyricsTitleSyncEnabled,
-    );
+    _syncSystemLyricTitleMode();
     playbackSpeed = prefs.getDouble(_playbackSpeedSettingKey) ?? playbackSpeed;
     final savedVolume = prefs.getDouble(_playerVolumeSettingKey);
     final savedMuted = prefs.getBool(_playerMutedSettingKey);

@@ -25,6 +25,7 @@
 | [收藏](../../test/favorite_feedback_test.dart)与[批量删除](../../test/library_batch_delete_test.dart) | 提交防重、失败恢复、按选中 ID 删除。切号后停止提交，忽略旧响应 | 线上列表与多端同步 |
 | [歌单导入](../../test/flows/import_test.dart) | 全局 ID 读、账号内 ID 写。列表不完整时不写，结果未确认时不重发。停止搜索后忽略迟到结果，停止写入时等本首返回 | 外站歌单和服务端曲数 |
 | [桌面歌词](../../test/flows/lyrics_test.dart) | macOS 首曲标题和 Android 两行预览的通道消息，前后台恢复及退出隐藏 | 原生显示、通知解锁与服务退出 |
+| [Android 状态栏歌词](../../test/bluetooth_lyrics_test.dart) | 独立开关将当前句发布到 MediaSession 标题与 `LyricInfo` 扩展字段，关闭后恢复歌名 | 真实通知栏、锁屏媒体卡片及厂商状态栏读取效果 |
 
 新增回归从真实调用方验证可见结果。涉及文件、网络或交互的缺陷，保留出错环节的实际实现。等待请求、进度或文件结果，纯定时逻辑用测试时钟。同一故障优先扩展已有断言。新文件按业务加入 [test.sh](../../tool/test.sh)，高风险跨模块场景放入 `test/flows/`。全量检查由 Flutter 递归发现测试。
 

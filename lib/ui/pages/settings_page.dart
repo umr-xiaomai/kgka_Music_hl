@@ -266,6 +266,17 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
+                        if (player.isStatusBarLyricsSupported) ...[
+                          SettingsSwitchTile(
+                            icon: Icons.vertical_align_top_rounded,
+                            title: '状态栏歌词',
+                            subtitle: '在系统通知栏、锁屏媒体卡片和支持的厂商状态栏显示当前歌词',
+                            value: player.statusBarLyricsEnabled,
+                            onChanged: player.setStatusBarLyricsEnabled,
+                          ),
+                          if (player.isDesktopLyricsSupported)
+                            const SettingsDivider(),
+                        ],
                         if (player.isDesktopLyricsSupported) ...[
                           SettingsSwitchTile(
                             icon: Icons.lyrics_rounded,

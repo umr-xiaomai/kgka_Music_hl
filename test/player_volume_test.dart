@@ -167,6 +167,7 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
 
   @override
   void setBluetoothLyricsTitleSync(bool enabled) {}
+  void setStatusBarLyricsEnabled(bool enabled) {}
 
   @override
   void detachTransportControls() {}

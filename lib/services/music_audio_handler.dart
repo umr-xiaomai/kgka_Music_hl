@@ -232,6 +232,7 @@ class MusicAudioHandler extends BaseAudioHandler
   Song? get publishedSong => _currentSong;
   Song? _sourceSong;
   bool _bluetoothLyricsTitleSync = false;
+  bool _statusBarLyricsEnabled = false;
 
   /// 当前已经加载到音频引擎上的歌曲。
   ///
@@ -252,6 +253,29 @@ class MusicAudioHandler extends BaseAudioHandler
         title: enabled && lyric != null && lyric.isNotEmpty
             ? lyric
             : song.title,
+      ),
+    );
+  }
+
+  /// 标记当前 MediaSession 是否应把逐句歌词显示为 Android 系统媒体标题。
+  ///
+  /// 这个标记供原生通知和厂商状态栏读取。它与车载蓝牙标题同步分开，
+  /// 因为状态栏歌词不应要求用户打开蓝牙广播。
+  void setStatusBarLyricsEnabled(bool enabled) {
+    if (_statusBarLyricsEnabled == enabled) return;
+    _statusBarLyricsEnabled = enabled;
+    final song = _currentSong;
+    final item = mediaItem.value;
+    if (song == null || item == null) return;
+    final extras = <String, dynamic>{...?item.extras};
+    extras['kaStatusBarLyrics'] = enabled ? '1' : '0';
+    final lyric = extras['currentLyric'] as String?;
+    mediaItem.add(
+      item.copyWith(
+        title: _bluetoothLyricsTitleSync && lyric != null && lyric.isNotEmpty
+            ? lyric
+            : song.title,
+        extras: extras,
       ),
     );
   }
@@ -671,6 +695,7 @@ class MusicAudioHandler extends BaseAudioHandler
         'org.akanework.lyricinfo.FULL_LYRICS': fullLyricLrc,
       if (lyricText != null) 'org.akanework.lyricinfo.CURRENT_LYRIC': lyricText,
       if (lyricInfoJson != null) 'lyricInfo': lyricInfoJson,
+      'kaStatusBarLyrics': _statusBarLyricsEnabled ? '1' : '0',
     };
 
     final title =
@@ -927,6 +952,7 @@ class MusicAudioHandler extends BaseAudioHandler
         'hash': song.hash,
         'songId': song.id,
         'kaTrackTitle': song.title,
+        'kaStatusBarLyrics': _statusBarLyricsEnabled ? '1' : '0',
       },
     );
   }
