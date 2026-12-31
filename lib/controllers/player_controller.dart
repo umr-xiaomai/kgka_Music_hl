@@ -291,6 +291,9 @@ class PlayerController extends ChangeNotifier {
   }
 
   bool _disposed = false;
+  // 退出落盘开始后禁止任何后续自动保存：引擎 dispose 触发的被动暂停
+  // 会把位置清零并回写，覆盖刚保存的最终进度。
+  bool _isExiting = false;
   final MusicApi _api;
   final MusicAudioHandler _audioHandler;
   final PlaybackAudioSession _session;
@@ -5040,6 +5043,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 保存播放队列状态到本地存储（防抖 500ms）。
   void _saveQueueState() {
+    if (_isExiting) return;
     _queueStateVersion++;
     _queueSaveTimer?.cancel();
     _queueSaveTimer = Timer(
@@ -5050,11 +5054,11 @@ class PlayerController extends ChangeNotifier {
 
   final _stateStore = PlaybackStateStore();
 
-  Future<void> _persistQueueState() async {
+  Future<void> _persistQueueState({bool duringExit = false}) async {
     // 恢复完成前的空状态只是初始值，不能当成用户清空了队列写下去。
     // 所有落盘入口（防抖保存、失焦保存、退出等待保存）最终都走这里，
     // 共用同一个判断。
-    if (_shouldPreserveUnrestoredState) return;
+    if (_shouldPreserveUnrestoredState || (_isExiting && !duringExit)) return;
     final version = _queueStateVersion;
     final song = currentSong;
     final savedToFile = await _stateStore.writeQueue(
@@ -5086,7 +5090,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 按播放态同步定时保存进度：仅在真实播放中运行 5 秒定时器，暂停/空闲即停。
   void _syncPositionSaving() {
-    if (_disposed) return;
+    if (_disposed || _isExiting) return;
     if (isPlaying) {
       if (_positionSaveTimer == null) {
         _startPositionSaving();
@@ -5114,8 +5118,8 @@ class PlayerController extends ChangeNotifier {
   /// 交错时会把这个位置错配到下一首歌上，重进软件就跳到错误位置。
   void _saveCurrentPosition() {
     // 与退出/失焦保存同一判断：恢复未完成时内存里还没有可对应的曲目，
-    // 不能用初始空状态去改写磁盘上的待恢复进度。
-    if (_shouldPreserveUnrestoredState) return;
+    // 不能用初始空状态去改写磁盘上的待恢复进度；退出落盘后也不再改写。
+    if (_isExiting || _shouldPreserveUnrestoredState) return;
     final payload = _buildPositionRecord();
     if (payload == null || payload == _lastSavedPositionPayload) return;
     _lastSavedPositionPayload = payload;
@@ -5148,7 +5152,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 同步保存当前播放状态（用于 dispose 时紧急保存）。
   void persistCurrentStateSync() {
-    if (_shouldPreserveUnrestoredState) return;
+    if (_isExiting || _shouldPreserveUnrestoredState) return;
     if (_queueDirty) {
       unawaited(_persistQueueState());
     } else {
@@ -5162,14 +5166,18 @@ class PlayerController extends ChangeNotifier {
   /// 结束时写入可能丢失；退出路径上必须等它落盘，否则「重开软件能接着播」
   /// 不成立。保存失败不阻止退出 —— 宁可丢状态，也不能卡住进程。
   Future<void> persistCurrentStateAndWait() async {
+    // 先关闭后续自动保存，再落盘最终快照：dispose 引擎时的被动暂停、
+    // 生命周期 hidden 回调和 dispose 兜底保存都不能再改写它。
+    _isExiting = true;
     // 取消待触发的防抖保存，避免它在退出过程中再写一次。
     _queueSaveTimer?.cancel();
     _queueSaveTimer = null;
+    _stopPositionSaving();
     // 恢复还没完成、用户也没有操作时，磁盘上的旧状态必须原样保留。
     // 与 [_persistQueueState] 内的守卫共用同一判断。
     if (_shouldPreserveUnrestoredState) return;
     try {
-      await _persistQueueState();
+      await _persistQueueState(duringExit: true);
     } catch (error) {
       debugPrint('[KA Music][playback] final state save failed: $error');
     }

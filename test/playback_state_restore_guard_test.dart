@@ -267,4 +267,47 @@ void main() {
     expect(saved.fromFile, isTrue);
     expect(saved.song?.hash, _c.hash);
   });
+
+  Future<void> expectSavedPosition(Duration expected) async {
+    final elapsed = Stopwatch()..start();
+    Duration? saved = await store.readPosition(_a.hash);
+    while (saved != expected && elapsed.elapsed < const Duration(seconds: 2)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      saved = await store.readPosition(_a.hash);
+    }
+    expect(saved, expected);
+  }
+
+  test('退出落盘后引擎被动暂停与位置归零不覆盖已保存进度', () async {
+    await rig.player.playSong(_a, queue: const [_a, _b]);
+    rig.audio.emitPosition(const Duration(seconds: 27));
+    await rig.player.persistCurrentStateAndWait();
+    expect(await store.readPosition(_a.hash), const Duration(seconds: 27));
+
+    // 模拟 audioPlayer.dispose() 触发引擎回落为暂停并把位置清零。
+    rig.audio.emitPosition(Duration.zero);
+    await rig.audio.pause();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(await store.readPosition(_a.hash), const Duration(seconds: 27));
+  });
+
+  test('正常手动暂停仍保存当前进度', () async {
+    await rig.player.playSong(_a, queue: const [_a, _b]);
+    rig.audio.emitPosition(const Duration(seconds: 18));
+    await rig.audio.pause();
+
+    await expectSavedPosition(const Duration(seconds: 18));
+  });
+
+  test('后台隐藏保存当前进度，后续手动暂停仍照常保存', () async {
+    await rig.player.playSong(_a, queue: const [_a, _b]);
+    rig.audio.emitPosition(const Duration(seconds: 15));
+    rig.player.setAppForeground(false);
+    await expectSavedPosition(const Duration(seconds: 15));
+
+    rig.audio.emitPosition(const Duration(seconds: 22));
+    await rig.audio.pause();
+    await expectSavedPosition(const Duration(seconds: 22));
+  });
 }
