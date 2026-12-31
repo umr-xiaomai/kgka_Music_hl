@@ -269,6 +269,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // 不接的话 Dart 仍按旧度量布局，顶栏会留空隙或压住内容。
     _caption.onMetricsChanged = (metrics) {
       if (!mounted) return;
+      if (metrics == _captionMetrics) return;
       setState(() => _captionMetrics = metrics);
     };
     final metrics = await _caption.getMetrics();

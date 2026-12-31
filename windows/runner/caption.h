@@ -89,7 +89,7 @@ class CaptionHost {
                                        LPARAM lparam);
 
  private:
-// 按窗口当前 DPI（或显式给定的 DPI）重算系统度量。每次用到都现算，
+  // 按窗口当前 DPI（或显式给定的 DPI）重算系统度量。每次用到都现算，
   // 这样跨显示器拖动、系统缩放变化后不需要额外的失效逻辑。
   void UpdateMetrics(UINT dpi = 0);
 

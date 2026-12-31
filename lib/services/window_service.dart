@@ -15,8 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///   也不能用来「假装关闭」。
 /// * 隐藏窗口必须真的把窗口隐藏掉，否则用户看得见——这只能走 Win32。
 ///
-/// 因此通过 `kgka_music_hl/window` 通道下发。原生侧只做三件事：隐藏、
-/// 显示并聚焦、查询可见性。没有更多。
+/// 因此通过 `kgka_music_hl/window` 通道下发。原生侧负责隐藏、显示并聚焦、
+/// 查询可见性、同步关闭策略，以及接管 WM_CLOSE 并执行关闭确认。
 class WindowService {
   WindowService();
 

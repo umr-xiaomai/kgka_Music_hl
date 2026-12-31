@@ -114,10 +114,6 @@ std::optional<LRESULT> CaptionHost::HandleMessage(UINT message,
       UpdateMetrics(HIWORD(wparam));
       NotifyMetricsChanged();
       return std::nullopt;
-      // 原生这边已经重算，Dart 侧的 CaptionMetrics 还是旧值，必须推过去，
-      // 否则顶栏会按旧高度布局（留空隙或压住内容）。
-      NotifyMetricsChanged();
-      return std::nullopt;
 
     case WM_SIZE:
       // 窗口尺寸变化后「最大化/还原」状态可能已经改变，要通知 Dart 换图标。

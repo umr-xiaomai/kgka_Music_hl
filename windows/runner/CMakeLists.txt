@@ -37,9 +37,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-# shell32: 托盘用的 Shell_NotifyIconW。
-# advapi32: RegisterWindowMessageW（任务栏重建广播）已由 user32 提供，
-# 这里显式列出 shell32 就够了。
+# shell32: 托盘用的 Shell_NotifyIconW（RegisterWindowMessageW 由 user32 提供）。
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
