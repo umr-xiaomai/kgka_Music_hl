@@ -76,6 +76,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="The app displays a floating lyrics overlay window on top of other apps. A foreground service is needed to keep the overlay alive while music is playing in the background." />
         </service>
+        <service
+            android:name=".StatusBarLyricsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="The app displays a transparent single-line lyric label over the Android status bar area while music is playing." />
+        </service>
         <!-- 桌面小部件：4x1 / 4x2 / 4x4 三种形态 -->
         <receiver
             android:name=".widget.MusicWidgetSmallProvider"
