@@ -406,6 +406,8 @@ class _Handler extends Fake implements MusicAudioHandler {
   @override
   void setBluetoothLyricsTitleSync(bool enabled) {}
   @override
+  void setStatusBarLyricsEnabled(bool enabled) {}
+  @override
   void updateLyricMetadata({
     String? lyricText,
     String? translationText,

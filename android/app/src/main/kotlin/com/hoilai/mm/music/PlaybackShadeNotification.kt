@@ -164,8 +164,14 @@ internal object PlaybackShadeNotification {
                 val playing = state == PlaybackStateCompat.STATE_PLAYING
                 val uri = meta.getString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI)
                 val previous = last?.takeIf { id != null && it.id == id }
-                val title = meta.getString("kaTrackTitle") ?: previous?.title
-                    ?: meta.getString(MediaMetadataCompat.METADATA_KEY_TITLE) ?: return
+                val lyric = meta.getString("currentLyric")?.trim().orEmpty()
+                val showLyric = meta.getString("kaStatusBarLyrics") == "1"
+                val title = if (showLyric && lyric.isNotEmpty()) {
+                    lyric
+                } else {
+                    meta.getString("kaTrackTitle") ?: previous?.title
+                        ?: meta.getString(MediaMetadataCompat.METADATA_KEY_TITLE) ?: return
+                }
                 val art = previous?.takeIf { it.artUri == uri }?.artwork ?: runCatching {
                     (meta.getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART)
                         ?: meta.getBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON))?.let(::thumbnail)

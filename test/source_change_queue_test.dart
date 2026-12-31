@@ -170,6 +170,8 @@ class _Handler extends Fake implements MusicAudioHandler {
   @override
   void setBluetoothLyricsTitleSync(bool enabled) {}
   @override
+  void setStatusBarLyricsEnabled(bool enabled) {}
+  @override
   Future<void> setSongQueue({
     required List<Song> queueSongs,
     required int queueIndex,

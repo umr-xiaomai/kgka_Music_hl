@@ -27,6 +27,7 @@ import 'appearance_settings_page.dart';
 import 'log_viewer_page.dart';
 import 'audio_interruption_settings_page.dart';
 import 'desktop_lyrics_settings_page.dart';
+import 'status_bar_lyrics_settings_page.dart';
 import 'vip_info_page.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -146,7 +147,8 @@ class SettingsPage extends StatelessWidget {
                             title: '限制蓝牙音质',
                             subtitle: '使用蓝牙输出时，在线音质最高 320K',
                             value: !player.allowLosslessOnBluetooth,
-                            onChanged: (limit) => player.setAllowLosslessOnBluetooth(!limit),
+                            onChanged: (limit) =>
+                                player.setAllowLosslessOnBluetooth(!limit),
                           ),
                         ],
                         const SettingsDivider(),
@@ -232,7 +234,8 @@ class SettingsPage extends StatelessWidget {
                         SettingsSwitchTile(
                           icon: Icons.bar_chart_rounded,
                           title: '增加听歌时长',
-                          subtitle: '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
+                          subtitle:
+                              '每播放 ${PlayerController.listenTimeReportInterval.inMinutes} 分钟自动同步一次',
                           value: player.addListeningTimeEnabled,
                           onChanged: player.setAddListeningTimeEnabled,
                         ),
@@ -244,8 +247,9 @@ class SettingsPage extends StatelessWidget {
                             subtitle: _audioInterruptionSummary(player),
                             onTap: () => Navigator.of(context).push(
                               MaterialPageRoute(
-                                builder: (_) =>
-                                    AudioInterruptionSettingsPage(player: player),
+                                builder: (_) => AudioInterruptionSettingsPage(
+                                  player: player,
+                                ),
                               ),
                             ),
                           ),
@@ -266,6 +270,28 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
+                        if (player.isStatusBarOverlayLyricsSupported) ...[
+                          SettingsSwitchTile(
+                            icon: Icons.vertical_align_top_rounded,
+                            title: '状态栏歌词',
+                            subtitle: '单行透明文字，和系统时间、电量位于同一顶部区域',
+                            value: player.statusBarOverlayLyricsEnabled,
+                            onChanged: player.setStatusBarOverlayLyricsEnabled,
+                          ),
+                          const SettingsDivider(),
+                          SettingsTile(
+                            icon: Icons.tune_rounded,
+                            title: '状态栏歌词设置',
+                            subtitle: '字号、颜色、宽度、上下和左右偏移',
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    StatusBarLyricsSettingsPage(player: player),
+                              ),
+                            ),
+                          ),
+                          const SettingsDivider(),
+                        ],
                         if (player.isDesktopLyricsSupported) ...[
                           SettingsSwitchTile(
                             icon: Icons.lyrics_rounded,
@@ -285,7 +311,8 @@ class SettingsPage extends StatelessWidget {
                                 return;
                               }
                               // 仅在用户主动开启悬浮歌词后申请解锁通知。拒绝也可从设置解锁。
-                              if (defaultTargetPlatform == TargetPlatform.android) {
+                              if (defaultTargetPlatform ==
+                                  TargetPlatform.android) {
                                 try {
                                   await Permission.notification.request();
                                 } on PlatformException catch (error) {
@@ -346,12 +373,13 @@ class SettingsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     SettingsCard(
                       children: [
-                        if (!kIsWeb) SettingsTile(
-                          icon: Icons.storage_rounded,
-                          title: '缓存管理',
-                          subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
-                          onTap: () => _showCacheManagement(context),
-                        ),
+                        if (!kIsWeb)
+                          SettingsTile(
+                            icon: Icons.storage_rounded,
+                            title: '缓存管理',
+                            subtitle: '缓存上限、下载目录、文件名格式与歌词文件',
+                            onTap: () => _showCacheManagement(context),
+                          ),
                         if (!kIsWeb) const SettingsDivider(),
                         SettingsTile(
                           icon: Icons.dns_rounded,
@@ -365,7 +393,9 @@ class SettingsPage extends StatelessWidget {
                         SettingsTile(
                           icon: Icons.receipt_long_rounded,
                           title: '运行日志与诊断',
-                          subtitle: kIsWeb ? '查看和复制当前运行日志' : '查看实时日志、排查异常及导出日志文件',
+                          subtitle: kIsWeb
+                              ? '查看和复制当前运行日志'
+                              : '查看实时日志、排查异常及导出日志文件',
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => const LogViewerPage(),
@@ -1066,9 +1096,10 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                         ),
                       TextButton(
                         onPressed: () async {
-                          final selected = await PlatformFileDialog.pickDirectory(
-                            dialogTitle: '选择下载目录',
-                          );
+                          final selected =
+                              await PlatformFileDialog.pickDirectory(
+                                dialogTitle: '选择下载目录',
+                              );
                           if (selected != null && selected.isNotEmpty) {
                             await _changeDownloadDir(selected);
                           }

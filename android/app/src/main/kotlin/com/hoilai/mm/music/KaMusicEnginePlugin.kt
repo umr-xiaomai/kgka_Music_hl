@@ -86,6 +86,7 @@ internal class KaMusicEnginePlugin :
     private var lyricsStateReceiverRegistered = false
     private var downloadDigestChannel: MethodChannel? = null
     private var desktopLyricsChannel: MethodChannel? = null
+    private var statusBarLyricsChannel: MethodChannel? = null
     private var superLyricChannel: MethodChannel? = null
     private var screenChannel: MethodChannel? = null
     private var deviceChannel: MethodChannel? = null
@@ -667,6 +668,73 @@ internal class KaMusicEnginePlugin :
             }
         }
 
+        statusBarLyricsChannel = MethodChannel(
+            messenger,
+            "kgka_music_hl/status_bar_lyrics"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "checkPermission" -> result.success(Settings.canDrawOverlays(appContext))
+                    "requestPermission" -> {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${appContext.packageName}")
+                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        runCatching { (currentActivity ?: appContext).startActivity(intent) }
+                        result.success(null)
+                    }
+                    "show", "update" -> {
+                        if (!Settings.canDrawOverlays(appContext)) {
+                            result.error("no_permission", "No overlay permission", null)
+                            return@setMethodCallHandler
+                        }
+                        val intent = Intent(appContext, StatusBarLyricsService::class.java).apply {
+                            action = if (call.method == "show") {
+                                StatusBarLyricsService.ACTION_SHOW
+                            } else {
+                                StatusBarLyricsService.ACTION_UPDATE
+                            }
+                            putExtra(StatusBarLyricsService.EXTRA_CURRENT, call.argument<String>("current") ?: "")
+                            putExtra(StatusBarLyricsService.EXTRA_FONT_SIZE, call.argument<Double>("fontSize")?.toFloat() ?: 16f)
+                            putExtra(StatusBarLyricsService.EXTRA_PLAYED_COLOR, (call.argument<Number>("playedColor")?.toLong() ?: 0xFFFFFFFFL).toInt())
+                            putExtra(StatusBarLyricsService.EXTRA_UNPLAYED_COLOR, (call.argument<Number>("unplayedColor")?.toLong() ?: 0x99FFFFFFL).toInt())
+                            putExtra(StatusBarLyricsService.EXTRA_WIDTH, call.argument<Double>("width")?.toFloat() ?: 320f)
+                            putExtra(StatusBarLyricsService.EXTRA_OFFSET_X, call.argument<Double>("offsetX")?.toFloat() ?: 0f)
+                            putExtra(StatusBarLyricsService.EXTRA_OFFSET_Y, call.argument<Double>("offsetY")?.toFloat() ?: 0f)
+                            putExtra(StatusBarLyricsService.EXTRA_PROGRESS, call.argument<Double>("progress")?.toFloat() ?: 0f)
+                        }
+                        try {
+                            if (call.method == "show" || !StatusBarLyricsService.isServiceRunning) {
+                                ContextCompat.startForegroundService(appContext, intent)
+                            } else {
+                                appContext.startService(intent)
+                            }
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("service_start_failed", error.message, null)
+                        }
+                    }
+                    "updateProgress" -> {
+                        val intent = Intent(appContext, StatusBarLyricsService::class.java).apply {
+                            action = StatusBarLyricsService.ACTION_UPDATE_PROGRESS
+                            putExtra(StatusBarLyricsService.EXTRA_PROGRESS, call.argument<Double>("progress")?.toFloat() ?: 0f)
+                        }
+                        appContext.startService(intent)
+                        result.success(null)
+                    }
+                    "hide" -> {
+                        appContext.startService(
+                            Intent(appContext, StatusBarLyricsService::class.java).apply {
+                                action = StatusBarLyricsService.ACTION_HIDE
+                            }
+                        )
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
         // SuperLyricApi 歌词发布到系统服务（Binder IPC 放后台队列，避免阻塞 UI 线程）
         superLyricChannel = MethodChannel(
             messenger,
@@ -990,6 +1058,8 @@ internal class KaMusicEnginePlugin :
         localMusicChannel = null
         desktopLyricsChannel?.setMethodCallHandler(null)
         desktopLyricsChannel = null
+        statusBarLyricsChannel?.setMethodCallHandler(null)
+        statusBarLyricsChannel = null
         superLyricChannel?.setMethodCallHandler(null)
         superLyricChannel = null
         bluetoothLyricsChannel?.setMethodCallHandler(null)

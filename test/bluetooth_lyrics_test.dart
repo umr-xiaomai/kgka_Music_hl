@@ -212,4 +212,34 @@ void main() {
       expect(handler.mediaItem.value!.title, '歌名');
     },
   );
+
+  test('Android 状态栏歌词独立于车载蓝牙开关同步 MediaSession 当前句', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final handler = MusicAudioHandler(player: _IdlePlayer());
+    final controller = PlayerController(MusicApi(ApiClient()), handler);
+    await controller.settingsRestored;
+    addTearDown(controller.dispose);
+    await handler.setSongQueue(
+      queueSongs: [_song],
+      queueIndex: 0,
+      currentSong: _song,
+    );
+    controller.currentSong = _song;
+    controller.lyrics = const [
+      LyricLine(time: Duration.zero, text: '状态栏第一句'),
+      LyricLine(time: Duration(seconds: 3), text: '状态栏第二句'),
+    ];
+
+    await controller.setStatusBarLyricsEnabled(true);
+    expect(controller.statusBarLyricsEnabled, isTrue);
+    expect(controller.bluetoothLyricsEnabled, isFalse);
+    expect(handler.mediaItem.value!.title, '状态栏第一句');
+    expect(handler.mediaItem.value!.extras!['kaStatusBarLyrics'], '1');
+    expect(handler.mediaItem.value!.extras!['currentLyric'], '状态栏第一句');
+
+    await controller.setStatusBarLyricsEnabled(false);
+    expect(handler.mediaItem.value!.title, '歌名');
+    expect(handler.mediaItem.value!.extras!['kaStatusBarLyrics'], '0');
+    expect(handler.mediaItem.value!.extras!['currentLyric'], isNull);
+  });
 }

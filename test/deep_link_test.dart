@@ -68,6 +68,8 @@ class _SilentHandler extends Fake implements MusicAudioHandler {
   @override
   void setBluetoothLyricsTitleSync(bool enabled) {}
   @override
+  void setStatusBarLyricsEnabled(bool enabled) {}
+  @override
   void detachTransportControls() {}
   @override
   Future<void> pause({bool userInitiated = true}) async {}

@@ -18,6 +18,7 @@ import '../services/audio_effects_service.dart';
 import '../services/cache_service.dart';
 import '../services/cover_service.dart';
 import '../services/desktop_lyrics_service.dart';
+import '../services/status_bar_lyrics_service.dart';
 import '../services/playback_state_store.dart';
 import '../services/playback_capture.dart';
 import '../services/kugou_quality.dart';
@@ -116,6 +117,12 @@ class PlayerController extends ChangeNotifier {
   static const _pendingListenTimeKey = 'settings.pending_listen_time_ms';
   static const _bluetoothLyricsTitleSyncSettingKey =
       'settings.bluetooth_lyrics_title_sync_enabled';
+  static const _statusBarLyricsEnabledSettingKey =
+      'settings.status_bar_lyrics_enabled';
+  static const _statusBarOverlayLyricsEnabledSettingKey =
+      'settings.status_bar_overlay_lyrics_enabled';
+  static const _statusBarOverlayLyricsSettingsKey =
+      'settings.status_bar_overlay_lyrics_settings';
   static const _defaultEqualizerLevels = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   static const equalizerPresets = [
     AudioEffectPreset(name: '平直', levels: _defaultEqualizerLevels),
@@ -247,6 +254,7 @@ class PlayerController extends ChangeNotifier {
       _syncListeningTimeTracker();
       if (isPlaying != wasPlaying) {
         _syncDesktopPlayState();
+        _syncStatusBarOverlayPlayState();
         if (!isPlaying) {
           _saveCurrentPosition();
         }
@@ -306,6 +314,8 @@ class PlayerController extends ChangeNotifier {
   Future<void> get settingsRestored => _settingsRestored.future;
   final AudioEffectsService _audioEffects = AudioEffectsService();
   final DesktopLyricsService _desktopLyrics = DesktopLyricsService();
+  final StatusBarLyricsService _statusBarOverlayLyrics =
+      StatusBarLyricsService();
   final PlaybackHistoryService _historyService = PlaybackHistoryService();
   final PlaybackStatsService _statsService = PlaybackStatsService();
   final SuperLyricService _superLyric = SuperLyricService();
@@ -417,6 +427,7 @@ class PlayerController extends ChangeNotifier {
     _order.reset(songs);
     _cancelNextPrebuffer();
   }
+
   List<Song> get pendingSongs => _order.pending;
   bool isQueuedNext(Song song) => pendingSongs.any(song.matchesPlaybackTrack);
   bool get _shuffle =>
@@ -496,6 +507,7 @@ class PlayerController extends ChangeNotifier {
     _syncPlaybackTrackNotifier();
     super.notifyListeners();
   }
+
   Duration duration = Duration.zero;
   bool isPlaying = false;
   bool isBuffering = false;
@@ -569,8 +581,11 @@ class PlayerController extends ChangeNotifier {
     _activeDownloadPath = download?.filePath;
     _activePlaybackQuality = download?.quality ?? quality;
     _currentActualBr = resolved?.actualBr;
-    _currentActualFormat = resolved?.actualFormat ??
-        (download == null ? null : PlayUrl.formatFromUrl(download.filePath ?? ''));
+    _currentActualFormat =
+        resolved?.actualFormat ??
+        (download == null
+            ? null
+            : PlayUrl.formatFromUrl(download.filePath ?? ''));
   }
 
   /// 队列和系统切歌没有页面等待结果，由应用层负责显示失败原因。
@@ -581,8 +596,9 @@ class PlayerController extends ChangeNotifier {
 
   /// 播放界面徽标/选择器展示的音质：当前曲目已有实际播放音质时展示实际音质，
   /// 避免目标音质切换失败后界面误显示目标徽标；否则回退到偏好音质。
-  AudioQuality get displayAudioQuality =>
-      currentSong == null ? audioQuality : _activePlaybackQuality ?? audioQuality;
+  AudioQuality get displayAudioQuality => currentSong == null
+      ? audioQuality
+      : _activePlaybackQuality ?? audioQuality;
 
   bool get isPersonalFmActive => _isPersonalFmActive;
 
@@ -597,7 +613,8 @@ class PlayerController extends ChangeNotifier {
   bool adaptiveQualityEnabled = false;
 
   bool allowLosslessOnBluetooth = true;
-  bool get _hasQualityLimit => adaptiveQualityEnabled || !allowLosslessOnBluetooth;
+  bool get _hasQualityLimit =>
+      adaptiveQualityEnabled || !allowLosslessOnBluetooth;
 
   /// 网络类型探测（短 TTL 缓存，避免连续切歌重复查询）。
   final NetworkProbe _networkProbe;
@@ -649,7 +666,11 @@ class PlayerController extends ChangeNotifier {
   bool bluetoothLyricsEnabled = false;
   // 普通蓝牙车机只读取 AVRCP 标题，不会读取手机上的歌词广播或 extras。
   bool bluetoothLyricsTitleSyncEnabled = true;
+  bool statusBarLyricsEnabled = false;
   bool desktopLyricsEnabled = false;
+  bool statusBarOverlayLyricsEnabled = false;
+  StatusBarLyricsSettings statusBarOverlayLyricsSettings =
+      const StatusBarLyricsSettings();
   DesktopLyricsSettings desktopLyricsSettings = const DesktopLyricsSettings();
   Timer? _autoResumeTimer;
 
@@ -683,7 +704,9 @@ class PlayerController extends ChangeNotifier {
       sleepTimerRemainingNotifier.value = value;
     }
   }
+
   Timer? _sleepTimer;
+  Timer? _statusBarOverlayHideTimer;
   DateTime? _sleepTimerEnd;
   bool _sleepFinishCurrentSong = false;
   bool _sleepFinishCurrentSongOption = false;
@@ -1125,9 +1148,7 @@ class PlayerController extends ChangeNotifier {
       if (local != null) {
         _prebuffer.cancelPrepared();
         url = local;
-        loadedQuality = song.source == SongSource.local
-            ? null
-            : plannedQuality;
+        loadedQuality = song.source == SongSource.local ? null : plannedQuality;
       } else if (song.source == SongSource.local) {
         _prebuffer.cancelPrepared();
         if (_requiresLocalFilePreflight(song) &&
@@ -1148,7 +1169,9 @@ class PlayerController extends ChangeNotifier {
           );
           if (requestSerial != _playRequestSerial) {
             if (claimedPrebuffer != null) {
-              _prebuffer.releaseActive(onlySessionId: claimedPrebuffer.sessionId);
+              _prebuffer.releaseActive(
+                onlySessionId: claimedPrebuffer.sessionId,
+              );
             }
             return;
           }
@@ -1679,10 +1702,7 @@ class PlayerController extends ChangeNotifier {
         !_isPersonalFmActive &&
         playbackMode == PlaybackMode.singleLoop;
     if (hasUnconsumedCompletion && !singleLoop) {
-      final nextStep = _order.next(
-        shuffle: _shuffle,
-        fm: _isPersonalFmActive,
-      );
+      final nextStep = _order.next(shuffle: _shuffle, fm: _isPersonalFmActive);
       if (nextStep != null) {
         _completionConsumed = true;
         _completedPlayRequest = requestSerial;
@@ -1828,7 +1848,8 @@ class PlayerController extends ChangeNotifier {
       return QualityDecision(requested: requested, effective: requested);
     }
     final network = adaptiveQualityEnabled
-        ? await _networkProbe.current() : QualityNetworkKind.unknown;
+        ? await _networkProbe.current()
+        : QualityNetworkKind.unknown;
     final decision = decideQuality(
       requested: requested,
       network: network,
@@ -1884,7 +1905,9 @@ class PlayerController extends ChangeNotifier {
           return;
         }
         _warmCache.store(key, quality, url);
-        debugPrint('[KA Music][prefetch] warm ${next.title} (${quality.badge})');
+        debugPrint(
+          '[KA Music][prefetch] warm ${next.title} (${quality.badge})',
+        );
       } catch (error) {
         debugPrint('[KA Music][prefetch] skip ${next.title}: $error');
       } finally {
@@ -2167,7 +2190,9 @@ class PlayerController extends ChangeNotifier {
           _warmCache.store(nextKey, planned, resolvedUrl, now: now);
           warmEntry = (url: resolvedUrl, at: now);
         } catch (error) {
-          debugPrint('[KA Music][prebuffer] resolve skip ${next.title}: $error');
+          debugPrint(
+            '[KA Music][prebuffer] resolve skip ${next.title}: $error',
+          );
           _prebufferAttemptedKey = attemptKey;
           return;
         } finally {
@@ -2233,7 +2258,8 @@ class PlayerController extends ChangeNotifier {
     }
 
     return _api.resolveKugou(
-      song, planned,
+      song,
+      planned,
       allowFallback: smartQualityEnabled,
       hashOnly: _isPersonalFmActive && _order.selected?.temporary != true,
       cancelled: () => requestSerial != _playRequestSerial,
@@ -2297,7 +2323,8 @@ class PlayerController extends ChangeNotifier {
     final step = _order.mediaStep(index, currentIndex);
     if (step == null) return;
     final song = step.song;
-    if (published[index].id != (song.hash.isEmpty ? song.id : song.hash)) return;
+    if (published[index].id != (song.hash.isEmpty ? song.id : song.hash))
+      return;
     if (activeSession) {
       _activeSystemMediaIntent = intentAtEntry;
     }
@@ -2562,13 +2589,27 @@ class PlayerController extends ChangeNotifier {
   bool get isBluetoothLyricsSupported =>
       BluetoothLyricsService.isSupportedPlatform;
 
+  /// Android MediaSession 可被通知栏、锁屏和部分厂商状态栏读取。
+  bool get isStatusBarLyricsSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _shouldPublishSystemLyrics =>
+      bluetoothLyricsEnabled || statusBarLyricsEnabled;
+
+  bool get _shouldSyncSystemLyricTitle =>
+      statusBarLyricsEnabled ||
+      (bluetoothLyricsEnabled && bluetoothLyricsTitleSyncEnabled);
+
+  void _syncSystemLyricTitleMode() {
+    _audioHandler.setBluetoothLyricsTitleSync(_shouldSyncSystemLyricTitle);
+    _audioHandler.setStatusBarLyricsEnabled(statusBarLyricsEnabled);
+  }
+
   /// 开关向普通蓝牙车机同步歌词标题。
   Future<void> setBluetoothLyricsTitleSyncEnabled(bool enabled) async {
     if (bluetoothLyricsTitleSyncEnabled == enabled) return;
     bluetoothLyricsTitleSyncEnabled = enabled;
-    _audioHandler.setBluetoothLyricsTitleSync(
-      bluetoothLyricsEnabled && enabled,
-    );
+    _syncSystemLyricTitleMode();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bluetoothLyricsTitleSyncSettingKey, enabled);
     _announceBluetoothLyrics();
@@ -2578,13 +2619,11 @@ class PlayerController extends ChangeNotifier {
   Future<void> setBluetoothLyricsEnabled(bool enabled) async {
     if (bluetoothLyricsEnabled == enabled) return;
     bluetoothLyricsEnabled = enabled;
-    _audioHandler.setBluetoothLyricsTitleSync(
-      enabled && bluetoothLyricsTitleSyncEnabled,
-    );
+    _syncSystemLyricTitleMode();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bluetoothLyricsEnabledSettingKey, enabled);
     // 关闭时，清理残留广播
-    if (!enabled && currentSong != null) {
+    if (!enabled && currentSong != null && !statusBarLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastMetaChanged(
           title: currentSong!.title,
@@ -2602,6 +2641,25 @@ class PlayerController extends ChangeNotifier {
     } else if (enabled) {
       // 打开时立即推送一次当前状态
       _announceBluetoothLyrics();
+    }
+    notifyListeners();
+  }
+
+  /// 开关 Android 系统通知栏/锁屏状态栏歌词。
+  ///
+  /// Android 不允许普通应用直接绘制到系统状态栏。这里通过 MediaSession
+  /// 标题和 LyricInfo 扩展字段发布当前句，由系统通知、锁屏媒体卡片和支持
+  /// 该协议的厂商状态栏负责展示。
+  Future<void> setStatusBarLyricsEnabled(bool enabled) async {
+    if (statusBarLyricsEnabled == enabled) return;
+    statusBarLyricsEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_statusBarLyricsEnabledSettingKey, enabled);
+    _syncSystemLyricTitleMode();
+    if (enabled) {
+      _announceBluetoothLyrics();
+    } else if (!bluetoothLyricsEnabled) {
+      _audioHandler.updateLyricMetadata(lyricText: null);
     }
     notifyListeners();
   }
@@ -2865,10 +2923,7 @@ class PlayerController extends ChangeNotifier {
       lyrics = nextLines;
       notifyListeners();
     }
-    _syncLoadedLyricsOutputs(
-      song,
-      expectedLyricSession: expectedLyricSession,
-    );
+    _syncLoadedLyricsOutputs(song, expectedLyricSession: expectedLyricSession);
   }
 
   void _commitPendingLyrics(Song song, int lyricSession) {
@@ -2896,6 +2951,7 @@ class PlayerController extends ChangeNotifier {
     if (!_matchesLoadedMediaSong(song)) return;
     _syncDesktopLyrics();
     _syncDesktopKaraokeProgress(force: true);
+    _syncStatusBarOverlayLyricsFromPosition(activeLyricIndex);
     _syncSuperLyricFromPosition(activeLyricIndex);
     _announceBluetoothLyrics();
   }
@@ -2974,10 +3030,7 @@ class PlayerController extends ChangeNotifier {
         );
       }
     }
-    _syncLoadedLyricsOutputs(
-      song,
-      expectedLyricSession: expectedLyricSession,
-    );
+    _syncLoadedLyricsOutputs(song, expectedLyricSession: expectedLyricSession);
   }
 
   Future<void> togglePlay({PlayOrigin origin = PlayOrigin.userTap}) async {
@@ -3397,7 +3450,10 @@ class PlayerController extends ChangeNotifier {
   Future<void> retryOnlineQuality() =>
       _reloadCurrentSongForQuality(audioQuality, onlineOnly: true);
 
-  Future<void> _reloadCurrentSongForQuality(AudioQuality quality, {bool onlineOnly = false}) async {
+  Future<void> _reloadCurrentSongForQuality(
+    AudioQuality quality, {
+    bool onlineOnly = false,
+  }) async {
     final song = currentSong;
     if (song == null) {
       return;
@@ -3431,7 +3487,9 @@ class PlayerController extends ChangeNotifier {
       String url;
       String? networkUrl;
       PlayUrl? resolved;
-      final local = onlineOnly ? null : await downloadController?.localPathFor(song, planned);
+      final local = onlineOnly
+          ? null
+          : await downloadController?.localPathFor(song, planned);
       if (requestSerial != _playRequestSerial) return;
       final download = _matchingDownload(song, local);
       if (local != null) {
@@ -3452,7 +3510,8 @@ class PlayerController extends ChangeNotifier {
           playUrl = await _resolveNeteasePlayUrl(song, planned);
         } else {
           (playUrl, _) = await _api.resolveKugou(
-            song, planned,
+            song,
+            planned,
             allowFallback: false,
             hashOnly: _isPersonalFmActive && _order.selected?.temporary != true,
             cancelled: () => requestSerial != _playRequestSerial,
@@ -3981,6 +4040,7 @@ class PlayerController extends ChangeNotifier {
         force: forceKaraoke || lineChanged,
       );
     }
+    _syncStatusBarOverlayLyricsFromPosition(index);
     _syncSuperLyricFromPosition(index);
     _syncBluetoothLyricsFromPosition(index);
   }
@@ -4023,7 +4083,7 @@ class PlayerController extends ChangeNotifier {
 
   /// 位置流中的车载蓝牙歌词同步入口。
   void _syncBluetoothLyricsFromPosition([int? currentIndex]) {
-    if (!bluetoothLyricsEnabled) return;
+    if (!_shouldPublishSystemLyrics) return;
     if (currentSong == null) return;
     final index = currentIndex ?? activeLyricIndex;
     final lineChanged = index != _lastBluetoothLyricIndex;
@@ -4046,7 +4106,7 @@ class PlayerController extends ChangeNotifier {
   ///
   /// 这些场景必须忽略缓存，主动发送一次完整状态。
   void _announceBluetoothLyrics() {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     _lastBluetoothLyricIndex = -1;
     _pushBluetoothLyricForCurrentLine(force: true, forcePlayState: true);
   }
@@ -4055,7 +4115,7 @@ class PlayerController extends ChangeNotifier {
   void _scheduleBluetoothLyricsAnnouncement({
     Duration delay = const Duration(milliseconds: 900),
   }) {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     _bluetoothAnnounceTimer?.cancel();
     _bluetoothAnnounceTimer = Timer(delay, _announceBluetoothLyrics);
   }
@@ -4070,7 +4130,7 @@ class PlayerController extends ChangeNotifier {
     int? index,
     bool forcePlayState = false,
   }) {
-    if (!bluetoothLyricsEnabled || currentSong == null) return;
+    if (!_shouldPublishSystemLyrics || currentSong == null) return;
     final song = currentSong!;
     if (!_matchesLoadedMediaSong(song)) return;
     final resolvedIndex = index ?? activeLyricIndex;
@@ -4109,7 +4169,7 @@ class PlayerController extends ChangeNotifier {
     // 播放/暂停状态广播会被静默吞掉。
     final trackDuration = _effectiveTrackDuration(song);
     final lineChanged = force || prevIndex != _lastBluetoothLyricIndex;
-    if (lineChanged) {
+    if (lineChanged && bluetoothLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastMetaChanged(
           title: song.title,
@@ -4125,7 +4185,7 @@ class PlayerController extends ChangeNotifier {
       );
     }
     // 播放/暂停状态变化独立发送，不依赖行是否变化。
-    if (forcePlayState) {
+    if (forcePlayState && bluetoothLyricsEnabled) {
       unawaited(
         _bluetoothLyrics.broadcastPlayStateChanged(
           title: song.title,
@@ -4181,7 +4241,9 @@ class PlayerController extends ChangeNotifier {
     final durationMs = lineDuration?.inMilliseconds ?? 0;
     if (durationMs <= 0 && line.words.isNotEmpty) return;
     final scaledDuration = durationMs > 0
-        ? Duration(milliseconds: (durationMs / playbackSpeed).round().clamp(1, 600000))
+        ? Duration(
+            milliseconds: (durationMs / playbackSpeed).round().clamp(1, 600000),
+          )
         : null;
     final elapsedMs = pos.inMilliseconds - line.time.inMilliseconds;
     _lastKaraokeIndex = index;
@@ -4190,7 +4252,9 @@ class PlayerController extends ChangeNotifier {
     _lastKaraokePlaying = isPlaying;
     unawaited(
       _desktopLyrics.updateKaraokeProgress(
-        progress: durationMs > 0 ? (elapsedMs / durationMs).clamp(0.0, 1.0) : 1.0,
+        progress: durationMs > 0
+            ? (elapsedMs / durationMs).clamp(0.0, 1.0)
+            : 1.0,
         lineDuration: scaledDuration,
         isPlaying: isPlaying,
       ),
@@ -4208,6 +4272,91 @@ class PlayerController extends ChangeNotifier {
     );
     notifyListeners();
     await _desktopLyrics.updateSettings(settings);
+  }
+
+  bool get isStatusBarOverlayLyricsSupported =>
+      StatusBarLyricsService.isSupportedPlatform;
+
+  Future<void> setStatusBarOverlayLyricsEnabled(bool enabled) async {
+    if (statusBarOverlayLyricsEnabled == enabled) return;
+    if (enabled && !await _statusBarOverlayLyrics.checkPermission()) {
+      await _statusBarOverlayLyrics.requestPermission();
+      return;
+    }
+    statusBarOverlayLyricsEnabled = enabled;
+    _statusBarOverlayHideTimer?.cancel();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_statusBarOverlayLyricsEnabledSettingKey, enabled);
+    if (enabled) {
+      await _syncStatusBarOverlayLyricsVisibility();
+    } else {
+      await _statusBarOverlayLyrics.hide();
+    }
+    notifyListeners();
+  }
+
+  Future<void> updateStatusBarOverlayLyricsSettings(
+    StatusBarLyricsSettings settings,
+  ) async {
+    statusBarOverlayLyricsSettings = settings;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _statusBarOverlayLyricsSettingsKey,
+      jsonEncode(settings.toMap()),
+    );
+    if (statusBarOverlayLyricsEnabled) {
+      await _syncStatusBarOverlayLyricsVisibility();
+    }
+    notifyListeners();
+  }
+
+  Future<void> _syncStatusBarOverlayLyricsVisibility() async {
+    if (!statusBarOverlayLyricsEnabled || currentSong == null) {
+      await _statusBarOverlayLyrics.hide();
+      return;
+    }
+    final index = activeLyricIndex;
+    final current = lyrics.isEmpty || index < 0 ? '' : lyrics[index].text;
+    final progress = _statusBarOverlayProgress(index);
+    await _statusBarOverlayLyrics.show(
+      current: current,
+      settings: statusBarOverlayLyricsSettings,
+      progress: progress,
+    );
+  }
+
+  void _syncStatusBarOverlayPlayState() {
+    if (!statusBarOverlayLyricsEnabled) return;
+    _statusBarOverlayHideTimer?.cancel();
+    if (isPlaying) {
+      unawaited(_syncStatusBarOverlayLyricsVisibility());
+    } else {
+      _statusBarOverlayHideTimer = Timer(const Duration(seconds: 3), () {
+        if (!statusBarOverlayLyricsEnabled || isPlaying) return;
+        unawaited(_statusBarOverlayLyrics.hide());
+      });
+    }
+  }
+
+  double _statusBarOverlayProgress(int index) {
+    if (lyrics.isEmpty || index < 0 || index >= lyrics.length) return 0;
+    final line = lyrics[index];
+    final lineDuration = lyricDurationAt(lyrics, index, duration);
+    if (lineDuration == null || lineDuration <= Duration.zero) return 0;
+    return ((lyricPosition - line.time).inMicroseconds /
+            lineDuration.inMicroseconds)
+        .clamp(0.0, 1.0);
+  }
+
+  void _syncStatusBarOverlayLyricsFromPosition([int? currentIndex]) {
+    if (!statusBarOverlayLyricsEnabled || currentSong == null) return;
+    final index = currentIndex ?? activeLyricIndex;
+    if (lyrics.isEmpty || index < 0 || index >= lyrics.length) return;
+    _statusBarOverlayLyrics.update(
+      current: lyrics[index].text,
+      settings: statusBarOverlayLyricsSettings,
+      progress: _statusBarOverlayProgress(index),
+    );
   }
 
   bool get isDesktopLyricsSupported => DesktopLyricsService.isSupportedPlatform;
@@ -4431,7 +4580,7 @@ class PlayerController extends ChangeNotifier {
     allowLosslessOnBluetooth = limitBluetooth != null
         ? !limitBluetooth
         : !adaptiveQualityEnabled ||
-            (prefs.getBool(_allowLosslessOnBluetoothSettingKey) ?? false);
+              (prefs.getBool(_allowLosslessOnBluetoothSettingKey) ?? false);
     autoPlayOnStartupEnabled =
         prefs.getBool(_autoPlayOnStartupSettingKey) ?? autoPlayOnStartupEnabled;
     resumeLastPlaylistOnStartupEnabled =
@@ -4474,6 +4623,9 @@ class PlayerController extends ChangeNotifier {
     _switchListeningAccount();
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ?? true;
+    statusBarLyricsEnabled =
+        prefs.getBool(_statusBarLyricsEnabledSettingKey) ??
+        statusBarLyricsEnabled;
     // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则「开机自启播放」
     // 与系统媒体入口会在扬声器上放行（B6 的跨重启语义）。
     final restoredDisconnectPause = prefs.getBool(_disconnectPauseKey) ?? false;
@@ -4482,9 +4634,7 @@ class PlayerController extends ChangeNotifier {
       _guard.recordPause(PauseCause.disconnect, _currentRouteSnapshot());
       debugPrint('[KA Music][gate] restored disconnect hold from disk');
     }
-    _audioHandler.setBluetoothLyricsTitleSync(
-      bluetoothLyricsEnabled && bluetoothLyricsTitleSyncEnabled,
-    );
+    _syncSystemLyricTitleMode();
     playbackSpeed = prefs.getDouble(_playbackSpeedSettingKey) ?? playbackSpeed;
     final savedVolume = prefs.getDouble(_playerVolumeSettingKey);
     final savedMuted = prefs.getBool(_playerMutedSettingKey);
@@ -4510,6 +4660,19 @@ class PlayerController extends ChangeNotifier {
         final map = jsonDecode(dlSettingsRaw);
         if (map is Map<String, dynamic>) {
           desktopLyricsSettings = DesktopLyricsSettings.fromMap(map);
+        }
+      } catch (_) {}
+    }
+    statusBarOverlayLyricsEnabled =
+        prefs.getBool(_statusBarOverlayLyricsEnabledSettingKey) ?? false;
+    final statusBarSettingsRaw = prefs.getString(
+      _statusBarOverlayLyricsSettingsKey,
+    );
+    if (statusBarSettingsRaw != null && statusBarSettingsRaw.isNotEmpty) {
+      try {
+        final map = jsonDecode(statusBarSettingsRaw);
+        if (map is Map<String, dynamic>) {
+          statusBarOverlayLyricsSettings = StatusBarLyricsSettings.fromMap(map);
         }
       } catch (_) {}
     }
@@ -4821,8 +4984,7 @@ class PlayerController extends ChangeNotifier {
     if (!_isPersonalFmActive || current == null || _isLoadingPersonalFm) return;
     final song = _order.anchor < 0 ? current : _order.source[_order.anchor];
     final isOverplay =
-        origin == PlayOrigin.automatic ||
-        origin == PlayOrigin.trackTransition;
+        origin == PlayOrigin.automatic || origin == PlayOrigin.trackTransition;
     _isLoadingPersonalFm = true;
     final requestSerial = ++_personalFmRequestSerial;
     final intentSerial = _playbackIntentSerial;
@@ -4907,12 +5069,14 @@ class PlayerController extends ChangeNotifier {
     _queueSaveTimer?.cancel();
     _playCacheTimer?.cancel();
     _bluetoothAnnounceTimer?.cancel();
+    _statusBarOverlayHideTimer?.cancel();
     _sleepTimer?.cancel();
     _positionSub.cancel();
     _durationSub.cancel();
     _stateSub.cancel();
     _processingStateSub.cancel();
     _androidAudioSessionSub.cancel();
+    unawaited(_statusBarOverlayLyrics.hide());
     _session.dispose();
     _completionFallbackTimer?.cancel();
     unawaited(
@@ -5185,6 +5349,9 @@ class PlayerController extends ChangeNotifier {
     if (DesktopLyricsService.showsInForeground && currentSong != null) {
       unawaited(_syncDesktopLyricsVisibility());
     }
+    if (statusBarOverlayLyricsEnabled && currentSong != null) {
+      unawaited(_syncStatusBarOverlayLyricsVisibility());
+    }
 
     if (snapshot.fromFile) await _stateStore.finishQueueMigration();
     if (superseded()) return false;
@@ -5295,9 +5462,7 @@ class PlayerController extends ChangeNotifier {
       final download = _matchingDownload(song, local);
       if (local != null) {
         url = local;
-        loadedQuality = song.source == SongSource.local
-            ? null
-            : plannedQuality;
+        loadedQuality = song.source == SongSource.local ? null : plannedQuality;
       } else if (song.source == SongSource.local) {
         if (_requiresLocalFilePreflight(song) &&
             !await File(song.id).exists()) {
@@ -5332,7 +5497,8 @@ class PlayerController extends ChangeNotifier {
           requestSerial: requestSerial,
         );
         if (requestSerial != _playRequestSerial) return;
-        _isCurrentTrackNetworkStream = local == null && song.source != SongSource.local;
+        _isCurrentTrackNetworkStream =
+            local == null && song.source != SongSource.local;
         _loadedLyricSessionSerial = lyricSession;
         _recordLoadedQuality(loadedQuality, download, resolved);
         notifyListeners();
