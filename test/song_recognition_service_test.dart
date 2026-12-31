@@ -797,11 +797,14 @@ class _FakePlayback implements SongRecognitionPlayback {
   final List<Song> queued = <Song>[];
 
   @override
-  Future<bool> suspendForRecognition() =>
+  Future<bool> suspendForRecognition({String sessionId = ''}) =>
       suspendFuture ?? Future.value(suspended);
 
   @override
-  Future<void> resumeAfterRecognition({required bool shouldResume}) async {
+  Future<void> resumeAfterRecognition({
+    required bool shouldResume,
+    String sessionId = '',
+  }) async {
     resumeArguments.add(shouldResume);
   }
 

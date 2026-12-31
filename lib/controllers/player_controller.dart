@@ -703,12 +703,13 @@ class PlayerController extends ChangeNotifier
 
   int _autoResumeSerial = 0;
   int _playbackIntentSerial = 0;
-  bool _recognitionSuspended = false;
+  String? _recognitionSessionId;
+  Future<bool>? _recognitionPause;
   Song? _recognitionSuspendedSong;
   int? _recognitionSuspendedIntent;
 
   /// 识曲采集期间占用音频播放出口。它与是否需要恢复原曲分开维护。
-  bool get isRecognitionActive => _recognitionSuspended;
+  bool get isRecognitionActive => _recognitionSessionId != null;
   // 私人 FM 取歌时尚未换源，不能把它的播放意图交给正在装入的旧曲。
   ({int serial, PlayOrigin origin})? _pendingSourcePlay;
 
@@ -723,13 +724,14 @@ class PlayerController extends ChangeNotifier
   int? _activeSystemMediaIntent;
   int? _interruptedIntent;
 
+  // 只有实际播放过的会话才能在换源间隙延续系统播控资格。
+  // 冷启动的自动取链也有待播意图，此时仍须拦截仅通话蓝牙上的系统起播。
   bool get _isPlaybackSessionActive =>
-      audioPlayer.playing || (_isChangingSource && _pendingPlayOrigin != null);
+      audioPlayer.playing || _activeSystemMediaIntent == _playbackIntentSerial;
 
   bool _isSystemMediaSessionActive(PlayOrigin origin) =>
-      origin == PlayOrigin.systemMedia &&
-      (_isPlaybackSessionActive ||
-          _activeSystemMediaIntent == _playbackIntentSerial);
+      origin == PlayOrigin.systemMedia && _isPlaybackSessionActive;
+
   Duration? get sleepTimerRemaining => sleepTimerRemainingNotifier.value;
   set sleepTimerRemaining(Duration? value) {
     if (sleepTimerRemainingNotifier.value != value) {
@@ -1551,6 +1553,9 @@ class PlayerController extends ChangeNotifier
   }) {
     if (incrementAttempt) {
       _playAttemptSerial++;
+    }
+    if (audioPlayer.playing && playOrigin != null) {
+      _activeSystemMediaIntent = _playbackIntentSerial;
     }
     _pendingLoadPosition = null;
     _pendingSourcePlay = playOrigin == null
@@ -3403,12 +3408,16 @@ class PlayerController extends ChangeNotifier
   /// The recognition occupancy gate is raised even when playback is already
   /// paused. The return value only reports whether playback was paused here.
   @override
-  Future<bool> suspendForRecognition() async {
-    if (isRecognitionActive) return false;
+  Future<bool> suspendForRecognition({String sessionId = ''}) {
+    // 页面交叠时，新会话接管同一次临停，等暂停完成后再开麦。
+    _recognitionSessionId = sessionId;
+    return _recognitionPause ??= _pauseForRecognition();
+  }
+
+  Future<bool> _pauseForRecognition() async {
     final wasPlaying = audioPlayer.playing || isPlaying;
     // 尚无播放意图时只临时占用音频，释放后首页仍可按设置自启。
     if (wasPlaying || !canStartAutomatically) _cancelAutomaticResume();
-    _recognitionSuspended = true;
     _recognitionSuspendedSong = wasPlaying ? currentSong : null;
     _recognitionSuspendedIntent = wasPlaying ? _playbackIntentSerial : null;
     if (wasPlaying) await _enginePause(userInitiated: false);
@@ -3419,16 +3428,19 @@ class PlayerController extends ChangeNotifier
   /// End the recognition pause and optionally resume the same playback.
   /// A new user pause, selection, or playback intent always wins over resume.
   @override
-  Future<void> resumeAfterRecognition({required bool shouldResume}) async {
-    final suspended = _recognitionSuspended;
+  Future<void> resumeAfterRecognition({
+    required bool shouldResume,
+    String sessionId = '',
+  }) async {
+    if (_recognitionSessionId != sessionId) return;
     final song = _recognitionSuspendedSong;
     final intent = _recognitionSuspendedIntent;
-    _recognitionSuspended = false;
+    _recognitionSessionId = null;
+    _recognitionPause = null;
     _recognitionSuspendedSong = null;
     _recognitionSuspendedIntent = null;
     notifyListeners();
-    if (!suspended ||
-        !shouldResume ||
+    if (!shouldResume ||
         song == null ||
         currentSong?.matchesPlaybackTrack(song) != true ||
         intent != _playbackIntentSerial ||

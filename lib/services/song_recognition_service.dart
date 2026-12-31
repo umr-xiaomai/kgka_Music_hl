@@ -48,12 +48,16 @@ class PlatformAudioCaptureSource implements AudioCaptureSource {
   }) : _methodChannel =
            methodChannel ??
            const MethodChannel('com.hoilai.mm.music/song_recognition'),
-       _eventChannel =
-           eventChannel ??
-           const EventChannel('com.hoilai.mm.music/song_recognition_stream');
+       _events = eventChannel?.receiveBroadcastStream() ?? _platformEvents;
+
+  // 同名 EventChannel 只有一个消息处理器。共用广播流，最后一个订阅者
+  // 离开才取消原生监听，每个采集源仍按自己的 sessionId 过滤事件。
+  static final _platformEvents = const EventChannel(
+    'com.hoilai.mm.music/song_recognition_stream',
+  ).receiveBroadcastStream();
 
   final MethodChannel _methodChannel;
-  final EventChannel _eventChannel;
+  final Stream<dynamic> _events;
   Stream<AudioCaptureChunk>? _chunks;
 
   @override
@@ -98,8 +102,7 @@ class PlatformAudioCaptureSource implements AudioCaptureSource {
 
   @override
   Stream<AudioCaptureChunk> get chunks {
-    return _chunks ??= _eventChannel
-        .receiveBroadcastStream()
+    return _chunks ??= _events
         .map<dynamic>((event) {
           final row = asMap(event);
           final eventSessionId = asString(row['sessionId']);
@@ -116,7 +119,8 @@ class PlatformAudioCaptureSource implements AudioCaptureSource {
           }
           if (row['type'] == 'cancelled') {
             throw PlatformException(
-              code: asString(row['code']) ?? 'CAPTURE_CANCELLED',
+              code: 'CAPTURE_CANCELLED',
+              details: row['code'],
               message: asString(row['message']) ?? '识曲采集已取消',
             );
           }
@@ -521,9 +525,12 @@ class SongRecognitionCancelled implements Exception {
 }
 
 abstract interface class SongRecognitionPlayback {
-  Future<bool> suspendForRecognition();
+  Future<bool> suspendForRecognition({String sessionId = ''});
 
-  Future<void> resumeAfterRecognition({required bool shouldResume});
+  Future<void> resumeAfterRecognition({
+    required bool shouldResume,
+    String sessionId = '',
+  });
 
   Future<void> playSong(Song song);
 

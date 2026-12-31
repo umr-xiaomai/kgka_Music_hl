@@ -46,7 +46,6 @@ class _SongRecognitionPageState extends State<SongRecognitionPage>
   late final SongRecognitionController _controller;
   late final bool _ownsController;
   ApiClient? _ownedClient;
-  Future<void>? _stopping;
 
   @override
   void initState() {
@@ -77,10 +76,7 @@ class _SongRecognitionPageState extends State<SongRecognitionPage>
   }
 
   void _stop() {
-    if (!_controller.isActive) return;
-    _stopping ??= _controller.cancelRecognition().whenComplete(() {
-      _stopping = null;
-    });
+    unawaited(_controller.cancelRecognition());
   }
 
   @override
@@ -105,14 +101,10 @@ class _SongRecognitionPageState extends State<SongRecognitionPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _stop();
     if (_ownsController) {
-      // 取消和销毁都会释放采集并检查临停，等待前一次恢复完成再销毁。
-      if (_stopping case final pending?) {
-        unawaited(pending.whenComplete(_controller.dispose));
-      } else {
-        _controller.dispose();
-      }
+      _controller.dispose();
+    } else {
+      _stop();
     }
     _ownedClient?.close();
     super.dispose();

@@ -20,6 +20,8 @@ import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/home_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/playback.dart';
+
 class _Session extends Fake implements AudioSession {
   final interruptions = StreamController<AudioInterruptionEvent>.broadcast();
   final noisy = StreamController<void>.broadcast();
@@ -244,12 +246,15 @@ class _Player extends Fake implements AudioPlayer {
 /// 返回合法 `https://` 地址，确保走 `MusicAudioHandler._setSource` 的 `setUrl` 分支，
 /// 避免 Windows 上 `AudioSource.file('test://...')` 因冒号抛非法路径异常。
 class _RealTransportApi extends _Api {
+  Completer<void>? pendingUrl;
+
   @override
   Future<NeteaseSongUrlResult> neteaseSongUrlDetailed(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
   }) async {
     neteaseQualities.add(quality);
+    await pendingUrl?.future;
     return NeteaseSongUrlResult.success(
       PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash),
     );
@@ -625,6 +630,45 @@ const localB = Song(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final command in ['播放', '下一首']) {
+    testWidgets('仅通话蓝牙冷启动取链时系统$command不能开启外放', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final api = _RealTransportApi();
+      final rig = PlaybackRig(api);
+      rig.session.devices = {
+        AudioDevice(
+          id: 'sco',
+          name: 'HFP',
+          isInput: true,
+          isOutput: true,
+          // ignore: experimental_member_use
+          type: AudioDeviceType.bluetoothSco,
+        ),
+      };
+      try {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        rig.player.restoreFromServerQueue([localA, localB]);
+        final url = api.pendingUrl = Completer<void>();
+        final preparing = rig.player.prepareRestoredSong(autoPlay: true);
+        await tester.pump();
+        expect(api.neteaseQualities, hasLength(1));
+        expect(rig.audio.playing, isFalse);
+        final request = command == '播放'
+            ? rig.handler.play()
+            : rig.handler.skipToNext();
+        await tester.pump();
+        url.complete();
+        await advancePlayback(tester, Future.wait([request, preparing]));
+        expect(rig.audio.playCallCount, 0);
+        expect(rig.audio.playing, isFalse);
+        expect(rig.handler.loadedSong, same(localA));
+        expect(rig.player.currentSong, same(localA));
+      } finally {
+        await rig.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
   group('音频中断', _otherCases);
   group('焦点恢复', () => _timedCases(TargetPlatform.windows));
   group('路由恢复', () => _timedCases(TargetPlatform.android));

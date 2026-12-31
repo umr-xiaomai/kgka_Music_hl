@@ -167,7 +167,9 @@ class SongRecognitionController extends ChangeNotifier {
         return;
       }
 
-      final suspendFuture = _player.suspendForRecognition();
+      final suspendFuture = _player.suspendForRecognition(
+        sessionId: epoch.sessionId,
+      );
       epoch.suspendFuture = suspendFuture;
       final suspended = await suspendFuture;
       if (!_isCurrent(epoch)) return;
@@ -177,7 +179,7 @@ class SongRecognitionController extends ChangeNotifier {
         (chunk) => _onChunk(epoch, chunk),
         onError: (Object error, StackTrace stack) {
           if (_isCaptureCancellation(error)) {
-            unawaited(_cancelFromCapture(epoch));
+            if (_isCurrent(epoch)) unawaited(cancelRecognition());
           } else {
             unawaited(_fail(epoch, _captureErrorMessage(error)));
           }
@@ -212,11 +214,12 @@ class SongRecognitionController extends ChangeNotifier {
 
   Future<void> cancelRecognition() async {
     final epoch = _epoch;
-    if (epoch == null && !isActive) return;
+    // 同一轮只有第一次取消能取得 epoch，旧轮恢复播放不阻塞新一轮停止。
+    if (epoch == null) return;
     _invalidateCurrentEpoch(epoch);
     await _stopCaptureOnly(epoch);
     _clearPcmBuffer();
-    _setPhaseIfCurrent(epoch, SongRecognitionPhase.idle);
+    if (_debugCanNotify) _setPhase(SongRecognitionPhase.idle);
     await _resumeEpoch(epoch, resumeIfSuspended: true);
   }
 
@@ -271,15 +274,6 @@ class SongRecognitionController extends ChangeNotifier {
   void _setPhase(SongRecognitionPhase phase) {
     _phase = phase;
     if (_debugCanNotify) notifyListeners();
-  }
-
-  void _setPhaseIfCurrent(
-    _RecognitionEpoch? epoch,
-    SongRecognitionPhase phase,
-  ) {
-    if (epoch == null || _epoch == null || identical(_epoch, epoch)) {
-      _setPhase(phase);
-    }
   }
 
   bool _isCurrent(_RecognitionEpoch epoch) =>
@@ -512,8 +506,9 @@ class SongRecognitionController extends ChangeNotifier {
       _elapsedTimer = null;
       _captureWatchdog?.cancel();
       _captureWatchdog = null;
-      await _chunkSubscription?.cancel();
+      final subscription = _chunkSubscription;
       _chunkSubscription = null;
+      await subscription?.cancel();
     }
     try {
       await _captureSource.stop(sessionId: epoch.sessionId);
@@ -537,21 +532,13 @@ class SongRecognitionController extends ChangeNotifier {
     }
     try {
       await _player.resumeAfterRecognition(
+        sessionId: epoch.sessionId,
         shouldResume: resumeIfSuspended && epoch.playbackSuspended,
       );
     } catch (_) {
       // The owning player may already be disposed while a page teardown is
       // still awaiting microphone shutdown.
     }
-  }
-
-  Future<void> _cancelFromCapture(_RecognitionEpoch epoch) async {
-    if (!_isCurrent(epoch)) return;
-    _invalidateCurrentEpoch(epoch);
-    await _stopCaptureOnly(epoch);
-    _clearPcmBuffer();
-    await _resumeEpoch(epoch, resumeIfSuspended: true);
-    if (_debugCanNotify && _epoch == null) _setPhase(SongRecognitionPhase.idle);
   }
 
   Future<void> _disposeEpoch(_RecognitionEpoch? epoch) async {

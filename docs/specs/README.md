@@ -27,3 +27,4 @@
 | [0002 识曲服务与控制器](0002-song-recognition.md) | `Implemented` | Stage 1 Wave 1+2：核心引擎、控制器、识曲页、首页/搜索双入口、结果展示、64ms 帧偏移校准与单测 |
 | [0003 已下载列表简化与目录真源重构](0003-download-list-simplification.md) | `Implemented` | 统一已下载列表、托管目录内显式单删与可选批量清空、移除 `playbackStamp` 降级、空 hash 复合键、UI 重下守卫与原子替换 |
 | [0004 Android 签名分流与跨平台修正](0004-pr234-platform-fixes.md) | `Implemented` | [PR #234 评审](https://github.com/umr-xiaomai/kgka_Music_hl/pull/234#pullrequestreview-6560658033) |
+| [0005 识曲取消与系统播放的会话边界](0005-recognition-playback-sessions.md) | `Implemented` | [PR #234](https://github.com/umr-xiaomai/kgka_Music_hl/pull/234) |

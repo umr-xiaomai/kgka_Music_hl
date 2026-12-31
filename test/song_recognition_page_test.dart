@@ -63,6 +63,11 @@ void main() {
         pageTest('命中不抢播，主次候选支持点播、待播、跳搜与再识一首', _matched);
         pageTest('拒绝、永久拒绝、系统设置、重新检测、采集错误与不支持', _permissions);
         pageTest('系统返回关闭麦克风并恢复临停歌曲，外部控制器仍可用', _back);
+        pageTest('原曲恢复重试时快速重开识曲并退后台，不能继续上传', _restartThenHide);
+        pageTest('旧页销毁后新会话继续收帧并保持临停', _overlappingSessions);
+        if (size == _desktop) {
+          pageTest('macOS 窗口关闭是取消，重新显示时可直接开始', _windowClosed);
+        }
         pageTest('路由被覆盖、切入后台或直接卸载后不再录音', _leave);
         pageTest('TickerMode 关闭时自动停止采集', _tickerModeStopsCapture);
         pageTest('restricted 权限展示系统限制提示', _restrictedPermission);
@@ -212,6 +217,7 @@ class _Microphone {
           case 'requestPermission':
             return request == null ? permission : await request!.future;
           case 'start':
+            sessionId = call.arguments['sessionId'] as String;
             starts++;
             return true;
           case 'stop':
@@ -236,13 +242,19 @@ class _Microphone {
   String permission = 'granted';
   Completer<String>? request;
   bool supported = true;
+  String? sessionId;
   int starts = 0;
   int stops = 0;
 
   void emit(int bytes, {double rms = .4}) {
     final pcm = Uint8List(bytes);
     if (rms > 0) pcm.fillRange(0, pcm.length, 0x40);
-    sink.success({'type': 'chunk', 'pcm': pcm, 'rms': rms});
+    sink.success({
+      'type': 'chunk',
+      'pcm': pcm,
+      'rms': rms,
+      'sessionId': sessionId,
+    });
   }
 }
 
@@ -331,6 +343,7 @@ class _Scene implements SongRecognitionProvider {
   late final _Microphone mic;
   final searches = <String>[];
   final secondRound = Completer<SongRecognitionResult>();
+  int matches = 0;
   var now = DateTime(2026);
   var hits = const <SongRecognitionCandidate>[];
 
@@ -341,6 +354,7 @@ class _Scene implements SongRecognitionProvider {
     int channels = 1,
     Future<void>? cancelToken,
   }) async {
+    matches++;
     if (pcmBytes.length == 160000) return secondRound.future;
     return SongRecognitionResult(
       candidates: hits,
@@ -586,6 +600,81 @@ Future<void> _back(_Scene scene) async {
   expect(scene.controller.phase, SongRecognitionPhase.idle);
   await scene.controller.startRecognition();
   expect(scene.mic.starts, 2);
+}
+
+Future<void> _restartThenHide(_Scene scene) async {
+  final tester = scene.tester;
+  final rig = scene.rig;
+  await advancePlayback(tester, rig.player.playSong(restoredSong));
+  await scene.open();
+  // 第一次恢复失败，播放器还在等 200ms 后的重试。
+  rig.audio.failFirstPlayAttempt = true;
+  await tester.tap(find.byTooltip('停止识别'));
+  await _flushCapture(tester);
+  await tester.pump(const Duration(milliseconds: 95));
+  await tester.tap(find.byTooltip('开始识别'));
+  await _flushCapture(tester);
+  expect(scene.mic.starts, 2);
+  try {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await _flushCapture(tester);
+    scene.mic.emit(80000);
+    await _flushCapture(tester);
+    expect(scene.matches, 0);
+    expect(scene.mic.stops, 2);
+    expect(scene.controller.phase, SongRecognitionPhase.idle);
+    expect(rig.player.isRecognitionActive, isFalse);
+  } finally {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }
+}
+
+Future<void> _overlappingSessions(_Scene scene) async {
+  final tester = scene.tester;
+  final rig = scene.rig;
+  await advancePlayback(tester, rig.player.playSong(restoredSong));
+  final old = SongRecognitionController(
+    player: rig.player,
+    captureSource: PlatformAudioCaptureSource(),
+    provider: scene,
+  );
+  await old.startRecognition();
+  final previous = scene.mic.sessionId;
+  await scene.open();
+  expect(scene.mic.sessionId, isNot(previous));
+  old.dispose();
+  await _flushCapture(tester);
+  scene.mic.sink.success({
+    'type': 'error',
+    'sessionId': previous,
+    'message': '旧会话错误',
+  });
+  scene.mic.emit(2400);
+  await _flushCapture(tester);
+  expect(scene.controller.amplitude, greaterThan(0));
+  expect(scene.controller.phase, SongRecognitionPhase.listening);
+  expect(rig.player.isRecognitionActive, isTrue);
+  expect(rig.audio.playing, isFalse);
+  await tester.tap(find.byTooltip('停止识别'));
+  await _flushCapture(tester);
+  await tester.pumpAndSettle();
+  expect(rig.audio.playing, isTrue);
+  expect(rig.player.isRecognitionActive, isFalse);
+}
+
+Future<void> _windowClosed(_Scene scene) async {
+  await scene.open();
+  scene.mic.sink.success({
+    'type': 'cancelled',
+    'code': 'WINDOW_CLOSED',
+    'sessionId': scene.mic.sessionId,
+    'message': '识曲窗口已关闭',
+  });
+  await _flushCapture(scene.tester);
+  await scene.tester.pumpAndSettle();
+  expect(scene.controller.phase, SongRecognitionPhase.idle);
+  expect(find.text('识别失败'), findsNothing);
+  expect(find.byTooltip('开始识别'), findsOneWidget);
 }
 
 Future<void> _leave(_Scene scene) async {
