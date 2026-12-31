@@ -547,7 +547,7 @@ bool WindowHost::HandleClose() {
     awaiting_dart_quit_ = true;
     if (channel_) {
       channel_->InvokeMethod("onCloseRequested", nullptr);
-      // 兜底：Dart 若因故没能回到 close（例如崩溃），3 秒后强拆窗口，
+      // 兜底：Dart 若因故没能回到 close（例如崩溃），6 秒后强拆窗口，
       // 否则用户会面对一个「点了叉没反应、又关不掉」的窗口。
       ::SetTimer(window_, kQuitFallbackTimerId, kQuitFallbackDelayMs, nullptr);
     } else {

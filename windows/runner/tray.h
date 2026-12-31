@@ -254,7 +254,9 @@ class WindowHost {
   // 「退出」已交由 Dart 处理，正在等待它调用 close。
   bool awaiting_dart_quit_ = false;
 
-  static constexpr UINT kQuitFallbackDelayMs = 3000;
+  // 原生兜底必须大于 Dart 各步超时之和：落盘 2s + 摘托盘 0.5s +
+  // 释放播放器 2s + 刷日志 0.5s = 5s，留 1s 余量给窗口销毁与消息泵退出。
+  static constexpr UINT kQuitFallbackDelayMs = 6000;
 
   RestoreCallback restore_callback_;
 };

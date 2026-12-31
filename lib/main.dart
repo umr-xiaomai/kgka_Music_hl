@@ -657,8 +657,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   ///
   /// 1. **先落盘**（限 2 秒）。这是「重开软件能接着播」的保证；dispose 里的
   ///    保存是 fire-and-forget，进程随后结束就会丢。超时兜底确保磁盘异常时
-  ///    进程仍能退出（窗口路径原生侧另有 3 秒强拆兜底）。
-  /// 2. **摘托盘**。释放播放器期间菜单可能因状态变化重刷，先摘掉图标与
+  ///    进程仍能退出（窗口路径原生侧另有 6 秒强拆兜底）。
+  /// 2. **摘托盘**（限 0.5 秒）。释放播放器期间菜单可能因状态变化重刷，先摘掉图标与
   ///    监听避免退出途中还触发播放/收藏动作。
   /// 3. **再释放播放器，且必须在窗口还活着的时候**（限 2 秒）。
   ///    just_audio_windows 的 MediaPlayer 属于 Flutter 平台线程，它自建的
@@ -666,7 +666,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   ///    内部走 CoWaitForMultipleHandles 等一条窗口消息 —— 那条消息永远不会
   ///    来，进程要卡到系统强制回收才退出。窗口还在时 Close() 能立刻完成；
   ///    若仍卡死则由超时放行，不让用户关不掉窗口。
-  /// 4. **刷出缓冲日志**，随后由调用方决定是否主动销毁窗口。
+  /// 4. **刷出缓冲日志**（限 0.5 秒），随后由调用方决定是否主动销毁窗口。
+  ///
+  /// 各步超时之和为 5 秒（2 + 0.5 + 2 + 0.5），必须小于原生兜底 6 秒
+  /// （WindowHost::kQuitFallbackDelayMs），避免 Dart 还没走完就被原生强拆。
   Future<void> _ensureShutdown() {
     _quitting = true;
     return _shutdownFuture ??= _runShutdownSteps();
@@ -700,7 +703,7 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   /// 释放底层播放器并限时等待（2 秒）。
   ///
-  /// 托盘菜单点「退出」走 _runShutdownSteps，没有 WindowHost 的 3 秒原生兜底
+  /// 托盘菜单点「退出」走 _runShutdownSteps，没有 WindowHost 的 6 秒原生兜底
   /// 定时器；didRequestAppExit 同样没有。若 MediaPlayer.dispose 阻塞，不能
   /// 因为 _quitting 已置位而永远走不到销毁窗口。超时后继续退出流程，
   /// 剩余底层资源由随后的窗口销毁与进程退出回收。
@@ -719,12 +722,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   /// 退出前把缓冲里的日志刷到磁盘。
   ///
-  /// 日志写入有 1 秒防抖，而退出全程只要 0.5 秒：不刷的话最后几行（包括
-  /// 「close requested」和播放器释放的记录）永远到不了磁盘，事后排查就断了。
-  /// 刷失败不拦退出。
+  /// 日志写入有 1 秒防抖，不刷的话最后几行（包括「close requested」和播放器
+  /// 释放的记录）到不了磁盘。最多等 500ms，保证各步超时之和仍小于原生 6 秒兜底；
+  /// 刷失败或超时不拦退出。
   Future<void> _flushLogsBeforeExit() async {
     try {
-      await LogService.instance.flush();
+      await LogService.instance.flush().timeout(
+        const Duration(milliseconds: 500),
+      );
     } catch (_) {}
   }
 
