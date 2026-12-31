@@ -326,6 +326,98 @@ void main() {
   }
 
   final view = find.byType(BlurredLyricView);
+
+  bool lyricWaveActive(WidgetTester tester) {
+    for (final w in tester.widgetList<CustomPaint>(
+      find.descendant(of: view, matching: find.byType(CustomPaint)),
+    )) {
+      final p = w.painter;
+      if (p != null && p.runtimeType.toString().contains('StaticBlurred')) {
+        if ((p as dynamic).waveParams != null) return true;
+      }
+    }
+    return false;
+  }
+
+  testWidgets('歌词页可见时切歌不误触发换句波浪，落位后换句恢复波浪', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    await player.seek(const Duration(seconds: 60));
+    await tester.pumpAndSettle();
+    await swipe(tester, -340);
+    expect(view, findsOneWidget);
+    await player.seek(const Duration(seconds: 60));
+    await tester.pumpAndSettle();
+
+    // 切歌：新歌词行距 5s，进度归零；中间 activeIndex 变化不得触发换句波浪。
+    player.currentSong = const Song(
+      id: 'song-2',
+      title: '第二首',
+      artist: '歌手',
+      hash: 'test-2',
+    );
+    player.lyrics = List.generate(
+      40,
+      (i) => LyricLine(
+        time: Duration(seconds: i * 5),
+        text: '新歌 Line $i',
+      ),
+    );
+    player.position = Duration.zero;
+    player.notifyListeners();
+    var waveSeen = false;
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 32));
+      waveSeen = waveSeen || lyricWaveActive(tester);
+    }
+    await tester.pumpAndSettle();
+    expect(waveSeen, isFalse, reason: '切歌过程中的同步行号变化不应触发换句波浪');
+
+    // 落位后下一次换句仍走正常波浪。
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    final current = controller.activeIndexNotifiter.value;
+    controller.setProgress(Duration(seconds: (current + 1) * 5));
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(lyricWaveActive(tester), isTrue);
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('歌词页不可见时切歌再进入，直接落位且后续第一次换句走波浪', (tester) async {
+    final player = await openPlayer(tester, size: const Size(360, 784));
+    await player.seek(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+
+    // 停留在封面页（歌词页不可见）时切歌并换一份不同行距的歌词。
+    player.currentSong = const Song(
+      id: 'song-hidden',
+      title: '隐藏时切歌',
+      artist: '歌手',
+      hash: 'test-hidden',
+    );
+    player.lyrics = List.generate(
+      40,
+      (i) => LyricLine(
+        time: Duration(seconds: i * 4),
+        text: '新歌 Line $i',
+      ),
+    );
+    player.position = const Duration(seconds: 44); // index 11
+    player.notifyListeners();
+    await tester.pumpAndSettle();
+
+    await swipe(tester, -340);
+    expect(view, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(lyricWaveActive(tester), isFalse, reason: '进入歌词页应直接落位当前句，不播换句波浪');
+    final controller = tester.widget<BlurredLyricView>(view).controller;
+    expect(controller.activeIndexNotifiter.value, 11);
+
+    // 进入后的第一次自然换句应正常走波浪。
+    controller.setProgress(const Duration(seconds: 48)); // index 12
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(lyricWaveActive(tester), isTrue, reason: '进入歌词页后的第一次换句应有波浪动画');
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('播放追上预选双语长句时，正文与高亮的字号、换行保持一致', (tester) async {
     final player = await openPlayer(tester, size: const Size(360, 784));
     player.lyrics = List.generate(
@@ -623,7 +715,9 @@ void main() {
           Offset(rect.right - 18, rect.top + rect.height * .23),
         );
         await tester.pump();
+        // 点右侧空白只切换控件显隐，不跳转也不退出浏览。
         expect(player.seekRevision, revision);
+        expect(controller.isSelectingNotifier.value, isTrue);
       }
       await tester.pump(const Duration(seconds: 4));
       await tester.pump(const Duration(seconds: 1));

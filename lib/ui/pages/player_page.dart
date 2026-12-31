@@ -1655,6 +1655,56 @@ class _PlayerLyricController extends LyricController {
   int? _seekRevision;
   int? _offsetMs;
 
+  // Tap-a-line jump pending flag. Never touch progress here: the
+  // flag only (a) lets the switch choreography run for the jump
+  // and (b) stops stopSelection scrolling back to the old line
+  // before the seek lands, so the wave eases directly to the
+  // tapped line.
+  bool _tapJumpPending = false;
+  DateTime? _tapJumpUntil;
+
+  bool get tapJumpPending {
+    if (!_tapJumpPending) return false;
+    if (_tapJumpUntil != null && DateTime.now().isAfter(_tapJumpUntil!)) {
+      _tapJumpPending = false;
+      _tapJumpUntil = null;
+      return false;
+    }
+    return true;
+  }
+
+  void markTapJump(Duration time) {
+    final lines = lyricNotifier.value?.lines;
+    if (lines != null && lines.isNotEmpty) {
+      var idx = 0;
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].start <= time) idx = i;
+      }
+      if (idx == activeIndexNotifiter.value) {
+        // 目标就是当前行时不标记跳转，同时清掉可能残留的旧 pending。
+        clearTapJump();
+        return;
+      }
+    }
+    _tapJumpPending = true;
+    _tapJumpUntil = DateTime.now().add(const Duration(milliseconds: 2500));
+  }
+
+  void clearTapJump() {
+    _tapJumpPending = false;
+    _tapJumpUntil = null;
+  }
+
+  // Visibility snap: while the lyric page is off-screen the ticker
+  // is stopped, so the active index goes stale. On entry the
+  // progress sync jumps it straight to the current line; mark that
+  // one synchronous change so the view lands at the anchor instead
+  // of animated-scrolling through every line in between.
+  bool _snapPending = false;
+  bool get snapPending => _snapPending;
+  void markSnap() => _snapPending = true;
+  void clearSnap() => _snapPending = false;
+
   void resetForEmptyLyrics() {
     // 视图卸载后就收不到新歌词的重置事件了，先取消浏览并清掉旧曲行号。
     stopSelection();
@@ -1812,6 +1862,8 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
   }
 
   void _jumpToLine(Duration time) {
+    _lyricController.markTapJump(time);
+    _lyricController.stopSelection();
     unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
   }
 
@@ -1960,15 +2012,25 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
       ),
       fadeRange: mac
           ? FadeRange(top: 68, bottom: 68)
-          : FadeRange(top: 32, bottom: 32),
+          : FadeRange(top: 56, bottom: 56),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
+      // 逐字高亮的尾部渐变带：已唱实心白，正在唱的字渐隐到未唱灰。
+      activeHighlightTailGradientWidth: 16,
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollDurationMap: {
+        0: Duration(milliseconds: 500),
+        200: Duration(milliseconds: 820),
+        450: Duration(milliseconds: 980),
+        800: Duration(milliseconds: 1120),
+      },
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
     final view = _useBlurredLandscapeView
         ? _withLyricSelection(
@@ -1979,12 +2041,15 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
             selectedCenter: _selectedCenter,
             jumpToLine: _jumpToLine,
             child: BlurredLyricView(
+              isTapJumpPending: () => _lyricController.tapJumpPending,
+              onTapJumpConsumed: _lyricController.clearTapJump,
               onSelectedCenterChanged: (center) =>
                   _selectedCenter.value = center,
               controller: _lyricController,
               playing: player.isPlaying,
               style: _playbackLyricStyle(style),
               maxBlurSigma: 0,
+              blurStep: 0,
             ),
           )
         : ExcludeSemantics(
@@ -3091,8 +3156,8 @@ const double _lyricAnchorFraction = 0.43;
 
 class _LyricViewportState extends State<_LyricViewport>
     with SingleTickerProviderStateMixin {
-  static const double _lyricBlurSigma = 2.2;
-  static const double _lyricBlurStep = 0.45;
+  static const double _lyricBlurSigma = 3.4;
+  static const double _lyricBlurStep = 1.2;
 
   late final _PlayerLyricController _lyricController;
   late final Ticker _ticker;
@@ -3106,7 +3171,9 @@ class _LyricViewportState extends State<_LyricViewport>
     _syncLyrics();
     _ticker = createTicker(_onTick);
     widget.player.addListener(_syncTicker);
+    if (widget.isPageVisible) _lyricController.markSnap();
     _syncTicker();
+    _lyricController.clearSnap();
   }
 
   @override
@@ -3121,11 +3188,21 @@ class _LyricViewportState extends State<_LyricViewport>
     } else if (oldWidget.isPageVisible && !widget.isPageVisible) {
       _lyricController.stopSelection();
     }
+    // Reload lyrics BEFORE marking snap: loadLyricModel syncs activeIndex once
+    // using stale progress, which would otherwise consume the snap early and
+    // leave the real landing in _syncTicker to replay the switch wave.
     if (oldWidget.lyrics != widget.lyrics ||
         oldWidget.displayMode != widget.displayMode) {
       _syncLyrics();
     }
+    // Entering the lyric page: the sync in _syncTicker below jumps
+    // the stale active index to the current line. Mark it as a snap
+    // (consumed synchronously by the view, cleared right after so a
+    // no-change sync cannot eat the next normal line switch).
+    final enteringLyricPage = !oldWidget.isPageVisible && widget.isPageVisible;
+    if (enteringLyricPage) _lyricController.markSnap();
     _syncTicker();
+    if (enteringLyricPage) _lyricController.clearSnap();
   }
 
   @override
@@ -3137,8 +3214,9 @@ class _LyricViewportState extends State<_LyricViewport>
   }
 
   void _jumpToLine(Duration time) {
-    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
+    _lyricController.markTapJump(time);
     _lyricController.stopSelection();
+    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
   }
 
   void _syncLyrics() {
@@ -3251,18 +3329,26 @@ class _LyricViewportState extends State<_LyricViewport>
       activeLineResumeDuration: const Duration(milliseconds: 3500),
       anchorPosition: _lyricAnchorFraction,
       activeAnchorPosition: _lyricAnchorFraction,
-      fadeRange: FadeRange(top: 40, bottom: 40),
+      fadeRange: FadeRange(top: 90, bottom: 80),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
+      // 逐字高亮的尾部渐变带：已唱实心白，正在唱的字渐隐到未唱灰。
+      activeHighlightTailGradientWidth: 16 * scale * baseScale,
       // 开启行切换动画：上一句缩小淡出、下一句放大淡入并平滑过渡颜色。
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
-      scrollDuration: const Duration(milliseconds: 480),
-      scrollCurve: const Cubic(0.16, 1.0, 0.3, 1.0),
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollDurationMap: {
+        0: Duration(milliseconds: 500),
+        200: Duration(milliseconds: 820),
+        450: Duration(milliseconds: 980),
+        800: Duration(milliseconds: 1120),
+      },
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
 
     final blurEnabled = widget.player.lyricBlurEnabled;
@@ -3270,6 +3356,10 @@ class _LyricViewportState extends State<_LyricViewport>
     final blurStep = blurEnabled ? _lyricBlurStep : 0.0;
 
     final lyricView = BlurredLyricView(
+      isTapJumpPending: () => _lyricController.tapJumpPending,
+      onTapJumpConsumed: _lyricController.clearTapJump,
+      isSnapPending: () => _lyricController.snapPending,
+      onSnapConsumed: _lyricController.clearSnap,
       controller: _lyricController,
       playing: widget.player.isPlaying,
       onEmptyTap: widget.onEmptyTap,
