@@ -127,6 +127,10 @@ class SettingsTile extends StatelessWidget {
 }
 
 /// 设置页开关条目。
+///
+/// [enabled] 为 false 时整条置灰且不响应点击。用于「子项依赖总开关」的场景：
+/// 与其把子项藏起来（用户不知道有这功能），不如留在原位置灰（用户知道
+/// 它存在、也知道要先开总开关）。
 class SettingsSwitchTile extends StatelessWidget {
   const SettingsSwitchTile({
     super.key,
@@ -136,6 +140,7 @@ class SettingsSwitchTile extends StatelessWidget {
     required this.onChanged,
     this.iconColor,
     this.subtitle,
+    this.enabled = true,
   });
 
   final IconData icon;
@@ -144,17 +149,24 @@ class SettingsSwitchTile extends StatelessWidget {
   final String? subtitle;
   final bool value;
   final ValueChanged<bool> onChanged;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final dimmed = !enabled;
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 59),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         child: Row(
           children: [
-            SettingsIcon(icon: icon, color: iconColor ?? colorScheme.primary),
+            SettingsIcon(
+              icon: icon,
+              color: dimmed
+                  ? colorScheme.onSurfaceVariant.withValues(alpha: .55)
+                  : (iconColor ?? colorScheme.primary),
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -167,6 +179,9 @@ class SettingsSwitchTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w700,
+                      color: dimmed
+                          ? colorScheme.onSurfaceVariant.withValues(alpha: .7)
+                          : null,
                     ),
                   ),
                   if (subtitle != null) ...[
@@ -176,7 +191,9 @@ class SettingsSwitchTile extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: dimmed ? .5 : 1,
+                        ),
                         height: 1.35,
                       ),
                     ),
@@ -185,7 +202,10 @@ class SettingsSwitchTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Switch(value: value, onChanged: onChanged),
+            Switch(
+              value: value,
+              onChanged: dimmed ? null : onChanged,
+            ),
           ],
         ),
       ),

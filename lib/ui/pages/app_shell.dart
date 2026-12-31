@@ -124,6 +124,8 @@ class _AppShellState extends State<AppShell>
     if (_playerOverlayState.value != next) {
       _playerOverlayState.value = next;
     }
+    // 覆盖层路径（竖屏 / macOS）同样让透明顶栏切浅色前景，与路由路径同源。
+    if (visible != null) AppEvents.playerPageOnTop.value = next.visible;
   }
 
   @override
@@ -265,6 +267,9 @@ class _AppShellState extends State<AppShell>
 
   @override
   void dispose() {
+    // 播放页可能随登出（AppShell 卸载）或路由移除而销毁，不能残留 true
+    // 让浅色登录页/首页的顶栏按钮保持白色不可见。
+    AppEvents.playerPageOnTop.value = false;
     widget.auth.removeListener(_onSearchRequest);
     widget.auth.removeListener(_onOpenPlayerRequest);
     AppEvents.pendingSearch.removeListener(_onSearchRequest);
