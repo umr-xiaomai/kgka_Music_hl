@@ -51,7 +51,13 @@ for tool in apksigner aapt; do
   }
 done
 
-apksigner verify --print-certs "$apk"
+certs=$(apksigner verify --print-certs "$apk")
+printf '%s\n' "$certs"
+if [[ ${REQUIRE_RELEASE_SIGNING:-false} == true ]] &&
+    grep -Eiq 'certificate DN: .*CN=Android Debug(,|$)' <<< "$certs"; then
+  echo '正式构建检测到 Android Debug 证书，拒绝发布' >&2
+  exit 1
+fi
 info=$(aapt dump badging "$apk" | grep -E '^(package:|native-code:)')
 printf '%s\n' "$info"
 expected=${ORG_GRADLE_PROJECT_customPackageName:-com.hoilai.mm.music}

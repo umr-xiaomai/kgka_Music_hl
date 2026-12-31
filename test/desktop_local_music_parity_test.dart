@@ -14,6 +14,7 @@ import 'package:kgka_music_hl/services/folder_reveal_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:kgka_music_hl/services/music_audio_handler.dart';
 import 'package:kgka_music_hl/ui/pages/local_songs_page.dart';
+import 'package:kgka_music_hl/ui/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/no_disk_store.dart';
@@ -56,6 +57,34 @@ void main() {
       expect(calls, hasLength(1));
       expect(calls.single.$1, 'explorer');
       expect(calls.single.$2, ['/select,', r'C:\Music\song.mp3']);
+    });
+
+    test('Windows 保留空格并统一混合路径分隔符', () async {
+      FolderRevealService.debugPlatformOverride = TargetPlatform.windows;
+      FolderRevealService.debugProcessRunnerOverride = expectAsync2((
+        String exe,
+        List<String> args,
+      ) async {
+        expect(exe, 'explorer');
+        expect(args, ['/select,', r'C:\我的 音乐\song.mp3']);
+      });
+      await FolderRevealService.revealFileInFolder(r'C:/我的 音乐\song.mp3');
+    });
+
+    testWidgets('文件管理器启动失败时显示提示', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: Toast.navigatorKey, home: const Scaffold()),
+      );
+      FolderRevealService.debugPlatformOverride = TargetPlatform.windows;
+      FolderRevealService.debugProcessRunnerOverride = (exe, args) async {
+        throw ProcessException(exe, args);
+      };
+
+      await FolderRevealService.revealFileInFolder('C:/Music/song.mp3');
+      await tester.pumpAndSettle();
+      expect(find.text('无法打开文件管理器'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
     });
 
     test('Linux 使用 xdg-open <parentDir> 并展示「打开所在文件夹」', () async {

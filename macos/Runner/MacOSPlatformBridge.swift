@@ -17,6 +17,8 @@ final class MacOSPlatformBridge: NSObject {
   private var screenChannel: FlutterMethodChannel?
   private var desktopLyricsChannel: FlutterMethodChannel?
   private var macosSystemChannel: FlutterMethodChannel?
+  private var songRecognitionChannel: FlutterMethodChannel?
+  private var songRecognitionStreamChannel: FlutterEventChannel?
   // 录音器由当前 Flutter 引擎的通道处理器持有，引擎卸载时一并释放。
   private weak var songRecognitionRecorder: SongRecognitionRecorder?
 
@@ -123,16 +125,20 @@ final class MacOSPlatformBridge: NSObject {
     }
     self.macosSystemChannel = macosSystem
 
-    stopSongRecognition()
+    detachSongRecognition()
     let recorder = SongRecognitionRecorder(window: window)
-    FlutterMethodChannel(
+    let recognition = FlutterMethodChannel(
       name: "com.hoilai.mm.music/song_recognition",
       binaryMessenger: messenger
-    ).setMethodCallHandler(recorder.handle)
-    FlutterEventChannel(
+    )
+    recognition.setMethodCallHandler(recorder.handle)
+    songRecognitionChannel = recognition
+    let stream = FlutterEventChannel(
       name: "com.hoilai.mm.music/song_recognition_stream",
       binaryMessenger: messenger
-    ).setStreamHandler(recorder)
+    )
+    stream.setStreamHandler(recorder)
+    songRecognitionStreamChannel = stream
     songRecognitionRecorder = recorder
 
     if mouseMonitor == nil {
@@ -151,8 +157,17 @@ final class MacOSPlatformBridge: NSObject {
     songRecognitionRecorder?.cancelFromWindow()
   }
 
-  func cleanup() {
+  private func detachSongRecognition() {
     stopSongRecognition()
+    songRecognitionStreamChannel?.setStreamHandler(nil)
+    songRecognitionStreamChannel = nil
+    songRecognitionChannel?.setMethodCallHandler(nil)
+    songRecognitionChannel = nil
+    songRecognitionRecorder = nil
+  }
+
+  func cleanup() {
+    detachSongRecognition()
     resetWindowResizeState(notifyFlutter: false)
     if let monitor = mouseMonitor {
       NSEvent.removeMonitor(monitor)

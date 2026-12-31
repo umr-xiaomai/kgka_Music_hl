@@ -60,11 +60,13 @@
 
 ## 3. 原生 MethodChannel 契约表
 
-下表列出应用正在使用的自定义 `MethodChannel`。Android 和 macOS 共用深链、屏幕常亮及桌面歌词通道，具体实现由各平台提供。
+下表列出应用正在使用的自定义 `MethodChannel` 与 `EventChannel`。Android 和 macOS 共用深链、屏幕常亮、听歌识曲及桌面歌词通道，具体实现由各平台提供。
 
 | 通道名 | 方向 | 方法与关键参数 / 返回值 | Dart 侧 | 原生侧 | 支持平台 |
 | --- | --- | --- | --- | --- | --- |
 | `kgka_music_hl/media_session` | 双向 | `ensureListenerBound()` → `bool`，服务重建时回调 `onServiceRecovered`，补发媒体信息与播控状态 | [music_audio_handler.dart](../../lib/services/music_audio_handler.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)、[AudioServiceListenerGuard.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/AudioServiceListenerGuard.kt) | 仅 Android |
+| `com.hoilai.mm.music/song_recognition` | Dart → Native | `MethodChannel` 的 `isSupported()` → `bool`，`checkPermission()`、`requestPermission()` → 权限状态，`start({sampleRate: 8000, channels: 1, sessionId?})`、`stop({sessionId?})` → `bool` | [song_recognition_service.dart](../../lib/services/song_recognition_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)、[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift) | Android、macOS |
+| `com.hoilai.mm.music/song_recognition_stream` | Native → Dart | `EventChannel` 按 `sessionId` 区分会话。`type=chunk` 携带 `pcm`（16 位单声道字节）与 `rms`，`error` 或 `cancelled` 携带 `code` 与 `message`。取消订阅停止采集 | [song_recognition_service.dart](../../lib/services/song_recognition_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)、[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift) | Android、macOS |
 | `kgka_music_hl/deep_link` | 双向 | Dart→Native: `getInitialLink()` → `String?`<br>Native→Dart: `onDeepLink(uri)` | [deep_link_service.dart](../../lib/services/deep_link_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)、[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift)（`kgka://`） | Android、macOS |
 | `kgka_music_hl/widget` | 双向 | Dart→Native: `hasWidgets()` → `bool`、`update({hasSong, title, artist, album, playing, positionMs, durationMs, coverPath, liked, loggedIn})` → `bool`<br>Native→Dart: `onWidgetsChanged(bool)`（无小部件时跳过同步、封面下载与落盘） | [widget_sync_service.dart](../../lib/services/widget_sync_service.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt) → `MusicWidgetProvider.kt` | 仅 Android |
 | `kgka_music_hl/screen` | Dart → Native | `setKeepScreenOn(bool)` | [player_page.dart](../../lib/ui/pages/player_page.dart) | [KaMusicEnginePlugin.kt](../../android/app/src/main/kotlin/com/hoilai/mm/music/KaMusicEnginePlugin.kt)、[MacOSPlatformBridge.swift](../../macos/Runner/MacOSPlatformBridge.swift)（播放页请求常亮且主窗口可见、未最小化并持有键盘焦点时才持有 `IOPMAssertion`） | Android、macOS |
@@ -98,7 +100,7 @@
 | 桌面歌词 / 蓝牙歌词 / SuperLyric | 完整 | 不支持 | 不支持 | 顶部状态栏实时歌词与快捷播控（`NSStatusItem`） | 不支持 | 不支持 |
 | 桌面小部件 / Deep Link / 应用更新 | 完整 | 不支持 | 不支持 | `kgka://` Deep Link + `IOPMAssertion` 播放页防休眠（无小部件） | 不支持 | 不支持 |
 | 非 ASCII 路径播放适配 | 原生支持 | 原生支持 | 8.3 短路径 + 临时别名目录两级回退 | 原生支持 | 原生支持 | N/A |
-| CI 自动化构建 | [flutter-ci.yml](../../.github/workflows/flutter-ci.yml)（全量检查 + APK 验签） | [ios-build.yml](../../.github/workflows/ios-build.yml)（临时重建 `ios/` + 未签名 IPA） | [windows-build.yml](../../.github/workflows/windows-build.yml)（分析 + 3 组测试 + x64 ZIP） | [macos-build.yml](../../.github/workflows/macos-build.yml)（全量检查 + Ad-hoc 签名 + DMG 打包） | 无 CI | 无 CI |
+| CI 自动化构建 | [flutter-ci.yml](../../.github/workflows/flutter-ci.yml)（全量检查 + APK 验签） | [ios-build.yml](../../.github/workflows/ios-build.yml)（临时重建 `ios/` + 未签名 IPA） | [windows-build.yml](../../.github/workflows/windows-build.yml)（含 PR，分析 + 4 组测试 + x64 ZIP） | [macos-build.yml](../../.github/workflows/macos-build.yml)（全量检查 + Ad-hoc 签名 + DMG 打包） | 无 CI | 无 CI |
 
 ### 平台验收条件
 

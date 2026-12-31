@@ -42,11 +42,15 @@ class FolderRevealService {
 
   static Future<void> _runProcess(String executable, List<String> args) async {
     final override = debugProcessRunnerOverride;
-    if (override != null) {
-      await override(executable, args);
-      return;
+    try {
+      if (override != null) {
+        await override(executable, args);
+      } else {
+        await Process.run(executable, args);
+      }
+    } on ProcessException {
+      Toast.error('无法打开文件管理器');
     }
-    await Process.run(executable, args);
   }
 
   /// 在系统文件管理器中显示指定文件或其所在目录。
@@ -58,7 +62,10 @@ class FolderRevealService {
 
     switch (platform) {
       case TargetPlatform.windows:
-        await _runProcess('explorer', ['/select,', trimmed]);
+        await _runProcess('explorer', [
+          '/select,',
+          trimmed.replaceAll('/', r'\'),
+        ]);
       case TargetPlatform.macOS:
         final reveal =
             debugMacosRevealOverride ?? MacosSystemService.revealInFinder;

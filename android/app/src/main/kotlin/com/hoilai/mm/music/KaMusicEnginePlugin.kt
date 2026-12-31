@@ -45,17 +45,10 @@ import io.flutter.plugin.common.PluginRegistry
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
 /**
@@ -63,7 +56,7 @@ import kotlin.math.max
  *
  * `AudioServiceActivity` 会复用同一个缓存的 `FlutterEngine`，关闭或重建
  * `MainActivity` 时后台音频播放仍继续运行。因此所有后台能力（音效、桌面歌词、
- * 超级歌词、车载蓝牙广播、桌面小部件、本地音乐查询与摘要计算）必须随引擎生命周期
+ * 超级歌词、车载蓝牙广播、桌面小部件、本地音乐查询与听歌识曲）必须随引擎生命周期
  * 存活并仅使用 `applicationContext`，避免 `MainActivity.onDestroy()` 注销通道
  * 或在重建竞争中覆盖新 Activity 的处理器；仅 `screen`、`deep_link` 与权限申请
  * 等窗口级交互通过 [ActivityAware] 动态挂载到当前 Activity。
@@ -85,7 +78,6 @@ internal class KaMusicEnginePlugin :
     private var keepScreenOn = false
 
     private var lyricsStateReceiverRegistered = false
-    private var downloadDigestChannel: MethodChannel? = null
     private var desktopLyricsChannel: MethodChannel? = null
     private var superLyricChannel: MethodChannel? = null
     private var screenChannel: MethodChannel? = null
@@ -137,11 +129,6 @@ internal class KaMusicEnginePlugin :
 
     private val localMusicExecutor = Executors.newSingleThreadExecutor()
     private val albumArtExecutor = Executors.newFixedThreadPool(3)
-    // 将后台下载落盘摘要（无超时）与点歌播放校验（带空闲超时）隔离到独立并发线程池：
-    // 避免共用串行 BackgroundTaskQueue 时大文件下载摘要阻塞 400ms 点歌校验。
-    private val digestBackgroundExecutor = Executors.newFixedThreadPool(2)
-    private val digestInteractiveExecutor = Executors.newCachedThreadPool()
-    private val digestTimeoutExecutor = Executors.newCachedThreadPool()
     private val missingAlbumArtIds: MutableSet<Long> =
         Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
@@ -312,71 +299,6 @@ internal class KaMusicEnginePlugin :
                     }
                 }
             })
-        }
-
-        // 摘要计算按是否带 idleTimeout 分流到独立并发线程池：主线程仅做参数校验并立即派发，
-        // 避免串行队列下后台下载摘要阻塞点歌 400ms 校验且空闲超时覆盖不到排队时间。
-        downloadDigestChannel = MethodChannel(
-            messenger,
-            "kgka_music_hl/download_digest"
-        ).apply {
-            setMethodCallHandler { call, result ->
-                if (call.method != "sha256") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val path: String?
-                val idleTimeoutMs: Long?
-                when (val raw = call.arguments) {
-                    is String -> {
-                        path = raw
-                        idleTimeoutMs = null
-                    }
-                    is Map<*, *> -> {
-                        path = raw["path"] as? String
-                        idleTimeoutMs = (raw["idleTimeoutMs"] as? Number)?.toLong()
-                    }
-                    else -> {
-                        path = null
-                        idleTimeoutMs = null
-                    }
-                }
-                if (path.isNullOrBlank()) {
-                    result.error("invalid_path", "Missing audio path", null)
-                    return@setMethodCallHandler
-                }
-                val executor = if (idleTimeoutMs != null && idleTimeoutMs > 0L) {
-                    digestInteractiveExecutor
-                } else {
-                    digestBackgroundExecutor
-                }
-                if (isDetached || executor.isShutdown) {
-                    result.error("digest_failed", "EngineDetached", null)
-                    return@setMethodCallHandler
-                }
-                try {
-                    executor.execute {
-                        val outcome = runCatching { computeFileSha256(path, idleTimeoutMs) }
-                        mainHandler.post {
-                            if (isDetached) return@post
-                            outcome.onSuccess { digest ->
-                                result.success(digest)
-                            }.onFailure { error ->
-                                when (error) {
-                                    is DigestIdleTimeoutException -> {
-                                        result.error("digest_timeout", error.message, null)
-                                    }
-                                    else -> {
-                                        result.error("digest_failed", error.javaClass.simpleName, null)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (_: RejectedExecutionException) {
-                    result.error("digest_failed", "EngineDetached", null)
-                }
-            }
         }
 
         deepLinkChannel = MethodChannel(
@@ -1120,8 +1042,6 @@ internal class KaMusicEnginePlugin :
         songRecognitionChannel?.setMethodCallHandler(null)
         songRecognitionChannel = null
 
-        downloadDigestChannel?.setMethodCallHandler(null)
-        downloadDigestChannel = null
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
         BaseMusicWidgetProvider.onWidgetsPresenceChanged = null
@@ -1147,9 +1067,6 @@ internal class KaMusicEnginePlugin :
 
         localMusicExecutor.shutdownNow()
         albumArtExecutor.shutdownNow()
-        digestBackgroundExecutor.shutdownNow()
-        digestInteractiveExecutor.shutdownNow()
-        digestTimeoutExecutor.shutdownNow()
         synchronized(audioEffectsLock) {
             releaseEqualizer()
             releaseBassBoost()
@@ -1352,74 +1269,6 @@ internal class KaMusicEnginePlugin :
 
     private fun resolvePendingSongRecognitionPermissionRequests() {
         completeSongRecognitionPermissionRequest("denied")
-    }
-
-    private class DigestIdleTimeoutException(message: String) : Exception(message)
-
-    private fun computeFileSha256(path: String, idleTimeoutMs: Long?): ByteArray {
-        if (idleTimeoutMs == null || idleTimeoutMs <= 0L) {
-            val sha256 = MessageDigest.getInstance("SHA-256")
-            File(path).inputStream().use { input ->
-                val buffer = ByteArray(256 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    sha256.update(buffer, 0, count)
-                }
-            }
-            return sha256.digest()
-        }
-
-        val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(idleTimeoutMs)
-        val lastProgressNanos = AtomicLong(System.nanoTime())
-        val done = CountDownLatch(1)
-        val digestRef = AtomicReference<ByteArray?>(null)
-        val errorRef = AtomicReference<Throwable?>(null)
-        val future = digestTimeoutExecutor.submit {
-            try {
-                val sha256 = MessageDigest.getInstance("SHA-256")
-                val bytes = ByteArray(256 * 1024)
-                val buffer = ByteBuffer.wrap(bytes)
-                FileInputStream(path).use { fis ->
-                    val channel = fis.channel
-                    while (true) {
-                        buffer.clear()
-                        val count = channel.read(buffer)
-                        lastProgressNanos.set(System.nanoTime())
-                        if (count < 0) break
-                        if (count > 0) {
-                            sha256.update(bytes, 0, count)
-                        }
-                    }
-                }
-                digestRef.set(sha256.digest())
-            } catch (t: Throwable) {
-                errorRef.set(t)
-            } finally {
-                done.countDown()
-            }
-        }
-
-        try {
-            while (true) {
-                val remainingNanos = timeoutNanos - (System.nanoTime() - lastProgressNanos.get())
-                if (remainingNanos <= 0L) {
-                    future.cancel(true)
-                    throw DigestIdleTimeoutException("SHA-256 read idle timeout (${idleTimeoutMs}ms)")
-                }
-                if (done.await(remainingNanos, TimeUnit.NANOSECONDS)) {
-                    break
-                }
-            }
-        } catch (t: Throwable) {
-            future.cancel(true)
-            throw t
-        }
-        errorRef.get()?.let { err ->
-            if (err is Exception) throw err
-            throw RuntimeException(err)
-        }
-        return digestRef.get() ?: throw IllegalStateException("Empty digest result")
     }
 
     private fun readAudioPermission(): String {
