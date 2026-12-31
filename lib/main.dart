@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -17,8 +18,10 @@ import 'controllers/download_controller.dart';
 import 'controllers/player_controller.dart';
 import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
+import 'controllers/tray_controller.dart';
 import 'core/api_client.dart';
 import 'services/cache_service.dart';
+import 'services/caption_service.dart';
 import 'services/app_events.dart';
 import 'services/deep_link_service.dart';
 import 'services/device_info_service.dart';
@@ -30,6 +33,8 @@ import 'services/download_service.dart';
 import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
 import 'services/widget_sync_service.dart';
+import 'services/tray_service.dart';
+import 'services/window_service.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/app_theme.dart';
 import 'ui/pages/app_shell.dart';
@@ -37,6 +42,7 @@ import 'ui/pages/login_page.dart';
 import 'ui/widgets/macos_window_drag_area.dart';
 import 'ui/widgets/state_selector.dart';
 import 'ui/widgets/toast.dart';
+import 'ui/widgets/window_caption_bar.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,6 +75,13 @@ Future<void> main() async {
 
   await Future.wait<void>([logInit, themeInit, searchUiInit]);
   final audioHandler = await audioHandlerFuture;
+  // 「透明窗口顶栏」开关同样要在首帧前定下来：原生窗口在首帧之后才显示
+  // （runner 的 SetNextFrameCallback），此时读到的值决定这一趟运行到底用
+  // 原生标题栏还是透明顶栏，不存在「先显示再下沉」的闪烁窗口。
+  final captionBarEnabled = await CaptionService.isEnabled();
+  // 在首帧前把开关同步给原生侧：窗口显示的那一刻起，标题栏形态就已经定了。
+  // 关闭时原生侧什么都不做，窗口就是系统原生标题栏。
+  await CaptionService.applyNativeEnabled(captionBarEnabled);
 
   runApp(
     KaMusicApp(
@@ -76,6 +89,7 @@ Future<void> main() async {
       api: api,
       audioHandler: audioHandler,
       themeController: themeController,
+      captionBarEnabled: captionBarEnabled,
     ),
   );
 }
@@ -87,12 +101,19 @@ class KaMusicApp extends StatefulWidget {
     required this.api,
     required this.audioHandler,
     required this.themeController,
+    this.captionBarEnabled = false,
   });
 
   final ApiClient client;
   final MusicApi api;
   final MusicAudioHandler audioHandler;
   final ThemeController themeController;
+
+  /// 本次运行是否启用「透明窗口顶栏」。
+  ///
+  /// 在 `main()` 里读完设置才传给 widget：原生侧在窗口创建时不会自动下沉，
+  /// 必须由 Dart 明确下发；而这个决定必须在首帧之前做完。
+  final bool captionBarEnabled;
 
   @override
   State<KaMusicApp> createState() => _KaMusicAppState();
@@ -114,6 +135,38 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
   late final WidgetSyncService _widgetSync;
   late final LocalMusicController _localMusic;
   late final Future<void> _playbackRestored;
+
+  /// 透明顶栏：几何与按钮动作。
+  ///
+  /// 只在 Windows 上生效。`_captionMetrics == null` 表示原生模块不可用
+  /// （非 Windows，或原生侧没装好），此时整个机制退化为「什么都不做」，
+  /// 应用与改动前完全一致。
+  final CaptionService _caption = CaptionService();
+  CaptionMetrics? _captionMetrics;
+
+  /// 系统托盘控制器。只在 Windows 上创建；其它平台保持 null，
+  /// 调用处统一用 `_tray?.` 处理，不需要到处写平台判断。
+  TrayController? _tray;
+
+  final WindowService _window = WindowService();
+
+  /// 本次启动**实际生效**的「关闭窗口时隐藏到托盘」策略。
+  ///
+  /// 不直接读设置：设置可能随时被修改，而托盘图标只在启动时安装一次。
+  /// 只有图标确实可用（安装成功、且之后没有被系统清掉）时才允许隐藏，
+  /// 否则窗口一隐藏就没有任何入口能恢复。关闭回调与 didRequestAppExit
+  /// 都必须沿用这里缓存的值，而不是重新读设置。
+  bool _hideOnClose = false;
+
+  /// 本次运行中托盘已被判定不可用：初始化后段不得再开启隐藏策略。
+  bool _trayUnavailable = false;
+
+  /// 退出流程的防重入标记（见 [_ensureShutdown]）。
+  bool _quitting = false;
+
+  /// 同一趟退出收尾的共享 Future：窗口关闭、托盘「退出」与 didRequestAppExit
+  /// 并发触发时只落盘/释放一次，后来的调用方等待同一 Future 再销毁窗口。
+  Future<void>? _shutdownFuture;
 
   @override
   void initState() {
@@ -161,6 +214,8 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     // macOS 主菜单与状态栏播控挂在根应用生命周期，登出后仍可控制后台播放，
     // 导航指令统一走带登录与恢复守卫的 AppEvents。
     MacosSystemService.setMenuCommandHandler(_handleMacosMenuCommand);
+    _initializeDesktopIntegration();
+    _loadCaptionMetrics();
   }
 
   void _handleMacosMenuCommand(String command) {
@@ -193,6 +248,131 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           _player.setDesktopLyricsEnabled(!_player.desktopLyricsEnabled),
         );
     }
+  }
+
+  /// 读取透明顶栏的几何。
+  ///
+  /// 「透明窗口顶栏」是设置项，默认关闭：关闭时不下沉、不读几何、不画按钮，
+  /// 窗口保持系统原生标题栏，与改动前完全一致。
+  ///
+  /// 开关在 `main()` 里已经读好并同步给原生侧，这里只复用它，不再重复读盘
+  /// （避免首帧被一次异步读首选项拖慢）。
+  ///
+  /// 读取失败时同样保持 `null`：不预留空间、不画按钮，界面与改动前一致。
+  /// 宁可少一条顶栏，也不要在一个算错的高度上留缝或压住内容。
+  Future<void> _loadCaptionMetrics() async {
+    if (!CaptionService.isSupported) return;
+    if (!widget.captionBarEnabled) return;
+
+    // 先注册事件推送，再读几何：反过来的话，第一次最大化状态变化
+    // 可能在 handler 就绪前就发生了。
+    await _caption.initialize();
+    if (!mounted) return;
+    // 跨显示器拖动或改系统缩放后，原生按新 DPI 重算高度与按钮宽度并推过来。
+    // 不接的话 Dart 仍按旧度量布局，顶栏会留空隙或压住内容。
+    _caption.onMetricsChanged = (metrics) {
+      if (!mounted) return;
+      if (metrics == _captionMetrics) return;
+      setState(() => _captionMetrics = metrics);
+    };
+    final metrics = await _caption.getMetrics();
+    if (!mounted || metrics == null) return;
+    setState(() => _captionMetrics = metrics);
+  }
+
+  /// 初始化 Windows 窗口控制与托盘。
+  ///
+  /// 失败不影响应用启动：托盘只是额外入口，主界面必须照常可用。
+  Future<void> _initializeDesktopIntegration() async {
+    if (!WindowService.isSupported) return;
+
+    // 关闭按钮的处理必须由原生侧转发过来，原因见 windows/runner/tray.h：
+    // 引擎的「最后一个窗口」判定被 just_audio_windows 的 MediaPlayer
+    // 额外创建的顶层 SMTC 窗口破坏，didRequestAppExit 永远不会被调用。
+    await _window.initialize();
+    if (!mounted) return;
+    _window.onCloseRequested = _handleCloseRequested;
+    // 托盘图标挂上之前一律不隐藏：安装可能失败（原生模块缺失、资源管理器
+    // 尚未就绪等），此时窗口一旦隐藏就没有任何入口能恢复。先下发保守策略，
+    // 等图标确实可用后再按设置打开隐藏。
+    _hideOnClose = false;
+    await _window.setClosePolicy(hideOnClose: false);
+    if (!mounted) return;
+
+    // 托盘总开关关闭时完全不挂图标：既不建菜单，也不占通知区域。
+    // 关掉总开关的人要的就是「没有托盘」，这时候还留一个图标是最糟的体验。
+    final trayEnabled = await TrayService.isTrayEnabled();
+    if (!mounted || !trayEnabled) return;
+
+    final tray = TrayController(
+      player: _player,
+      auth: _auth,
+      tray: TrayService(),
+      window: _window,
+      onQuit: _quitApplication,
+      onUnavailable: _handleTrayUnavailable,
+    );
+    _tray = tray;
+    final ready = await tray.initialize();
+    if (!mounted || _quitting) {
+      // 初始化期间页面已卸载（或已开始退出）：刚建好的控制器要立即释放，
+      // 不能挂在已销毁的 State 上（它的定时器与监听会访问已释放的控制器），
+      // 也不能在退出收尾之后才挂上托盘图标。
+      if (identical(_tray, tray)) _tray = null;
+      await tray.dispose();
+      return;
+    }
+    if (!ready) {
+      // 安装失败：托盘不可用，回退到「窗口可见 + 关闭即正常退出」。
+      // 控制器若已订阅了播放器事件也要一并释放。
+      _tray = null;
+      await tray.dispose();
+      _hideOnClose = false;
+      await _window.setClosePolicy(hideOnClose: false);
+      return;
+    }
+    // 图标确实挂上了，才允许按设置隐藏。本次启动生效的策略在这里定下来，
+    // 关闭回调与 didRequestAppExit 都只读这个字段。
+    final hideOnClose = await WindowService.isCloseToTrayEnabled();
+    if (!mounted || _quitting || _trayUnavailable) {
+      if (identical(_tray, tray)) _tray = null;
+      await tray.dispose();
+      return;
+    }
+    _hideOnClose = hideOnClose;
+    await _window.setClosePolicy(hideOnClose: hideOnClose);
+  }
+
+  /// 托盘在运行中不可用（例如资源管理器重启后重建图标失败）。
+  ///
+  /// 此时若窗口处于隐藏状态，用户将没有任何入口恢复。回退到可见窗口与
+  /// 正常退出：撤掉隐藏策略，并在窗口不可见时把它显示出来。
+  Future<void> _handleTrayUnavailable() async {
+    if (!mounted) return;
+    _trayUnavailable = true;
+    _hideOnClose = false;
+    await _window.setClosePolicy(hideOnClose: false);
+    if (!await _window.isVisible()) {
+      await _window.show();
+    }
+  }
+
+  /// 原生侧的关闭按钮回调。
+  ///
+  /// 只沿用本次启动实际生效的策略（[_hideOnClose]），不再重新读设置：
+  /// 设置页的改动要重启才生效，且托盘不可用时绝不能按设置去隐藏窗口。
+  Future<void> _handleCloseRequested() async {
+    // 已在退出：迟到的关窗请求不能再把窗口藏起来或再走一遍收尾。
+    if (_quitting) return;
+    final hideOnClose = _hideOnClose;
+    debugPrint('[KA Music][window] close requested, hideOnClose=$hideOnClose');
+    if (hideOnClose) {
+      await _window.hide();
+      return;
+    }
+
+    await _ensureShutdown();
+    await _window.close();
   }
 
   /// 把收藏能力接入系统媒体通知（锁屏/状态栏下拉的播放器）。
@@ -328,6 +508,14 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 先摘托盘、注销静态通道上的 handler，再释放播放器与控制器：
+    // 否则卸载后菜单防抖定时器、onCloseRequested 闭包或通道回调仍会访问
+    // 已经销毁的 _player / _auth。
+    final tray = _tray;
+    _tray = null;
+    if (tray != null) unawaited(tray.dispose());
+    _caption.dispose();
+    _window.dispose();
     MacosSystemService.setMenuCommandHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _auth.removeListener(_refreshSystemMediaControls);
@@ -380,6 +568,24 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     }
   }
 
+  @override
+  void didChangeMetrics() {
+    // 视图尺寸 / DPR 变化时兜底重算一次顶栏几何，不完全依赖原生
+    // WM_DPICHANGED 推送（原生推送在 Win32Window 调整窗口矩形之前到达，
+    // 视图随后若还有尺寸调整，这里能把最终状态对齐）。内容未变时 setState
+    // 被跳过，不会形成布局回路。
+    if (!mounted || !widget.captionBarEnabled || _captionMetrics == null) {
+      return;
+    }
+    unawaited(_refreshCaptionMetrics());
+  }
+
+  Future<void> _refreshCaptionMetrics() async {
+    final metrics = await _caption.getMetrics();
+    if (!mounted || metrics == null || metrics == _captionMetrics) return;
+    setState(() => _captionMetrics = metrics);
+  }
+
   void _ensureThemes() {
     final seed = _theme.seedColor;
     final transparent = _theme.backgroundEnabled;
@@ -399,6 +605,137 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
       seedColor: seed,
       transparentBackground: transparent,
     );
+  }
+
+  /// 用户点了窗口的关闭按钮。
+  ///
+  /// 注意：Windows 上这个回调**不会**被调用 —— 引擎只在「进程内最后一个
+  /// 顶层窗口」关闭时才发退出询问，而 just_audio_windows 的 MediaPlayer
+  /// 会额外创建一个顶层 SMTC 窗口，使该判定永远为假。实际关闭处理见
+  /// [_handleCloseRequested]（由原生侧的 onCloseRequested 转发）。
+  ///
+  /// 保留这个覆写是为了兜住引擎确实发起询问的场景（例如将来修好了窗口
+  /// 计数，或加载音源之前就关窗），行为与 [_handleCloseRequested] 一致。
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (!WindowService.isSupported) {
+      return AppExitResponse.exit;
+    }
+
+    if (!_quitting && _hideOnClose) {
+      await _window.hide();
+      return AppExitResponse.cancel;
+    }
+
+    // 这条路径由引擎发起，窗口随后会被引擎自己销毁，所以不能调用
+    // _window.close()（那会二次销毁）。与关闭按钮、托盘退出共用同一份
+    // 收尾 Future：若另一入口的收尾已在进行，等它完成再返回 exit，避免
+    // 引擎提前销毁窗口打断落盘。播放器已释放后引擎的 MediaPlayer.Close
+    // 不会再阻塞消息循环。
+    await _ensureShutdown();
+    return AppExitResponse.exit;
+  }
+
+  /// 真正退出应用（托盘的「退出」）。
+  ///
+  /// 与关闭按钮的区别：这里必须无条件退出，且不能被 didRequestAppExit 的
+  /// 设置再拦一次。因此先落盘、摘托盘，再销毁窗口让消息循环结束。
+  ///
+  /// 为什么不用 `exitApplication(AppExitType.required)`：实测从托盘回调里
+  /// 调用它会让进程以 0xC000041D（flutter_windows.dll 内的回调致命异常）
+  /// 崩掉。走「销毁窗口 → WM_DESTROY → PostQuitMessage」这条标准路径，
+  /// 退出码是干净的 0。
+  void _quitApplication() {
+    unawaited(_performQuit());
+  }
+
+  Future<void> _performQuit() async {
+    // 防重入：连点两次「退出」不应走两遍销毁流程。
+    if (_quitting) return;
+    await _ensureShutdown();
+    await _window.close();
+  }
+
+  /// 退出时的统一收尾（幂等）：落盘 → 摘托盘 → 释放播放器 → 刷日志。
+  ///
+  /// 顺序都是有原因的，改之前先看清楚：
+  ///
+  /// 1. **先落盘**（限 2 秒）。这是「重开软件能接着播」的保证；dispose 里的
+  ///    保存是 fire-and-forget，进程随后结束就会丢。超时兜底确保磁盘异常时
+  ///    进程仍能退出（窗口路径原生侧另有 6 秒强拆兜底）。
+  /// 2. **摘托盘**（限 0.5 秒）。释放播放器期间菜单可能因状态变化重刷，先摘掉图标与
+  ///    监听避免退出途中还触发播放/收藏动作。
+  /// 3. **再释放播放器，且必须在窗口还活着的时候**（限 2 秒）。
+  ///    just_audio_windows 的 MediaPlayer 属于 Flutter 平台线程，它自建的
+  ///    SMTC 窗口也在同一线程；窗口一销毁消息泵就停了，而 MediaPlayer.Close()
+  ///    内部走 CoWaitForMultipleHandles 等一条窗口消息 —— 那条消息永远不会
+  ///    来，进程要卡到系统强制回收才退出。窗口还在时 Close() 能立刻完成；
+  ///    若仍卡死则由超时放行，不让用户关不掉窗口。
+  /// 4. **刷出缓冲日志**（限 0.5 秒），随后由调用方决定是否主动销毁窗口。
+  ///
+  /// 各步超时之和为 5 秒（2 + 0.5 + 2 + 0.5），必须小于原生兜底 6 秒
+  /// （WindowHost::kQuitFallbackDelayMs），避免 Dart 还没走完就被原生强拆。
+  Future<void> _ensureShutdown() {
+    _quitting = true;
+    return _shutdownFuture ??= _runShutdownSteps();
+  }
+
+  Future<void> _runShutdownSteps() async {
+    try {
+      await _player.persistCurrentStateAndWait().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          debugPrint('[KA Music][window] persist before exit timed out (2s)');
+        },
+      );
+    } catch (error) {
+      debugPrint('[KA Music][window] persist before exit failed: $error');
+    }
+
+    final tray = _tray;
+    _tray = null;
+    if (tray != null) {
+      try {
+        await tray.dispose().timeout(const Duration(milliseconds: 500));
+      } catch (_) {
+        // 原生侧 OnDestroy 还会兜底 Shutdown/Remove 一次。
+      }
+    }
+
+    await _disposeAudioPlayerWithTimeout();
+    await _flushLogsBeforeExit();
+  }
+
+  /// 释放底层播放器并限时等待（2 秒）。
+  ///
+  /// 托盘菜单点「退出」走 _runShutdownSteps，没有 WindowHost 的 6 秒原生兜底
+  /// 定时器；didRequestAppExit 同样没有。若 MediaPlayer.dispose 阻塞，不能
+  /// 因为 _quitting 已置位而永远走不到销毁窗口。超时后继续退出流程，
+  /// 剩余底层资源由随后的窗口销毁与进程退出回收。
+  Future<void> _disposeAudioPlayerWithTimeout() async {
+    try {
+      await _player.audioPlayer.dispose().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          debugPrint('[KA Music][window] audioPlayer.dispose timed out (2s)');
+        },
+      );
+    } catch (error) {
+      debugPrint('[KA Music][window] player dispose failed: $error');
+    }
+  }
+
+  /// 退出前把缓冲里的日志刷到磁盘。
+  ///
+  /// 日志写入有 1 秒防抖，不刷的话最后几行（包括「close requested」和播放器
+  /// 释放的记录）到不了磁盘。最多等 500ms，保证各步超时之和仍小于原生 6 秒兜底；
+  /// 刷失败或超时不拦退出。
+  Future<void> _flushLogsBeforeExit() async {
+    try {
+      await LogService.instance.flush().timeout(
+        const Duration(milliseconds: 500),
+      );
+    } catch (_) {}
   }
 
   @override
@@ -424,12 +761,64 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
             // 全局字体大小（保留系统无障碍缩放）。
             final baseScale = MediaQuery.textScalerOf(context).scale(1.0);
             final textScaler = TextScaler.linear(baseScale * _theme.fontScale);
+            // 透明顶栏：把顶栏高度注入 MediaQuery 的顶部安全区，
+            // 让整套界面「整体下移」，而不是给每个页面单独加 padding。
+            //
+            // 为什么用 padding.top 而不是外面包一层 Column/Padding：
+            //   * Scaffold、SafeArea、AppBar、bottom sheet 全都已经按
+            //     padding.top 布局。注入之后，各页面不需要任何改动就自动
+            //     避开顶栏，也就不会出现「某个页面忘了留白」的漏网情况。
+            //   * Column/Padding 只能包住直接子树，弹出的路由（push 到
+            //     Navigator 的页面）和对话框都在 overlay 里，包不到。
+            // 参考：Android 状态栏、iOS 刘海都是这么处理的。
+            final captionMetrics = _captionMetrics;
+            final mediaQuery = MediaQuery.of(context);
+            final injected = captionMetrics == null
+                ? mediaQuery
+                : mediaQuery.copyWith(
+                    // 取较大值：万一将来在真有状态栏的平台上运行，
+                    // 不能因为注入而把系统安全区「压小」。
+                    padding: mediaQuery.padding.copyWith(
+                      top: math.max(
+                        mediaQuery.padding.top,
+                        captionMetrics.height,
+                      ),
+                    ),
+                    // viewPadding 是 SafeArea 判断「有没有被系统遮挡」的依据，
+                    // 只改 padding 不改它，两者会不一致：SafeArea 认为顶部
+                    // 没有被遮挡，于是不加保护，内容落到顶栏下面。
+                    viewPadding: mediaQuery.viewPadding.copyWith(
+                      top: math.max(
+                        mediaQuery.viewPadding.top,
+                        captionMetrics.height,
+                      ),
+                    ),
+                  );
+
+            final content = captionMetrics == null
+                ? child ?? const SizedBox.shrink()
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: child ?? const SizedBox.shrink(),
+                      ),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: WindowCaptionBar(
+                          metrics: captionMetrics,
+                          service: _caption,
+                        ),
+                      ),
+                    ],
+                  );
             final background = _AppBackground(
               themeController: _theme,
-              child: _SystemUiOverlay(child: child ?? const SizedBox.shrink()),
+              child: _SystemUiOverlay(child: content),
             );
             return MediaQuery(
-              data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+              data: injected.copyWith(textScaler: textScaler),
               child: desktop
                   ? AppShortcutScope(
                       player: _player,
