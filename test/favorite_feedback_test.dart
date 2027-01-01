@@ -255,6 +255,8 @@ void main() {
                 },
               ],
             });
+          case '/register/dev':
+            return _json(true);
           case '/playlist/track/all':
             expect(request.url.queryParameters['id'], 'new-liked-global');
             return _json({'songs': []});

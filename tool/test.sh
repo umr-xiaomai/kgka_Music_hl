@@ -42,7 +42,7 @@ for scope in "$@"; do
                test/{playlist_download_lifecycle,toast_lifecycle,android_platform_fixes}_test.dart
                test/flows/downloads_test.dart) ;;
     library)
-      suites+=(test/{account_session,session_cleanup,comment_page_header,favorite_feedback,library_batch_delete,local_songs_page,playlist_*}_test.dart
+      suites+=(test/{account_session,session_cleanup,vip_claim,comment_page_header,favorite_feedback,library_batch_delete,local_songs_page,playlist_*}_test.dart
                test/{user_playlists_paging,browse_refresh,file_cache_store,network_contract,deep_link,widget_sync_service}_test.dart
                test/flows/{import,playback}_test.dart) ;;
     discovery)

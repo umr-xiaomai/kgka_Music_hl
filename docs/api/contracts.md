@@ -1,6 +1,6 @@
 # 全站接口与外部依赖契约
 
-本文档登记客户端**实际调用**的全部网络接口与外部服务，补充根目录 [api.json](../../api.json)（酷狗后端完整 OpenAPI 导出，共 151 个路径，仅 51 个含响应结构，其中 98 个客户端未使用）缺少的业务映射、重试/缓存策略及多源外部依赖说明。
+本文档登记客户端**实际调用**的全部网络接口与外部服务，补充根目录 [api.json](../../api.json)（酷狗后端完整 OpenAPI 导出，共 151 个路径，仅 51 个含响应结构，其中 97 个客户端未使用）缺少的业务映射、重试/缓存策略及多源外部依赖说明。
 
 业务流与页面交互见[播放、下载与本地音乐规则](../product/music-flows.md)和[其他业务域规则](../product/domain-rules.md)；缓存与存储键见[存储与平台矩阵](../architecture/storage-and-platforms.md)。
 
@@ -30,7 +30,7 @@
 
 ## 2. 酷狗主站已用接口（`MusicApi`）
 
-[MusicApi](../../lib/services/music_api.dart) 实际使用 **64 个**酷狗主站路径（53 GET / 11 POST），全部可与 [api.json](../../api.json) 路径及方法对应。`MusicApi` 本身不直接持有缓存，SWR/TTL 缓存由调用方管理。搜索、发现与详情类接口可能以 HTTP 200 返回失败对象，`MusicApi` 统一核对 `status`/`code`/`error_code` 后抛出 `ApiException`，不把失败当成零结果。
+[MusicApi](../../lib/services/music_api.dart) 实际使用 **65 个**酷狗主站路径（54 GET / 11 POST），全部可与 [api.json](../../api.json) 路径及方法对应。`MusicApi` 本身不直接持有缓存，SWR/TTL 缓存由调用方管理。搜索、发现与详情类接口可能以 HTTP 200 返回失败对象，`MusicApi` 统一核对 `status`/`code`/`error_code` 后抛出 `ApiException`，不把失败当成零结果。
 
 ### 2.1 认证、账号与 VIP
 
@@ -42,11 +42,12 @@
 | `logout` | POST | `/login/logout` | — | 2 | 校验 HTTP 2xx；调用方清理用户缓存 | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `getQrCode` | GET | `/login/qr/key` | — | 2 | 解析 `QrCodeInfo` | [LoginPage](../../lib/ui/pages/login_page.dart) |
 | `checkQrStatus` | GET | `/login/qr/check` | query: `key` | 2 | 解析 `QrCheckResult`（状态 0/1/2/4） | [LoginPage](../../lib/ui/pages/login_page.dart) |
+| `registerDevice` / `ensureDeviceRegistered` | GET | `/register/dev` | — | 2 | 按当前会话向服务端初始化酷狗设备标识 `dfid`；同会话进程内注册成功后去重，失败返回 `false` 不阻断登录或签到 | [AuthController](../../lib/controllers/auth_controller.dart)、[VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `userDetail` | GET | `/user/detail` | — | 2 | 缓存 `cache_user_<uid>`（TTL 24h） | [AuthController](../../lib/controllers/auth_controller.dart) |
 | `vipDetail` | GET | `/user/vip/detail` | — | 2 | 缓存 `cache_vip_<uid>`（TTL 24h） | [AuthController](../../lib/controllers/auth_controller.dart)、[VipInfoPage](../../lib/ui/pages/vip_info_page.dart) |
-| `vipReceiveHistory` | GET | `/youth/month/vip/record` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart)、[VipInfoPage](../../lib/ui/pages/vip_info_page.dart) |
-| `dailyVip` | GET | `/youth/day/vip` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
-| `upgradeVipReward` | GET | `/youth/day/vip/upgrade` | — | 2 | 调用方核对 `status == 1` | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
+| `vipReceiveHistory` | GET | `/youth/month/vip/record` | — | 2 | 调用方核对 `status == 1`，识别 `error_code == 20028` 安全验证拦截 | [VipBackgroundTask](../../lib/services/vip_background_task.dart)、[VipInfoPage](../../lib/ui/pages/vip_info_page.dart) |
+| `dailyVip` | GET | `/youth/day/vip` | — | 2 | 调用方先保底注册设备，核对 `status == 1`；兼容后端以 HTTP 400 或 HTTP 200 返回的 `error_code == 20028` 并切入手动验证回退提示 | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
+| `upgradeVipReward` | GET | `/youth/day/vip/upgrade` | — | 2 | 调用方核对 `status == 1`；首次领取畅听 VIP 后或待升级畅听 VIP 时遇 `20028` 均转入手动验证回退且不写当日完成键（前者仍通知刷新已到账的畅听 VIP 状态） | [VipBackgroundTask](../../lib/services/vip_background_task.dart) |
 | `latestListenSongs` | POST | `/lastest/songs/listen` | query: `pagesize` | 2 | 读取 `data` 作为无本地队列时的兜底，退出登录后丢弃在途响应 | [main.dart](../../lib/main.dart) |
 | `listeningGradeSeconds` / `reportListeningTime` | POST (Envelope) | `/listen/timeadd` | 查询无参；上报 `d_sec`, `diff_sec` | 0 | 查询和上报各限时 10 秒。只为当前已识别账号上报，查询期间切号则不发出写请求。失败后播放器延后下次同步。拒绝空值、`status == 0` / `>= 400`、`error_code != 0` | [PlayerController](../../lib/controllers/player_controller.dart) |
 | `latestAppVersion` | GET | `/mobile/app/versions/latest` | query: `platform`（`android`/`ios`/`hm`） | 2 | 解析 `AppVersionInfo` | [AppUpdateService](../../lib/services/app_update_service.dart) |

@@ -854,6 +854,8 @@ class AuthController extends ChangeNotifier {
           );
         }
 
+        await _ensureDeviceRegistered(generation);
+        if (generation != _likeSessionGeneration) return;
         await refreshProfile(silent: true);
         if (generation != _likeSessionGeneration) return;
         _vipBackgroundTask.schedule(this.session);
@@ -908,6 +910,8 @@ class AuthController extends ChangeNotifier {
         await prefs.setString(_userIdKey, nextSession.userId ?? '');
         if (generation != _likeSessionGeneration) return;
 
+        await _ensureDeviceRegistered(generation);
+        if (generation != _likeSessionGeneration) return;
         await refreshProfile(silent: true);
         if (generation != _likeSessionGeneration) return;
         _vipBackgroundTask.schedule(session);
@@ -918,6 +922,33 @@ class AuthController extends ChangeNotifier {
       }
     }
     return result;
+  }
+
+  /// 登录确认后按当前会话向服务端初始化设备标识（`GET /register/dev`）。
+  ///
+  /// 与桌面端对齐，避免服务端会话长期使用占位 `dfid="-"`；注册失败不阻断登录，
+  /// 后续签到前仍会再次兜底尝试。
+  Future<void> _ensureDeviceRegistered(int generation) async {
+    final previousSessionId = session?.sessionId;
+    await _api.ensureDeviceRegistered();
+    if (generation != _likeSessionGeneration) return;
+    final updatedSessionId = _api.clientSessionId;
+    if ((previousSessionId == null || previousSessionId.isEmpty) &&
+        updatedSessionId != null &&
+        updatedSessionId.isNotEmpty &&
+        session != null) {
+      session = LoginSession(
+        userId: session!.userId,
+        token: session!.token,
+        t1: session!.t1,
+        sessionId: updatedSessionId,
+        nickname: session!.nickname,
+        avatarUrl: session!.avatarUrl,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      if (generation != _likeSessionGeneration) return;
+      await prefs.setString(_sessionIdKey, updatedSessionId);
+    }
   }
 
   void _setLoginSession(LoginSession nextSession) {

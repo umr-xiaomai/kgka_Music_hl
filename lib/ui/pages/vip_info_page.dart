@@ -4,6 +4,7 @@ import '../design_tokens.dart';
 import '../../controllers/auth_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../../services/vip_background_task.dart';
 import '../adaptive_layout.dart';
 import '../widgets/app_section.dart';
 import '../widgets/toast.dart';
@@ -43,9 +44,14 @@ class _VipInfoPageState extends State<VipInfoPage> {
         widget.api.vipReceiveHistory(),
       ]);
       if (!mounted) return;
+      final vip = results[0] as UserVipInfo;
+      final history = results[1] as VipReceiveHistory;
+      if (_isClaimedToday(history) && widget.auth.vipClaim.needsVerification) {
+        widget.auth.vipClaim.clearVerificationRequired(claimedToday: true);
+      }
       setState(() {
-        _vip = results[0] as UserVipInfo;
-        _history = results[1] as VipReceiveHistory;
+        _vip = vip;
+        _history = history;
         _isLoading = false;
       });
     } catch (e) {
@@ -60,20 +66,102 @@ class _VipInfoPageState extends State<VipInfoPage> {
   Future<void> _claimDailyVip() async {
     if (_isClaiming) return;
     setState(() => _isClaiming = true);
+    var showVerificationFallback = false;
     try {
       final ok = await widget.auth.vipClaim.claimNow(widget.auth.session);
       if (!mounted) return;
       final message = widget.auth.vipClaim.lastMessage;
       if (ok) {
         Toast.success(message ?? '签到成功，已升级概念版 VIP');
+        await _load();
+      } else if (widget.auth.vipClaim.needsVerification) {
+        showVerificationFallback = true;
       } else {
         Toast.info(message ?? '今日已领取或暂不可领取');
+        await _load();
       }
-      await _load();
     } catch (e) {
       if (mounted) Toast.error('领取失败：$e');
     } finally {
       if (mounted) setState(() => _isClaiming = false);
+    }
+    if (showVerificationFallback && mounted) {
+      await _showVerificationFallbackDialog();
+    }
+  }
+
+  Future<void> _refreshAfterVerification() async {
+    await _load();
+    if (!mounted || _error != null) return;
+    await widget.auth.refreshVipInfo();
+    if (!mounted) return;
+    if (_isClaimedToday(_history)) {
+      Toast.success('已同步今日概念版 VIP');
+    } else {
+      Toast.info('状态已刷新，暂未检测到今日领取记录');
+    }
+  }
+
+  Future<void> _showVerificationFallbackDialog() async {
+    if (!mounted) return;
+    final isUpgradeBlocked =
+        widget.auth.vipClaim.lastMessage ==
+        VipBackgroundTask.upgradeVerificationRequiredMessage;
+    final refreshRequested = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        final bodyStyle = Theme.of(dialogContext).textTheme.bodyMedium
+            ?.copyWith(color: colorScheme.onSurfaceVariant, height: 1.45);
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.xl),
+          ),
+          icon: Icon(
+            Icons.verified_user_outlined,
+            color: colorScheme.error,
+            size: 36,
+          ),
+          title: const Text(
+            '需要完成酷狗安全验证',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isUpgradeBlocked
+                      ? '今日畅听 VIP 已领取，但升级概念版触发了酷狗风控验证（错误码 20028），当前应用无法直接弹出滑块验证码。'
+                      : '酷狗返回了风控验证拦截（错误码 20028），当前应用无法直接弹出滑块验证码。',
+                  style: bodyStyle,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '1. 请打开官方「酷狗概念版」App，登录同一账号手动完成安全验证，或直接领取今日 VIP（避免在此反复点击加重风控）。\n'
+                  '2. 完成后返回本页点击「刷新状态」同步权益；若仅完成验证未领取，可再点「立即签到」。\n'
+                  '3. 如需长期减少触发，可在「设置 → API 服务器地址」配置自建服务，避开公共代理共享 IP。',
+                  style: bodyStyle,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('知道了'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('我已验证，刷新状态'),
+            ),
+          ],
+        );
+      },
+    );
+    if (refreshRequested == true && mounted) {
+      await _refreshAfterVerification();
     }
   }
 
@@ -158,6 +246,8 @@ class _VipInfoPageState extends State<VipInfoPage> {
                             _isClaiming || widget.auth.vipClaim.isRunning,
                         claimedToday: _isClaimedToday(_history),
                         needsUpgradeToday: _needsUpgradeToday(_history),
+                        needsVerification:
+                            widget.auth.vipClaim.needsVerification,
                         autoEnabled: widget.auth.vipClaim.autoEnabled,
                         lastMessage: widget.auth.vipClaim.lastMessage,
                         onAutoChanged: (enabled) =>
@@ -166,6 +256,8 @@ class _VipInfoPageState extends State<VipInfoPage> {
                               session: widget.auth.session,
                             ),
                         onClaim: _claimDailyVip,
+                        onRefreshStatus: _refreshAfterVerification,
+                        onShowVerificationHelp: _showVerificationFallbackDialog,
                       ),
                     ),
                     if ((_vip?.busiVip.isNotEmpty ?? false)) ...[
@@ -291,23 +383,30 @@ class _DailyVipCard extends StatelessWidget {
     required this.isClaiming,
     required this.claimedToday,
     required this.needsUpgradeToday,
+    required this.needsVerification,
     required this.autoEnabled,
     this.lastMessage,
     required this.onAutoChanged,
     required this.onClaim,
+    required this.onRefreshStatus,
+    required this.onShowVerificationHelp,
   });
 
   final bool isClaiming;
   final bool claimedToday;
   final bool needsUpgradeToday;
+  final bool needsVerification;
   final bool autoEnabled;
   final String? lastMessage;
   final ValueChanged<bool> onAutoChanged;
   final VoidCallback onClaim;
+  final VoidCallback onRefreshStatus;
+  final VoidCallback onShowVerificationHelp;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final showVerificationBanner = !claimedToday && needsVerification;
     return AppPanel(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -334,11 +433,15 @@ class _DailyVipCard extends StatelessWidget {
                     Text(
                       claimedToday
                           ? '今日概念版 VIP 福利已领取，明天再来吧'
+                          : showVerificationBanner
+                          ? (lastMessage ?? '触发酷狗安全验证（20028），请先手动处理后再试')
                           : needsUpgradeToday
                           ? '已领畅听 VIP，点击继续升级概念版 VIP'
                           : (lastMessage ?? '每天签到可自动领取并升级为概念版 VIP'),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                        color: showVerificationBanner
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],
@@ -362,6 +465,69 @@ class _DailyVipCard extends StatelessWidget {
               ),
             ],
           ),
+          if (showVerificationBanner) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colorScheme.errorContainer.withValues(alpha: .35),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(
+                  color: colorScheme.error.withValues(alpha: .28),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.verified_user_outlined,
+                        size: 18,
+                        color: colorScheme.error,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '需要到官方酷狗概念版手动验证',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: colorScheme.error,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '当前应用无法直接弹出酷狗滑块验证码。请先到官方「酷狗概念版」完成验证或领取今日 VIP，再回来刷新状态；也可在设置中配置自建 API 地址。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: isClaiming ? null : onRefreshStatus,
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('刷新状态'),
+                      ),
+                      TextButton(
+                        onPressed: onShowVerificationHelp,
+                        child: const Text('处理说明'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           const Divider(height: 24),
           Row(
             children: [

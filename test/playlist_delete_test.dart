@@ -294,6 +294,8 @@ void main() {
               ],
             },
           });
+        case 'GET /register/dev':
+          await _reply(response, true);
         case 'GET /user/detail':
         case 'GET /user/vip/detail':
           await _reply(response, {});

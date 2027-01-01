@@ -3,15 +3,28 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/api_client.dart';
 import '../models/music_models.dart';
 import 'music_api.dart';
 
-enum VipClaimStatus { idle, running, claimed, alreadyClaimed, failed }
+enum VipClaimStatus {
+  idle,
+  running,
+  claimed,
+  alreadyClaimed,
+  verificationRequired,
+  failed,
+}
 
 class VipBackgroundTask extends ChangeNotifier {
   VipBackgroundTask(this._api) {
     _prefsReady = _restorePreferences();
   }
+
+  static const verificationRequiredMessage =
+      '酷狗触发安全验证（20028），请前往官方酷狗概念版手动验证或领取后再试';
+  static const upgradeVerificationRequiredMessage =
+      '已领取畅听 VIP，但升级概念版触发酷狗安全验证（20028），请前往官方酷狗概念版手动验证后再试';
 
   final MusicApi _api;
   late final Future<void> _prefsReady;
@@ -31,6 +44,12 @@ class VipBackgroundTask extends ChangeNotifier {
 
   String? _lastMessage;
   String? get lastMessage => _lastMessage;
+
+  int? _lastErrorCode;
+  int? get lastErrorCode => _lastErrorCode;
+
+  bool get needsVerification =>
+      _lastStatus == VipClaimStatus.verificationRequired;
 
   DateTime? _lastClaimTime;
   DateTime? get lastClaimTime => _lastClaimTime;
@@ -52,7 +71,22 @@ class VipBackgroundTask extends ChangeNotifier {
     _isRunning = false;
     _lastStatus = VipClaimStatus.idle;
     _lastMessage = null;
+    _lastErrorCode = null;
     _lastClaimTime = null;
+    notifyListeners();
+  }
+
+  /// 用户在外部（如官方酷狗概念版）完成领取并刷新后，清除残留的验证拦截状态。
+  void clearVerificationRequired({bool claimedToday = false}) {
+    if (_lastStatus != VipClaimStatus.verificationRequired) return;
+    _lastErrorCode = null;
+    if (claimedToday) {
+      _lastStatus = VipClaimStatus.alreadyClaimed;
+      _lastMessage = '今日概念版 VIP 已领取';
+    } else {
+      _lastStatus = VipClaimStatus.idle;
+      _lastMessage = null;
+    }
     notifyListeners();
   }
 
@@ -151,6 +185,7 @@ class VipBackgroundTask extends ChangeNotifier {
     required int generation,
     bool force = false,
   }) async {
+    _lastErrorCode = null;
     _updateStatus(VipClaimStatus.running, '正在签到领取概念版 VIP...');
     try {
       final history = await _api.vipReceiveHistory();
@@ -159,6 +194,11 @@ class VipBackgroundTask extends ChangeNotifier {
         _debugLog(
           'skip, vip history status=${history.status} error=${history.errorCode}',
         );
+        if (history.errorCode == MusicApi.verificationRequiredErrorCode) {
+          _markVerificationRequired();
+          return false;
+        }
+        _lastErrorCode = history.errorCode;
         _updateStatus(
           VipClaimStatus.failed,
           '查询签到记录失败（错误码：${history.errorCode ?? '未知'}）',
@@ -176,10 +216,17 @@ class VipBackgroundTask extends ChangeNotifier {
       }
 
       if (todayRecord == null) {
+        await _api.ensureDeviceRegistered();
+        if (generation != _accountGeneration) return false;
         final result = await _api.dailyVip();
         if (generation != _accountGeneration) return false;
         if (result.status != 1) {
           _debugLog('daily vip failed, error=${result.errorCode}');
+          if (result.errorCode == MusicApi.verificationRequiredErrorCode) {
+            _markVerificationRequired();
+            return false;
+          }
+          _lastErrorCode = result.errorCode;
           _updateStatus(
             VipClaimStatus.failed,
             '领取畅听 VIP 失败（错误码：${result.errorCode ?? '未知'}）',
@@ -188,24 +235,41 @@ class VipBackgroundTask extends ChangeNotifier {
         }
         await Future<void>.delayed(const Duration(seconds: 1));
         if (generation != _accountGeneration) return false;
-        final upgraded = await _upgradeVipReward();
+        final upgrade = await _upgradeVipReward();
         if (generation != _accountGeneration) return false;
+        if (upgrade.verificationRequired) {
+          _markVerificationRequired(
+            message: upgradeVerificationRequiredMessage,
+          );
+          onClaimSuccess?.call();
+          return false;
+        }
         await _markCompleted(
           runKey,
           VipClaimStatus.claimed,
-          upgraded ? '今日已签到并升级概念版 VIP' : '今日已签到领取畅听 VIP',
+          upgrade.upgraded ? '今日已签到并升级概念版 VIP' : '今日已签到领取畅听 VIP',
           generation: generation,
         );
         if (generation != _accountGeneration) return false;
         onClaimSuccess?.call();
         return true;
       } else if (todayRecord.vipType == 'tvip' || force) {
-        final upgraded = await _upgradeVipReward();
+        await _api.ensureDeviceRegistered();
         if (generation != _accountGeneration) return false;
+        final upgrade = await _upgradeVipReward();
+        if (generation != _accountGeneration) return false;
+        if (upgrade.verificationRequired && todayRecord.vipType == 'tvip') {
+          _markVerificationRequired(
+            message: upgradeVerificationRequiredMessage,
+          );
+          return false;
+        }
         await _markCompleted(
           runKey,
-          upgraded ? VipClaimStatus.claimed : VipClaimStatus.alreadyClaimed,
-          upgraded ? '今日已升级为概念版 VIP' : '今日概念版 VIP 已领取',
+          upgrade.upgraded
+              ? VipClaimStatus.claimed
+              : VipClaimStatus.alreadyClaimed,
+          upgrade.upgraded ? '今日已升级为概念版 VIP' : '今日概念版 VIP 已领取',
           generation: generation,
         );
         if (generation != _accountGeneration) return false;
@@ -227,7 +291,13 @@ class VipBackgroundTask extends ChangeNotifier {
       if (generation != _accountGeneration) return false;
       _debugLog('vip background task failed: $error');
       debugPrintStack(stackTrace: stackTrace);
-      _updateStatus(VipClaimStatus.failed, '签到失败：$error');
+      final errorCode = MusicApi.extractErrorCode(error);
+      if (errorCode == MusicApi.verificationRequiredErrorCode) {
+        _markVerificationRequired();
+        return false;
+      }
+      _lastErrorCode = errorCode;
+      _updateStatus(VipClaimStatus.failed, _formatFailureMessage(error));
       return false;
     } finally {
       if (generation == _accountGeneration) {
@@ -237,18 +307,52 @@ class VipBackgroundTask extends ChangeNotifier {
     }
   }
 
-  Future<bool> _upgradeVipReward() async {
+  Future<({bool upgraded, bool verificationRequired})>
+  _upgradeVipReward() async {
     try {
       final result = await _api.upgradeVipReward();
       if (result.status != 1) {
         _debugLog('upgrade vip failed, error=${result.errorCode}');
-        return false;
+        return (
+          upgraded: false,
+          verificationRequired:
+              result.errorCode == MusicApi.verificationRequiredErrorCode,
+        );
       }
-      return true;
+      return (upgraded: true, verificationRequired: false);
     } catch (error) {
       _debugLog('upgrade vip exception: $error');
-      return false;
+      return (
+        upgraded: false,
+        verificationRequired: MusicApi.isVerificationRequiredError(error),
+      );
     }
+  }
+
+  void _markVerificationRequired({String? message}) {
+    _lastErrorCode = MusicApi.verificationRequiredErrorCode;
+    _updateStatus(
+      VipClaimStatus.verificationRequired,
+      message ?? verificationRequiredMessage,
+    );
+  }
+
+  String _formatFailureMessage(Object error) {
+    final code = MusicApi.extractErrorCode(error);
+    final msg = MusicApi.extractErrorMessage(error);
+    if (msg != null && code != null) {
+      return '签到失败：$msg（错误码：$code）';
+    }
+    if (msg != null) {
+      return '签到失败：$msg';
+    }
+    if (code != null) {
+      return '签到失败（错误码：$code）';
+    }
+    if (error is ApiException && error.statusCode == null) {
+      return '签到失败：${error.message}';
+    }
+    return '签到失败：$error';
   }
 
   void _updateStatus(VipClaimStatus status, String message) {
