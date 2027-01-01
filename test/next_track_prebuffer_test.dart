@@ -128,9 +128,8 @@ class _LocalAudioOriginServer {
   List<_RecordedOriginRequest> requestsFor(String trackPath) =>
       requests.where((r) => r.path == '/$trackPath').toList();
 
-  int totalBytesSentFor(String trackPath) => requestsFor(
-    trackPath,
-  ).fold<int>(0, (sum, r) => sum + r.bytesWritten);
+  int totalBytesSentFor(String trackPath) =>
+      requestsFor(trackPath).fold<int>(0, (sum, r) => sum + r.bytesWritten);
 
   Future<void> _handle(HttpRequest req) async {
     final resp = req.response;
@@ -215,14 +214,19 @@ class _LocalAudioOriginServer {
     var end = total - 1;
     var status = HttpStatus.ok;
 
-    if (cfg.supportRange && rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+    if (cfg.supportRange &&
+        rangeHeader != null &&
+        rangeHeader.startsWith('bytes=')) {
       final spec = rangeHeader.substring('bytes='.length).split('-');
       start = int.parse(spec[0]);
       end = spec.length > 1 && spec[1].isNotEmpty
           ? math.min(int.parse(spec[1]), total - 1)
           : total - 1;
       status = HttpStatus.partialContent;
-      resp.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$total');
+      resp.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-$end/$total',
+      );
     }
 
     resp.statusCode = status;
@@ -275,7 +279,9 @@ class _LocalAudioOriginServer {
             '\r\n';
         rawSocket.add(headerText.codeUnits);
         if (firstLen > 0) {
-          rawSocket.add(Uint8List.sublistView(cfg.bytes, start, start + firstLen));
+          rawSocket.add(
+            Uint8List.sublistView(cfg.bytes, start, start + firstLen),
+          );
           written = firstLen;
         }
         await rawSocket.flush();
@@ -621,8 +627,7 @@ class _FixedNetworkProbe extends NetworkProbe {
   final QualityNetworkKind kind;
 
   @override
-  Future<QualityNetworkKind> current({bool forceRefresh = false}) async =>
-      kind;
+  Future<QualityNetworkKind> current({bool forceRefresh = false}) async => kind;
 }
 
 class _FakeOriginMusicApi extends MusicApi {
@@ -654,7 +659,9 @@ class _FakeOriginMusicApi extends MusicApi {
     return PlayUrl(
       url: origin.urlFor(path),
       hash: song.hash,
-      actualBr: actualBitrateOverride ?? (quality == AudioQuality.standard ? 128 : 320),
+      actualBr:
+          actualBitrateOverride ??
+          (quality == AudioQuality.standard ? 128 : 320),
       actualFormat: quality == AudioQuality.lossless ? 'flac' : 'mp3',
     );
   }
@@ -919,6 +926,9 @@ void main() {
       );
       final path = await downloads.localPathFor(b, AudioQuality.standard);
       expect(path, isNotNull);
+      final published = downloads.playCacheEntries.single;
+      expect(published.filePath, path);
+      expect(published.size, bytes.length);
       expect(listEquals(await File(path!).readAsBytes(), bytes), isTrue);
       expect(
         listEquals(
@@ -1052,8 +1062,14 @@ void main() {
     test('1-3. 正确触发、同曲去重、且正式播放逐字节复用（零重复下载）', () async {
       final bytesA = _deterministicBytes(400 * 1024, seed: 1);
       final bytesB = _deterministicBytes(600 * 1024, seed: 2);
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: bytesA, etag: '"etag-b-a"');
-      origin.tracks['H_B.mp3'] = _OriginTrackConfig(bytes: bytesB, etag: '"etag-b-1"');
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: bytesA,
+        etag: '"etag-b-a"',
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: bytesB,
+        etag: '"etag-b-1"',
+      );
 
       final rig = await createRig(simulateHeadAndInitialProbe: true);
       addTearDown(() async => rig.player.dispose());
@@ -1110,7 +1126,10 @@ void main() {
       final bReqs = origin.requestsFor('H_B.mp3');
       expect(bReqs.length, 2);
       expect(bReqs[0].rangeHeader, 'bytes=0-${expectedPrefix - 1}');
-      expect(bReqs[1].rangeHeader, 'bytes=$expectedPrefix-${bytesB.length - 1}');
+      expect(
+        bReqs[1].rangeHeader,
+        'bytes=$expectedPrefix-${bytesB.length - 1}',
+      );
       expect(origin.totalBytesSentFor('H_B.mp3'), bytesB.length);
       expect(rig.player.nextTrackPrebufferStats.hits, 1);
       expect(
@@ -1126,9 +1145,15 @@ void main() {
     });
 
     test('排除场景：随机/单曲循环/云盘/本地缓存/睡眠播完即停/当前曲缓冲不足/无网均不预缓冲', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(256 * 1024));
-      origin.tracks['H_B.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(400 * 1024));
-      origin.tracks['H_CLOUD.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(400 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(256 * 1024),
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(400 * 1024),
+      );
+      origin.tracks['H_CLOUD.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(400 * 1024),
+      );
 
       final rig = await createRig();
       addTearDown(() async => rig.player.dispose());
@@ -1158,7 +1183,10 @@ void main() {
 
       // 4) 睡眠定时「播完当前曲即停」不触发
       rig.fakeAudio.setBuffered(const Duration(seconds: 60));
-      rig.player.setSleepTimer(const Duration(seconds: 5), finishCurrentSong: true);
+      rig.player.setSleepTimer(
+        const Duration(seconds: 5),
+        finishCurrentSong: true,
+      );
       rig.fakeAudio.emitPosition(const Duration(seconds: 50));
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(rig.player.nextTrackPrebufferStats.attempts, 0);
@@ -1192,9 +1220,15 @@ void main() {
     });
 
     test('4. 队列变化（插入下一首/删除下一首）后旧任务立即失效并释放缓冲', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_B.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(500 * 1024));
-      origin.tracks['H_C.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(500 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(500 * 1024),
+      );
+      origin.tracks['H_C.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(500 * 1024),
+      );
 
       final rig = await createRig();
       addTearDown(() async => rig.player.dispose());
@@ -1205,7 +1239,10 @@ void main() {
       await rig.player.playSong(songA, queue: [songA, songB]);
       rig.fakeAudio.emitPosition(const Duration(seconds: 49));
       await _waitFor(() => rig.player.nextTrackPrebufferStats.readyCount == 1);
-      expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, greaterThan(0));
+      expect(
+        rig.player.nextTrackPrebufferStats.preparedBufferedBytes,
+        greaterThan(0),
+      );
 
       // 插入待播下一首 C -> 旧 B 的预缓冲必须失效释放
       await rig.player.addToQueue(songC);
@@ -1247,84 +1284,97 @@ void main() {
       expect(rig.player.nextTrackPrebufferStats.openUpstreamRequests, 0);
     });
 
-    test('6. 预缓冲失败（500 / 不支持 Range 的 200 / 403 过期直链 / 代理加载失败）均无感回退正常起播', () async {
-      // 6A: 服务器不支持 Range，返回 2MB 的 200 OK -> 响应头阶段立即中止，正式播放回退直链
-      final nonRangeBytes = _deterministicBytes(1500 * 1024, seed: 11);
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_NR.mp3'] = _OriginTrackConfig(
-        bytes: nonRangeBytes,
-        supportRange: false,
-      );
+    test(
+      '6. 预缓冲失败（500 / 不支持 Range 的 200 / 403 过期直链 / 代理加载失败）均无感回退正常起播',
+      () async {
+        // 6A: 服务器不支持 Range，返回 2MB 的 200 OK -> 响应头阶段立即中止，正式播放回退直链
+        final nonRangeBytes = _deterministicBytes(1500 * 1024, seed: 11);
+        origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+          bytes: _deterministicBytes(200 * 1024),
+        );
+        origin.tracks['H_NR.mp3'] = _OriginTrackConfig(
+          bytes: nonRangeBytes,
+          supportRange: false,
+        );
 
-      final rig = await createRig();
-      addTearDown(() async => rig.player.dispose());
+        final rig = await createRig();
+        addTearDown(() async => rig.player.dispose());
 
-      final songA = _song('A');
-      final songNR = _song('NR');
-      await rig.player.playSong(songA, queue: [songA, songNR]);
-      rig.fakeAudio.emitPosition(const Duration(seconds: 49));
-      await _waitFor(() => rig.player.nextTrackPrebufferStats.nonRangeSkips == 1);
-      expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, 0);
+        final songA = _song('A');
+        final songNR = _song('NR');
+        await rig.player.playSong(songA, queue: [songA, songNR]);
+        rig.fakeAudio.emitPosition(const Duration(seconds: 49));
+        await _waitFor(
+          () => rig.player.nextTrackPrebufferStats.nonRangeSkips == 1,
+        );
+        expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, 0);
 
-      rig.fakeAudio.completeCurrentTrack();
-      await _waitFor(
-        () =>
-            rig.handler.loadedSong?.hash == songNR.hash &&
-            rig.player.isPlaying &&
-            !rig.player.isPreparing,
-      );
-      expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_NR.mp3'));
+        rig.fakeAudio.completeCurrentTrack();
+        await _waitFor(
+          () =>
+              rig.handler.loadedSong?.hash == songNR.hash &&
+              rig.player.isPlaying &&
+              !rig.player.isPreparing,
+        );
+        expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_NR.mp3'));
 
-      // 6B: 预缓冲 403（签名过期）-> 自动淘汰 UrlWarmCache，正式切歌重新解析新直链并正常起播
-      final validBytes = _deterministicBytes(300 * 1024, seed: 22);
-      origin.tracks['H_EXP_dead.mp3'] = _OriginTrackConfig(
-        bytes: validBytes,
-        statusCodeOverride: HttpStatus.forbidden,
-      );
-      origin.tracks['H_EXP_fresh.mp3'] = _OriginTrackConfig(bytes: validBytes);
-      rig.api.customPathBuilder['H_EXP'] = (_, callNo) =>
-          callNo == 1 ? 'H_EXP_dead.mp3' : 'H_EXP_fresh.mp3';
+        // 6B: 预缓冲 403（签名过期）-> 自动淘汰 UrlWarmCache，正式切歌重新解析新直链并正常起播
+        final validBytes = _deterministicBytes(300 * 1024, seed: 22);
+        origin.tracks['H_EXP_dead.mp3'] = _OriginTrackConfig(
+          bytes: validBytes,
+          statusCodeOverride: HttpStatus.forbidden,
+        );
+        origin.tracks['H_EXP_fresh.mp3'] = _OriginTrackConfig(
+          bytes: validBytes,
+        );
+        rig.api.customPathBuilder['H_EXP'] = (_, callNo) =>
+            callNo == 1 ? 'H_EXP_dead.mp3' : 'H_EXP_fresh.mp3';
 
-      final songExp = _song('EXP');
-      await rig.player.playSong(songA, queue: [songA, songExp]);
-      await _waitFor(() => (rig.api.resolveCalls['H_EXP'] ?? 0) == 1);
-      rig.fakeAudio.emitPosition(const Duration(seconds: 49));
-      await _waitFor(() => rig.player.nextTrackPrebufferStats.failures >= 1);
+        final songExp = _song('EXP');
+        await rig.player.playSong(songA, queue: [songA, songExp]);
+        await _waitFor(() => (rig.api.resolveCalls['H_EXP'] ?? 0) == 1);
+        rig.fakeAudio.emitPosition(const Duration(seconds: 49));
+        await _waitFor(() => rig.player.nextTrackPrebufferStats.failures >= 1);
 
-      rig.fakeAudio.completeCurrentTrack();
-      await _waitFor(
-        () =>
-            rig.handler.loadedSong?.hash == songExp.hash &&
-            rig.player.isPlaying &&
-            !rig.player.isPreparing,
-      );
-      expect(rig.api.resolveCalls['H_EXP'], 2);
-      expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_EXP_fresh.mp3'));
+        rig.fakeAudio.completeCurrentTrack();
+        await _waitFor(
+          () =>
+              rig.handler.loadedSong?.hash == songExp.hash &&
+              rig.player.isPlaying &&
+              !rig.player.isPreparing,
+        );
+        expect(rig.api.resolveCalls['H_EXP'], 2);
+        expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_EXP_fresh.mp3'));
 
-      // 6C: 代理加载异常时自动释放代理并无感回退直链一次
-      final fallbackBytes = _deterministicBytes(400 * 1024, seed: 33);
-      origin.tracks['H_FB.mp3'] = _OriginTrackConfig(bytes: fallbackBytes);
-      final songFb = _song('FB');
-      await rig.player.playSong(songA, queue: [songA, songFb]);
-      rig.fakeAudio.emitPosition(const Duration(seconds: 49));
-      await _waitFor(() => rig.player.nextTrackPrebufferStats.readyCount == 1);
+        // 6C: 代理加载异常时自动释放代理并无感回退直链一次
+        final fallbackBytes = _deterministicBytes(400 * 1024, seed: 33);
+        origin.tracks['H_FB.mp3'] = _OriginTrackConfig(bytes: fallbackBytes);
+        final songFb = _song('FB');
+        await rig.player.playSong(songA, queue: [songA, songFb]);
+        rig.fakeAudio.emitPosition(const Duration(seconds: 49));
+        await _waitFor(
+          () => rig.player.nextTrackPrebufferStats.readyCount == 1,
+        );
 
-      rig.fakeAudio.failNextProxyLoad = true;
-      rig.fakeAudio.completeCurrentTrack();
-      await _waitFor(
-        () =>
-            rig.handler.loadedSong?.hash == songFb.hash &&
-            rig.player.isPlaying &&
-            !rig.player.isPreparing,
-      );
-      expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_FB.mp3'));
-      expect(rig.player.nextTrackPrebufferStats.activeBufferedBytes, 0);
-    });
+        rig.fakeAudio.failNextProxyLoad = true;
+        rig.fakeAudio.completeCurrentTrack();
+        await _waitFor(
+          () =>
+              rig.handler.loadedSong?.hash == songFb.hash &&
+              rig.player.isPlaying &&
+              !rig.player.isPreparing,
+        );
+        expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_FB.mp3'));
+        expect(rig.player.nextTrackPrebufferStats.activeBufferedBytes, 0);
+      },
+    );
 
     test('7. 预缓冲未完成时当前曲自然结束：已收响应头无缝提升、未收响应头立即取消不阻塞', () async {
       // 7A: 慢流已收到 206 响应头但在途 -> 无缝提升，逐字节完整且零重复下载
       final slowBytes = _deterministicBytes(500 * 1024, seed: 44);
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
       origin.tracks['H_SLOW.mp3'] = _OriginTrackConfig(
         bytes: slowBytes,
         chunkSize: 32 * 1024,
@@ -1357,7 +1407,10 @@ void main() {
       expect(rig.player.nextTrackPrebufferStats.inFlightHits, 1);
       final slowLoadedUrl = rig.fakeAudio.loadedUrls.last;
       expect(slowLoadedUrl, contains('/pb/'));
-      expect(rig.fakeAudio.downloadedPayloads[slowLoadedUrl], equals(slowBytes));
+      expect(
+        rig.fakeAudio.downloadedPayloads[slowLoadedUrl],
+        equals(slowBytes),
+      );
       expect(origin.totalBytesSentFor('H_SLOW.mp3'), slowBytes.length);
 
       // 7B: 响应头尚未返回即卡死 -> 切歌立即取消旧任务并直接回退直链（不阻塞）
@@ -1382,13 +1435,22 @@ void main() {
             !rig.player.isPreparing,
       );
       expect(rig.fakeAudio.loadedUrls.last, origin.urlFor('H_HANG.mp3'));
-      expect(rig.player.nextTrackPrebufferStats.cancellations, greaterThanOrEqualTo(1));
+      expect(
+        rig.player.nextTrackPrebufferStats.cancellations,
+        greaterThanOrEqualTo(1),
+      );
     });
 
     test('8. 音质或智能音质策略变化后旧预缓冲不被错误复用', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_B_std.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(450 * 1024, seed: 1));
-      origin.tracks['H_B_high.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(450 * 1024, seed: 2));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
+      origin.tracks['H_B_std.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(450 * 1024, seed: 1),
+      );
+      origin.tracks['H_B_high.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(450 * 1024, seed: 2),
+      );
 
       final rig = await createRig();
       addTearDown(() async => rig.player.dispose());
@@ -1420,7 +1482,9 @@ void main() {
     });
 
     test('9. 网络超时后底层 TCP 连接真正断开并释放资源', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
       origin.tracks['H_STALL.mp3'] = _OriginTrackConfig(
         bytes: _deterministicBytes(500 * 1024),
         stallAfterBytes: 16 * 1024,
@@ -1446,9 +1510,15 @@ void main() {
     });
 
     test('10-11. 不提前写入播放历史、统计、系统媒体信息，也不提前消费待播队列', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_NEXT.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(450 * 1024));
-      origin.tracks['H_C.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(450 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
+      origin.tracks['H_NEXT.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(450 * 1024),
+      );
+      origin.tracks['H_C.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(450 * 1024),
+      );
 
       final rig = await createRig();
       addTearDown(() async => rig.player.dispose());
@@ -1473,9 +1543,13 @@ void main() {
       final historyBefore = await historyService.getHistory();
       expect(historyBefore.any((e) => e.hash == songNext.hash), isFalse);
       final statsBefore = await statsService.getStats();
-      expect(statsBefore.songPlayCount[songNext.title], isNull);
+      expect(
+        statsBefore.songPlayCount[PlaybackStatsService.songKeyFor(songNext)],
+        isNull,
+      );
 
       // 真正自然切歌到 songNext 后，才消费 pendingSongs 并更新媒体信息/历史/统计
+      final revision = PlaybackHistoryService.revision.value;
       rig.fakeAudio.completeCurrentTrack();
       await _waitFor(
         () =>
@@ -1483,19 +1557,27 @@ void main() {
             rig.player.isPlaying &&
             !rig.player.isPreparing,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // 换源时引擎可以沿用上一首的 playing，装入完成后才开始稳定窗口。
+      await _waitFor(() => PlaybackHistoryService.revision.value > revision);
 
       expect(rig.handler.mediaItem.value?.id, songNext.hash);
       expect(rig.player.pendingSongs, isEmpty);
       final historyAfter = await historyService.getHistory();
       expect(historyAfter.any((e) => e.hash == songNext.hash), isTrue);
       final statsAfter = await statsService.getStats();
-      expect(statsAfter.songPlayCount[songNext.title], 1);
+      expect(
+        statsAfter.songPlayCount[PlaybackStatsService.songKeyFor(songNext)],
+        1,
+      );
     });
 
     test('12. 播放器销毁后关闭本地代理、取消在途任务且无遗留资源', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_B.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(450 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(450 * 1024),
+      );
       origin.tracks['H_C.mp3'] = _OriginTrackConfig(
         bytes: _deterministicBytes(450 * 1024),
         hangBeforeHeaders: true,
@@ -1559,7 +1641,9 @@ void main() {
       await rig.player.playSong(songs.first, queue: songs);
       for (var i = 1; i < totalSongs; i++) {
         rig.fakeAudio.emitPosition(const Duration(seconds: 49));
-        await _waitFor(() => rig.player.nextTrackPrebufferStats.readyCount == i);
+        await _waitFor(
+          () => rig.player.nextTrackPrebufferStats.readyCount == i,
+        );
 
         rig.fakeAudio.completeCurrentTrack();
         await _waitFor(
@@ -1582,8 +1666,12 @@ void main() {
     });
 
     test('额外生命周期：拖动出窗口 / 暂停 / 缓冲卡顿均会及时释放预缓冲', () async {
-      origin.tracks['H_A.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(200 * 1024));
-      origin.tracks['H_B.mp3'] = _OriginTrackConfig(bytes: _deterministicBytes(500 * 1024));
+      origin.tracks['H_A.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(200 * 1024),
+      );
+      origin.tracks['H_B.mp3'] = _OriginTrackConfig(
+        bytes: _deterministicBytes(500 * 1024),
+      );
 
       final rig = await createRig();
       addTearDown(() async => rig.player.dispose());
@@ -1595,7 +1683,10 @@ void main() {
       // 进入窗口触发预缓冲
       rig.fakeAudio.emitPosition(const Duration(seconds: 49));
       await _waitFor(() => rig.player.nextTrackPrebufferStats.readyCount == 1);
-      expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, greaterThan(0));
+      expect(
+        rig.player.nextTrackPrebufferStats.preparedBufferedBytes,
+        greaterThan(0),
+      );
 
       // 拖回到 10s（剩余 50s > 25s 阈值）-> 释放旧预缓冲
       await rig.player.seek(const Duration(seconds: 10));
@@ -1605,7 +1696,10 @@ void main() {
       await rig.player.seek(const Duration(seconds: 49));
       rig.fakeAudio.emitPosition(const Duration(seconds: 49));
       await _waitFor(() => rig.player.nextTrackPrebufferStats.readyCount == 2);
-      expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, greaterThan(0));
+      expect(
+        rig.player.nextTrackPrebufferStats.preparedBufferedBytes,
+        greaterThan(0),
+      );
 
       // 暂停 -> 释放预缓冲
       await rig.player.pause();
@@ -1622,7 +1716,10 @@ void main() {
       await entered;
       expect(rig.prebuffer.isPreparing, isTrue);
 
-      rig.fakeAudio.emitProcessingState(ProcessingState.buffering, playing: true);
+      rig.fakeAudio.emitProcessingState(
+        ProcessingState.buffering,
+        playing: true,
+      );
       await _waitFor(() => !rig.prebuffer.isPreparing);
       expect(rig.prebuffer.isPreparing, isFalse);
       expect(rig.player.nextTrackPrebufferStats.preparedBufferedBytes, 0);
@@ -1717,7 +1814,9 @@ void main() {
         network: QualityNetworkKind.wifi,
       );
 
-      await _waitFor(() => prebuffer.stats.failures >= 1 && !prebuffer.isPreparing);
+      await _waitFor(
+        () => prebuffer.stats.failures >= 1 && !prebuffer.isPreparing,
+      );
       expect(prebuffer.stats.readyCount, 0);
       expect(prebuffer.stats.preparedBufferedBytes, 0);
       final claim = await prebuffer.claim(

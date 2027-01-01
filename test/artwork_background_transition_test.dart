@@ -38,8 +38,9 @@ List<double> _opacities(WidgetTester tester) {
       .toList();
 }
 
-Widget _host(Song song) =>
-    MaterialApp(home: Scaffold(body: ArtworkBackground(song: song)));
+Widget _host(Song song) => MaterialApp(
+  home: Scaffold(body: ArtworkBackground(song: song)),
+);
 
 /// 每帧间隔。
 const _frameMs = 17;

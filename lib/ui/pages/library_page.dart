@@ -14,6 +14,7 @@ import '../../services/playback_history_service.dart';
 import '../widgets/artwork.dart';
 import '../widgets/state_selector.dart';
 import '../widgets/toast.dart';
+import '../widgets/playlist_feedback.dart';
 import '../widgets/import_playlist_sheet.dart';
 import 'cloud_drive_page.dart';
 import 'downloaded_songs_page.dart';
@@ -62,8 +63,12 @@ class _LibraryPageState extends State<LibraryPage> {
   _PlaylistSortMode _sortMode = _PlaylistSortMode.defaultOrder;
 
   // 多选管理状态（按稳定歌单标识而非可变列表下标追踪选中项）
-  bool _multiSelectMode = false;
-  bool _deletingPlaylists = false;
+  int? _selectionAccount;
+  int? _deletingAccount;
+  bool get _multiSelectMode =>
+      _selectionAccount == widget.auth.accountGeneration;
+  bool get _deletingPlaylists =>
+      _deletingAccount == widget.auth.accountGeneration;
   final Set<String> _selectedPlaylistKeys = {};
   String _selectedSection = 'created'; // 'created' | 'collected' | 'albums'
 
@@ -86,6 +91,10 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void didUpdateWidget(covariant LibraryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth) {
+      _selectionAccount = _deletingAccount = null;
+      _selectedPlaylistKeys.clear();
+    }
     if (oldWidget.player != widget.player) {
       _loadRecentCover();
     }
@@ -144,7 +153,29 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
+  LibraryRefreshIssue? _refreshIssue;
+  int? _refreshAccount;
+
+  Future<void> _refreshLibrary() async {
+    final auth = widget.auth;
+    final account = auth.accountGeneration;
+    if (_refreshIssue != null) setState(() => _refreshIssue = null);
+    final issue = await auth.refreshLibrary();
+    if (!mounted ||
+        issue == null ||
+        auth != widget.auth ||
+        account != auth.accountGeneration) {
+      return;
+    }
+    setState(() {
+      _refreshAccount = account;
+      _refreshIssue = issue;
+    });
+  }
+
   Future<void> _showCreatePlaylistDialog() async {
+    final auth = widget.auth;
+    final account = auth.accountGeneration;
     final name = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -152,15 +183,11 @@ class _LibraryPageState extends State<LibraryPage> {
       backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => _CreatePlaylistSheet(),
     );
-    if (name == null) return;
+    if (name == null || !mounted || account != auth.accountGeneration) return;
 
-    await widget.auth.createPlaylist(name);
-    if (!mounted) return;
-    if (widget.auth.errorMessage != null) {
-      Toast.error(widget.auth.errorMessage!);
-    } else {
-      Toast.success('歌单已创建');
-    }
+    final result = await auth.createPlaylistWithResult(name);
+    if (!mounted || account != auth.accountGeneration) return;
+    showPlaylistWriteFeedback(result, '歌单已创建');
   }
 
   List<PlaylistSummary> _sortedPlaylists(List<PlaylistSummary> playlists) {
@@ -256,7 +283,7 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     setState(() {
       _selectedSection = section;
-      _multiSelectMode = true;
+      _selectionAccount = widget.auth.accountGeneration;
       _selectedPlaylistKeys
         ..clear()
         ..add(_playlistKey(playlist));
@@ -274,7 +301,7 @@ class _LibraryPageState extends State<LibraryPage> {
       if (_selectedPlaylistKeys.contains(key)) {
         _selectedPlaylistKeys.remove(key);
         if (_selectedPlaylistKeys.isEmpty) {
-          _multiSelectMode = false;
+          _selectionAccount = null;
         }
       } else {
         _selectedPlaylistKeys.add(key);
@@ -285,14 +312,20 @@ class _LibraryPageState extends State<LibraryPage> {
   void _exitMultiSelect() {
     if (_deletingPlaylists) return;
     setState(() {
-      _multiSelectMode = false;
+      _selectionAccount = null;
       _selectedPlaylistKeys.clear();
     });
   }
 
   Future<void> _deleteSelected(List<PlaylistSummary> currentList) async {
-    if (_deletingPlaylists) return;
-    final account = widget.auth.accountGeneration;
+    if (!_multiSelectMode || _deletingPlaylists) return;
+    final auth = widget.auth;
+    final account = auth.accountGeneration;
+    bool current() =>
+        mounted &&
+        auth == widget.auth &&
+        auth.accountGeneration == account &&
+        auth.isLoggedIn;
     final targets = currentList
         .where(
           (playlist) =>
@@ -321,45 +354,57 @@ class _LibraryPageState extends State<LibraryPage> {
         ],
       ),
     );
-    if (confirmed != true) return;
-
-    if (!mounted || _deletingPlaylists) return;
-    setState(() => _deletingPlaylists = true);
+    if (confirmed != true || !current() || _deletingPlaylists) return;
+    setState(() => _deletingAccount = account);
     var removed = 0;
+    var failed = 0;
     try {
       for (final playlist in targets) {
-        if (!mounted ||
-            widget.auth.accountGeneration != account ||
-            !widget.auth.isLoggedIn) {
-          break;
-        }
+        if (!current()) return;
         try {
-          await widget.auth.deleteOrUncollectPlaylist(playlist);
-          if (widget.auth.accountGeneration != account) break;
-          if (widget.auth.errorMessage == null) removed++;
+          final result = await auth.deleteOrUncollectPlaylist(playlist);
+          switch (result.outcome) {
+            case PlaylistRemoval.confirmed:
+              removed++;
+            case PlaylistRemoval.rejected:
+              failed++;
+            case PlaylistRemoval.unconfirmed:
+              break;
+            case PlaylistRemoval.sessionChanged:
+              return;
+          }
         } catch (_) {
-          // 此项未确认，继续处理其他已选歌单。
+          // 目标已变为受保护歌单或缺少标识，未发出请求。
+          failed++;
         }
       }
     } finally {
-      if (mounted) {
-        setState(() => _deletingPlaylists = false);
-      } else {
-        _deletingPlaylists = false;
+      if (current()) {
+        setState(() {
+          _deletingAccount = _selectionAccount = null;
+          _selectedPlaylistKeys.clear();
+        });
       }
     }
-    if (!mounted) return;
-    if (removed < targets.length) {
-      Toast.error('已删除 $removed 个歌单，另有 ${targets.length - removed} 个未确认删除，请刷新核对');
-    } else {
+    if (!current()) return;
+    if (removed == targets.length) {
       Toast.success('已删除 $removed 个歌单');
+      return;
     }
-    _exitMultiSelect();
+    final unknown = targets.length - removed - failed;
+    Toast.error(
+      [
+        '已删除 $removed 个歌单',
+        if (failed > 0) '$failed 个删除失败',
+        if (unknown > 0) '另有 $unknown 个未确认删除，请刷新核对',
+      ].join('，'),
+    );
   }
 
   Object _authLibrarySignature() {
     final auth = widget.auth;
     return (
+      auth.accountGeneration,
       auth.isLoggedIn,
       auth.isRestoring,
       auth.isLoading,
@@ -471,6 +516,21 @@ class _LibraryPageState extends State<LibraryPage> {
                       ),
                     ),
                   ),
+
+                  if (_refreshAccount == widget.auth.accountGeneration &&
+                      _refreshIssue != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+                        child: Text(
+                          '${_refreshIssue!.message}，请下拉刷新',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                        ),
+                      ),
+                    ),
 
                   // 3. 同款 2x2 核心功能卡片网格（我喜欢、最近播放、本地音乐、已下载）
                   SliverToBoxAdapter(
@@ -592,7 +652,10 @@ class _LibraryPageState extends State<LibraryPage> {
                                       keyFor: _playlistKey,
                                       onOpen: _openPlaylist,
                                       onLongPress: (playlist) =>
-                                          _enterMultiSelect('created', playlist),
+                                          _enterMultiSelect(
+                                            'created',
+                                            playlist,
+                                          ),
                                     )),
                       ),
                     ),
@@ -678,7 +741,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 ],
               );
               return RefreshIndicator(
-                onRefresh: widget.auth.refreshLibrary,
+                onRefresh: _refreshLibrary,
                 child: scrollView,
               );
             },
@@ -929,7 +992,7 @@ class _LibraryQuickGrid extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: ListenableSelector<({int count, String? coverUrl})>(
-                  listenable: downloads,
+                  listenable: downloads.downloadsRevisionNotifier,
                   selector: () {
                     var count = 0;
                     String? firstCover;

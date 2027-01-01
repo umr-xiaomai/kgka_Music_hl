@@ -107,7 +107,9 @@ class _FloatingGlassButtonState extends State<FloatingGlassButton> {
         child: Tooltip(
           message: widget.tooltip,
           child: GestureDetector(
-            onTapDown: enabled ? (_) => setState(() => _isPressed = true) : null,
+            onTapDown: enabled
+                ? (_) => setState(() => _isPressed = true)
+                : null,
             onTapUp: enabled ? (_) => setState(() => _isPressed = false) : null,
             onTapCancel: enabled
                 ? () => setState(() => _isPressed = false)

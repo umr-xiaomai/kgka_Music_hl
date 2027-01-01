@@ -98,10 +98,7 @@ class VipBackgroundTask extends ChangeNotifier {
     unawaited(_scheduleWhenReady(session, generation));
   }
 
-  Future<void> _scheduleWhenReady(
-    LoginSession? session,
-    int generation,
-  ) async {
+  Future<void> _scheduleWhenReady(LoginSession? session, int generation) async {
     await _prefsReady;
     if (generation != _accountGeneration || !_autoEnabled) return;
     final runKey = _buildRunKey(session);
@@ -133,11 +130,7 @@ class VipBackgroundTask extends ChangeNotifier {
       return null;
     }
 
-    final candidates = [
-      session?.userId,
-      session?.sessionId,
-      session?.token,
-    ];
+    final candidates = [session?.userId, session?.sessionId, session?.token];
     String identity = '';
     for (final item in candidates) {
       if (item != null && item.trim().isNotEmpty && item.trim() != '0') {

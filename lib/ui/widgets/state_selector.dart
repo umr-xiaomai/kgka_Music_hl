@@ -40,8 +40,8 @@ class _ListenableSelectorState<T> extends State<ListenableSelector<T>> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final enabled = !widget.pauseWhenTickerDisabled ||
-        TickerMode.valuesOf(context).enabled;
+    final enabled =
+        !widget.pauseWhenTickerDisabled || TickerMode.valuesOf(context).enabled;
     _tickerEnabled = enabled;
     _syncSubscription();
   }
@@ -54,7 +54,8 @@ class _ListenableSelectorState<T> extends State<ListenableSelector<T>> {
       widget.listenable.addListener(_handleChanged);
     }
     if (oldWidget.pauseWhenTickerDisabled != widget.pauseWhenTickerDisabled) {
-      _tickerEnabled = !widget.pauseWhenTickerDisabled ||
+      _tickerEnabled =
+          !widget.pauseWhenTickerDisabled ||
           TickerMode.valuesOf(context).enabled;
       _syncSubscription();
     } else if (_subscribed) {

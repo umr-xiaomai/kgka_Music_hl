@@ -158,10 +158,11 @@ class _LogViewerPageState extends State<LogViewerPage> {
       String? savedPath;
       var cancelledByUser = false;
       if (!kIsWeb && (Platform.isAndroid || Platform.isMacOS)) {
-        final text = customContent ??
-            await LogService.instance.exportLogsText(
-              maxLines: isFull ? null : 2000,
-            );
+        final text = customContent != null
+            ? LogService.redact(customContent)
+            : await LogService.instance.exportLogsText(
+                maxLines: isFull ? null : 2000,
+              );
         final fileName = LogService.instance.buildExportFileName(
           fullLogs: isFull,
           isFiltered: customContent != null,
@@ -278,7 +279,9 @@ class _LogViewerPageState extends State<LogViewerPage> {
 
   Future<void> _handleCopyAll() async {
     if (_keyword.isNotEmpty || _selectedCategory != 'all') {
-      final text = _filteredEntries.map((e) => e.format()).join('\n');
+      final text = LogService.redact(
+        _filteredEntries.map((e) => e.format()).join('\n'),
+      );
       if (text.isEmpty) {
         Toast.info('当前筛选结果为空');
         return;
@@ -483,23 +486,24 @@ class _LogViewerPageState extends State<LogViewerPage> {
                             icon: const Icon(Icons.copy_rounded, size: 16),
                             label: const Text('复制日志'),
                           ),
-                          if (!kIsWeb) FilledButton.icon(
-                            onPressed: _isExporting
-                                ? null
-                                : _handleExportToFile,
-                            icon: _isExporting
-                                ? const SizedBox.square(
-                                    dimension: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                          if (!kIsWeb)
+                            FilledButton.icon(
+                              onPressed: _isExporting
+                                  ? null
+                                  : _handleExportToFile,
+                              icon: _isExporting
+                                  ? const SizedBox.square(
+                                      dimension: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.file_download_outlined,
+                                      size: 16,
                                     ),
-                                  )
-                                : const Icon(
-                                    Icons.file_download_outlined,
-                                    size: 16,
-                                  ),
-                            label: const Text('导出全量日志'),
-                          ),
+                              label: const Text('导出全量日志'),
+                            ),
                         ],
                       ),
                     ),

@@ -104,12 +104,14 @@ void main() {
       sourceGlobalId: 'G',
       type: 0,
     );
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'ka_music_cached_playlists_default',
-      jsonEncode([playlist.toCache()]),
-    );
-    final auth = AuthController(api, CacheService(store: NoDiskStore()))
+    const userId = '7';
+    const cacheKey = 'cache_user_playlists_$userId';
+    final cache = CacheService(store: NoDiskStore());
+    await cache.write(cacheKey, {
+      'playlists': [playlist.toCache()],
+    });
+    final auth = AuthController(api, cache)
+      ..session = const LoginSession(userId: userId, token: 'test-token')
       ..playlists = [playlist];
     final transfers = _Transfers();
     final downloads = DownloadController(transfers, api);
@@ -163,10 +165,11 @@ void main() {
     await remove();
     expect(find.text('歌单列表'), findsOneWidget);
     expect(auth.playlists, isEmpty);
-    expect(
-      jsonDecode(prefs.getString('ka_music_cached_playlists_default')!),
-      isEmpty,
+    final saved = await cache.read<List>(
+      cacheKey,
+      decode: (data) => data['playlists'] as List,
     );
+    expect(saved!.data, isEmpty);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });

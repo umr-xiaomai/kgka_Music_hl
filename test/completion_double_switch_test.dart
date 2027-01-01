@@ -57,6 +57,8 @@ class _Session extends Fake implements AudioSession {
 class _Player extends Fake implements AudioPlayer {
   final states = StreamController<PlayerState>.broadcast(sync: true);
   final processing = StreamController<ProcessingState>.broadcast(sync: true);
+  final positions = StreamController<Duration>.broadcast(sync: true);
+  final durations = StreamController<Duration?>.broadcast(sync: true);
   bool _playing = false;
   ProcessingState _state = ProcessingState.ready;
   Duration _position = Duration.zero;
@@ -73,6 +75,15 @@ class _Player extends Fake implements AudioPlayer {
 
   void setPosition(Duration value) => _position = value;
 
+  void emitPosition(Duration value) {
+    _position = value;
+    positions.add(value);
+  }
+
+  void emitDuration(Duration? value) {
+    durations.add(value);
+  }
+
   @override
   bool get playing => _playing;
   @override
@@ -82,9 +93,9 @@ class _Player extends Fake implements AudioPlayer {
   @override
   Stream<ProcessingState> get processingStateStream => processing.stream;
   @override
-  Stream<Duration> get positionStream => const Stream.empty();
+  Stream<Duration> get positionStream => positions.stream;
   @override
-  Stream<Duration?> get durationStream => const Stream.empty();
+  Stream<Duration?> get durationStream => durations.stream;
   @override
   Stream<int?> get androidAudioSessionIdStream => const Stream.empty();
   @override
@@ -104,6 +115,8 @@ class _Handler extends Fake implements MusicAudioHandler {
   final _Player audioPlayer = _Player();
   @override
   Song? loadedSong;
+  @override
+  Song? publishedSong;
 
   int loadCalls = 0;
 
@@ -116,11 +129,13 @@ class _Handler extends Fake implements MusicAudioHandler {
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     loadCalls++;
     loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
     audioPlayer.setPosition(Duration.zero);
     if (leaveStaleCompletedOnce) {
       leaveStaleCompletedOnce = false;
@@ -170,6 +185,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     String? fullLyricLrc,
   }) {}
   @override
+  void cancelPendingPlay() {}
+
+  @override
   Future<void> pause({bool userInitiated = true}) async {
     audioPlayer.setPlaying(false);
   }
@@ -180,8 +198,9 @@ class _Handler extends Fake implements MusicAudioHandler {
   }
 
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     audioPlayer.setPlaying(true);
+    return audioPlayer.playing;
   }
 
   @override
@@ -198,10 +217,8 @@ class _Api extends Fake implements MusicApi {
     Song song, {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
-  }) async => PlayUrl(
-    url: 'https://example.test/${song.hash}.mp3',
-    hash: song.hash,
-  );
+  }) async =>
+      PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
@@ -241,6 +258,8 @@ void main() {
     player.dispose();
     await handler.audioPlayer.states.close();
     await handler.audioPlayer.processing.close();
+    await handler.audioPlayer.positions.close();
+    await handler.audioPlayer.durations.close();
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -283,11 +302,7 @@ void main() {
 
       await Future<void>.delayed(const Duration(milliseconds: 250));
 
-      expect(
-        player.currentSong,
-        same(b),
-        reason: '真实播完必须照常自动切歌，不能因为守卫而失效',
-      );
+      expect(player.currentSong, same(b), reason: '真实播完必须照常自动切歌，不能因为守卫而失效');
       expect(handler.loadCalls, 2);
     });
 
@@ -312,6 +327,73 @@ void main() {
 
       expect(player.currentSong, same(c), reason: '连续播完应逐首前进，不能跳歌');
       expect(handler.loadCalls, 3);
+    });
+  });
+
+  group('positionStream 与曲尾完成兜底', () {
+    List<String> captureTrackTransitionGateLogs() {
+      final logs = <String>[];
+      final previous = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null &&
+            message.startsWith('[KA Music][gate] decide(trackTransition,')) {
+          logs.add(message);
+        }
+      };
+      addTearDown(() => debugPrint = previous);
+      return logs;
+    }
+
+    test('曲中高频 positionStream 推送不触发 trackTransition gate 日志', () async {
+      final a = _song('A');
+      final b = _song('B');
+
+      await player.playSong(a, queue: [a, b]);
+      handler.audioPlayer.emitDuration(const Duration(seconds: 180));
+
+      final logs = captureTrackTransitionGateLogs();
+      for (var sec = 1; sec <= 179; sec += 9) {
+        handler.audioPlayer.emitPosition(Duration(seconds: sec));
+      }
+
+      expect(
+        logs,
+        isEmpty,
+        reason: '曲中剩余时间大于 750ms 时不应调用 _guard.decide(trackTransition)',
+      );
+      expect(player.currentSong, same(a));
+    });
+
+    test('进入最后 750ms 曲尾窗口后触发完成兜底并正常切到下一首', () async {
+      final a = _song('A');
+      final b = _song('B');
+
+      await player.playSong(a, queue: [a, b]);
+      handler.audioPlayer.emitDuration(const Duration(seconds: 180));
+
+      final logs = captureTrackTransitionGateLogs();
+
+      // 曲中不触发。
+      handler.audioPlayer.emitPosition(const Duration(seconds: 90));
+      expect(logs, isEmpty);
+
+      // 进入 <= 750ms 窗口（剩余 300ms）：触发一次 gate 判定并启动兜底定时器。
+      handler.audioPlayer.emitPosition(
+        const Duration(seconds: 179, milliseconds: 700),
+      );
+      expect(logs, hasLength(1));
+
+      // 定时器已激活期间的后续位置更新不应再次触发 gate 判定。
+      handler.audioPlayer.emitPosition(
+        const Duration(seconds: 179, milliseconds: 900),
+      );
+      expect(logs, hasLength(1));
+
+      // 等待兜底定时器（300ms + 180ms）与 Windows 切歌延迟（100ms）。
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+
+      expect(player.currentSong, same(b), reason: '进入曲尾窗口后兜底定时器应正常切到下一首');
+      expect(handler.loadCalls, 2);
     });
   });
 }

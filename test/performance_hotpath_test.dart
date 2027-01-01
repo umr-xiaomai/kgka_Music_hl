@@ -43,7 +43,9 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 
 import 'support/playback.dart';
 
-class _WidgetSyncPlayer extends Fake with ChangeNotifier implements PlayerController {
+class _WidgetSyncPlayer extends Fake
+    with ChangeNotifier
+    implements PlayerController {
   Song? _song;
   bool _playing = true;
   final Duration _position = Duration.zero;
@@ -74,7 +76,9 @@ class _WidgetSyncPlayer extends Fake with ChangeNotifier implements PlayerContro
   void bumpUnrelated() => notifyListeners();
 }
 
-class _WidgetSyncAuth extends Fake with ChangeNotifier implements AuthController {
+class _WidgetSyncAuth extends Fake
+    with ChangeNotifier
+    implements AuthController {
   @override
   bool get isLoggedIn => true;
 
@@ -83,7 +87,10 @@ class _WidgetSyncAuth extends Fake with ChangeNotifier implements AuthController
 }
 
 class _TransportFailureApi extends MusicApi {
-  _TransportFailureApi() : super(ApiClient(client: MockClient((_) async => http.Response('{}', 200))));
+  _TransportFailureApi()
+    : super(
+        ApiClient(client: MockClient((_) async => http.Response('{}', 200))),
+      );
 
   final List<AudioQuality> requestedQualities = [];
   Object? errorToThrow;
@@ -99,7 +106,10 @@ class _TransportFailureApi extends MusicApi {
   }) async {
     requestedQualities.add(quality);
     if (errorToThrow != null) throw errorToThrow!;
-    return PlayUrl(url: 'https://audio.invalid/${song.hash}_${quality.apiValue}.mp3', hash: song.hash);
+    return PlayUrl(
+      url: 'https://audio.invalid/${song.hash}_${quality.apiValue}.mp3',
+      hash: song.hash,
+    );
   }
 
   @override
@@ -125,8 +135,9 @@ class _GatedLoadHandler extends MusicAudioHandler {
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     final gate = gateForNextLoad;
     if (gate != null) {
@@ -142,6 +153,7 @@ class _GatedLoadHandler extends MusicAudioHandler {
       url: url,
       queueSongs: queueSongs,
       queueIndex: queueIndex,
+      queueOnLoaded: queueOnLoaded,
     );
   }
 
@@ -169,13 +181,12 @@ class _RejectPrefWrites extends InMemorySharedPreferencesStore {
   @override
   Future<bool> setValue(String valueType, String key, Object value) =>
       blockedKeys.contains(key)
-          ? Future<bool>.value(false)
-          : super.setValue(valueType, key, value);
+      ? Future<bool>.value(false)
+      : super.setValue(valueType, key, value);
 
   @override
-  Future<bool> remove(String key) => blockedKeys.contains(key)
-      ? Future<bool>.value(false)
-      : super.remove(key);
+  Future<bool> remove(String key) =>
+      blockedKeys.contains(key) ? Future<bool>.value(false) : super.remove(key);
 }
 
 /// 还原重构前 `e248141` 的旧版统计服务读写行为（仅读写单一 `playback_stats` 键）。
@@ -238,6 +249,7 @@ class _ChunkedProgressDownloadService extends DownloadService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) async {
     final source = sourcePath ?? filePath;
     if (source != filePath) {
@@ -264,11 +276,11 @@ class _BufferedNoiseAudioPlayer extends ControllableAudioPlayer {
 
   @override
   PlaybackEvent get playbackEvent => PlaybackEvent(
-        processingState: processingState,
-        updatePosition: position,
-        bufferedPosition: _bufferedPos,
-        duration: duration,
-      );
+    processingState: processingState,
+    updatePosition: position,
+    bufferedPosition: _bufferedPos,
+    duration: duration,
+  );
 
   void emitBufferedOnly(Duration nextBuffered) {
     _bufferedPos = nextBuffered;
@@ -301,60 +313,64 @@ void main() {
   );
 
   group('SuperLyricService 退避与零 IPC', () {
-    test('未注册时 sendLyric 退避不反复打 Binder，sendStop 零 IPC，resetRetryBackoff 后允许重试', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      final calls = <String>[];
-      const channel = MethodChannel('kgka_music_hl/super_lyric');
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-        calls.add(call.method);
-        if (call.method == 'registerPublisher') return false;
-        return null;
-      });
-      addTearDown(() {
+    test(
+      '未注册时 sendLyric 退避不反复打 Binder，sendStop 零 IPC，resetRetryBackoff 后允许重试',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final calls = <String>[];
+        const channel = MethodChannel('kgka_music_hl/super_lyric');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, null);
-        debugDefaultTargetPlatformOverride = null;
-      });
+            .setMockMethodCallHandler(channel, (call) async {
+              calls.add(call.method);
+              if (call.method == 'registerPublisher') return false;
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+          debugDefaultTargetPlatformOverride = null;
+        });
 
-      final service = SuperLyricService();
-      expect(await service.registerPublisher(), isFalse);
-      expect(calls, ['registerPublisher']);
+        final service = SuperLyricService();
+        expect(await service.registerPublisher(), isFalse);
+        expect(calls, ['registerPublisher']);
 
-      // 退避窗口内连续切句不触发额外 registerPublisher 或 sendLyric
-      for (var i = 0; i < 5; i++) {
+        // 退避窗口内连续切句不触发额外 registerPublisher 或 sendLyric
+        for (var i = 0; i < 5; i++) {
+          await service.sendLyric(
+            song: songA,
+            line: LyricLine(
+              time: Duration(seconds: i),
+              text: 'Line $i',
+            ),
+            lineEndTime: Duration(seconds: i + 1),
+          );
+        }
+        await service.sendStop();
+        expect(calls, ['registerPublisher']);
+
+        // 重置退避后（如应用回到前台）允许再次尝试注册一次
+        service.resetRetryBackoff();
         await service.sendLyric(
           song: songA,
-          line: LyricLine(
-            time: Duration(seconds: i),
-            text: 'Line $i',
-          ),
-          lineEndTime: Duration(seconds: i + 1),
+          line: const LyricLine(time: Duration.zero, text: 'Line retry'),
+          lineEndTime: const Duration(seconds: 1),
         );
-      }
-      await service.sendStop();
-      expect(calls, ['registerPublisher']);
-
-      // 重置退避后（如应用回到前台）允许再次尝试注册一次
-      service.resetRetryBackoff();
-      await service.sendLyric(
-        song: songA,
-        line: const LyricLine(
-          time: Duration.zero,
-          text: 'Line retry',
-        ),
-        lineEndTime: const Duration(seconds: 1),
-      );
-      expect(calls, ['registerPublisher', 'registerPublisher']);
-    });
+        expect(calls, ['registerPublisher', 'registerPublisher']);
+      },
+    );
   });
 
   group('WidgetSyncService 状态签名去重', () {
-    testWidgets('无关 notifyListeners 不触发小部件 IPC，状态真实变化与 15s 周期仍正常推送', (tester) async {
+    testWidgets('无关 notifyListeners 不触发小部件 IPC，状态真实变化与 15s 周期仍正常推送', (
+      tester,
+    ) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       const channel = MethodChannel(WidgetSyncService.channelName);
       final calls = <String>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
         if (call.method == 'hasWidgets') return true;
         calls.add(call.method);
         return true;
@@ -387,7 +403,10 @@ void main() {
         service.dispose();
         player.dispose();
         auth.dispose();
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        );
         debugDefaultTargetPlatformOverride = null;
       }
     });
@@ -466,15 +485,15 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel('com.ryanheise.audio_session'),
-        (_) async => null,
-      );
+            const MethodChannel('com.ryanheise.audio_session'),
+            (_) async => null,
+          );
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
-          const MethodChannel('com.ryanheise.audio_session'),
-          null,
-        );
+              const MethodChannel('com.ryanheise.audio_session'),
+              null,
+            );
       });
 
       final api = _TransportFailureApi()
@@ -531,25 +550,25 @@ void main() {
       });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel('com.ryanheise.audio_session'),
-        (_) async => null,
-      );
+            const MethodChannel('com.ryanheise.audio_session'),
+            (_) async => null,
+          );
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel('kgka_music_hl/bluetooth_lyrics'),
-        (_) async => true,
-      );
+            const MethodChannel('kgka_music_hl/bluetooth_lyrics'),
+            (_) async => true,
+          );
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
-          const MethodChannel('com.ryanheise.audio_session'),
-          null,
-        );
+              const MethodChannel('com.ryanheise.audio_session'),
+              null,
+            );
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
-          const MethodChannel('kgka_music_hl/bluetooth_lyrics'),
-          null,
-        );
+              const MethodChannel('kgka_music_hl/bluetooth_lyrics'),
+              null,
+            );
       });
 
       final lateLyricsB = Completer<List<LyricLine>>();
@@ -593,15 +612,15 @@ void main() {
       });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel('com.ryanheise.audio_session'),
-        (_) async => null,
-      );
+            const MethodChannel('com.ryanheise.audio_session'),
+            (_) async => null,
+          );
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
-          const MethodChannel('com.ryanheise.audio_session'),
-          null,
-        );
+              const MethodChannel('com.ryanheise.audio_session'),
+              null,
+            );
       });
 
       final api = _TransportFailureApi()
@@ -648,20 +667,20 @@ void main() {
 
       // 歌词尚未返回时从 128K 切换到 320K（会递增 _playRequestSerial）
       await rig.player.setAudioQuality(AudioQuality.high, reloadCurrent: true);
-      expect(api.requestedQualities, [AudioQuality.standard, AudioQuality.high]);
+      expect(api.requestedQualities, [
+        AudioQuality.standard,
+        AudioQuality.high,
+      ]);
 
       // 切音质成功后，原曲目在途歌词到达仍应正常显示
       slowLyricsB.complete(const [
         LyricLine(time: Duration.zero, text: '320K 切音质后的在途歌词'),
       ]);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(
-        rig.player.lyrics.map((l) => l.text).toList(),
-        ['320K 切音质后的在途歌词'],
-      );
+      expect(rig.player.lyrics.map((l) => l.text).toList(), ['320K 切音质后的在途歌词']);
     });
 
-    test('网络传输/5xx 故障在 _resolvePlayUrl 中不执行多档降级重试', () async {
+    test('网络传输异常在 _resolvePlayUrl 中不执行多档降级重试', () async {
       SharedPreferences.setMockInitialValues({
         'settings.audio_quality': AudioQuality.lossless.apiValue,
       });
@@ -676,65 +695,126 @@ void main() {
         await rig.dispose();
       }
     });
+
+    testWidgets('/song/url 持续 503 只重试同档两次，失败曲不发布、不记账', (tester) async {
+      final quality = AudioQuality.lossless.apiValue;
+      SharedPreferences.setMockInitialValues({
+        'settings.audio_quality': quality,
+      });
+      final requests = <(String?, String?)>[];
+      final client = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path != '/song/url') return http.Response('{}', 200);
+          final query = request.url.queryParameters;
+          requests.add((query['hash'], query['quality']));
+          if (query['hash'] == songA.hash) {
+            return http.Response(
+              '{"url":["https://audio.invalid/a.flac"]}',
+              200,
+            );
+          }
+          return http.Response('unavailable', 503);
+        }),
+      );
+      addTearDown(client.close);
+      final rig = PlaybackRig(MusicApi(client));
+      final player = rig.player;
+      try {
+        await player.settingsRestored;
+        await advancePlayback(
+          tester,
+          player.playSong(songA, queue: const [songA]),
+        );
+        expect(rig.handler.publishedSong, same(songA));
+        requests.clear();
+        final attempt = player.playSong(songB, queue: const [songB]);
+        await tester.pump();
+        // 两次退避共 1500ms，另有最多 298ms 抖动。
+        await tester.pump(const Duration(seconds: 2));
+        await advancePlayback(tester, attempt);
+        expect(requests, List.filled(3, (songB.hash, quality)));
+        expect(player.currentSong, same(songB));
+        expect(player.errorMessage, contains('503'));
+        expect(rig.audio.playing, isFalse);
+        expect(rig.audio.playCallCount, 1);
+        expect(rig.handler.publishedSong, same(songA));
+        expect(rig.handler.queue.value.map((item) => item.id), [songA.hash]);
+        final history = await player.getPlaybackHistory();
+        final stats = await player.getPlaybackStats();
+        expect(history.map((s) => s.hash), [songA.hash]);
+        expect(stats.totalPlays, 1);
+        expect(stats.songPlayCount, {
+          PlaybackStatsService.songKeyFor(songA): 1,
+        });
+      } finally {
+        await rig.dispose();
+        await tester.pump(const Duration(seconds: 3));
+      }
+    });
   });
 
   group('MusicAudioHandler 队列与缓冲事件去重', () {
-    test('同队列切歌不重复重建与推送 queue，亚秒级 bufferedPosition 变化不刷屏 playbackState', () async {
-      final audio = _BufferedNoiseAudioPlayer();
-      final handler = MusicAudioHandler(player: audio);
-      addTearDown(() async {
-        await handler.close();
-        await audio.dispose();
-      });
+    test(
+      '同队列切歌不重复重建与推送 queue，亚秒级 bufferedPosition 变化不刷屏 playbackState',
+      () async {
+        final audio = _BufferedNoiseAudioPlayer();
+        final handler = MusicAudioHandler(player: audio);
+        addTearDown(() async {
+          await handler.close();
+          await audio.dispose();
+        });
 
-      var queueEmissions = 0;
-      final qSub = handler.queue.listen((_) => queueEmissions++);
-      addTearDown(qSub.cancel);
+        var queueEmissions = 0;
+        final qSub = handler.queue.listen((_) => queueEmissions++);
+        addTearDown(qSub.cancel);
 
-      final songs = [songA, songB];
-      await handler.loadSong(
-        song: songA,
-        url: 'https://audio.invalid/a.mp3',
-        queueSongs: songs,
-        queueIndex: 0,
-      );
-      await handler.loadSong(
-        song: songB,
-        url: 'https://audio.invalid/b.mp3',
-        queueSongs: List<Song>.of(songs),
-        queueIndex: 1,
-      );
-      await Future<void>.delayed(Duration.zero);
-      // 1 次初始 BehaviorSubject 空值 + 1 次真正发布（第二次同队列被去重）
-      expect(queueEmissions, 2);
+        final songs = [songA, songB];
+        await handler.loadSong(
+          song: songA,
+          url: 'https://audio.invalid/a.mp3',
+          queueSongs: songs,
+          queueIndex: 0,
+        );
+        await handler.loadSong(
+          song: songB,
+          url: 'https://audio.invalid/b.mp3',
+          queueSongs: List<Song>.of(songs),
+          queueIndex: 1,
+        );
+        await Future<void>.delayed(Duration.zero);
+        // 1 次初始 BehaviorSubject 空值 + 1 次真正发布（第二次同队列被去重）
+        expect(queueEmissions, 2);
 
-      var stateEmissions = 0;
-      final sSub = handler.playbackState.listen((_) => stateEmissions++);
-      addTearDown(sSub.cancel);
-      await Future<void>.delayed(Duration.zero);
-      final baseline = stateEmissions;
+        var stateEmissions = 0;
+        final sSub = handler.playbackState.listen((_) => stateEmissions++);
+        addTearDown(sSub.cancel);
+        await Future<void>.delayed(Duration.zero);
+        final baseline = stateEmissions;
 
-      // 连续发射 5 次 <1s 的 bufferedPosition 抖动：仅首条/超 1s 的才推送
-      audio.emitBufferedOnly(const Duration(milliseconds: 100));
-      audio.emitBufferedOnly(const Duration(milliseconds: 300));
-      audio.emitBufferedOnly(const Duration(milliseconds: 600));
-      audio.emitBufferedOnly(const Duration(milliseconds: 900));
-      audio.emitBufferedOnly(const Duration(milliseconds: 1500));
-      await Future<void>.delayed(Duration.zero);
-      // 首次从 null -> 100ms 发射一次，300..900 被节流，1500ms 跨越 1s 放行一次
-      expect(stateEmissions - baseline, 2);
-      expect(
-        handler.playbackState.value.bufferedPosition,
-        const Duration(milliseconds: 1500),
-      );
+        // 连续发射 5 次 <1s 的 bufferedPosition 抖动：仅首条/超 1s 的才推送
+        audio.emitBufferedOnly(const Duration(milliseconds: 100));
+        audio.emitBufferedOnly(const Duration(milliseconds: 300));
+        audio.emitBufferedOnly(const Duration(milliseconds: 600));
+        audio.emitBufferedOnly(const Duration(milliseconds: 900));
+        audio.emitBufferedOnly(const Duration(milliseconds: 1500));
+        await Future<void>.delayed(Duration.zero);
+        // 首次从 null -> 100ms 发射一次，300..900 被节流，1500ms 跨越 1s 放行一次
+        expect(stateEmissions - baseline, 2);
+        expect(
+          handler.playbackState.value.bufferedPosition,
+          const Duration(milliseconds: 1500),
+        );
 
-      // 到达曲目末尾（buffered >= duration）即便距离上次增量 <1s 也必须放行
-      final fullDuration = audio.duration!;
-      audio.emitBufferedOnly(fullDuration - const Duration(milliseconds: 400));
-      audio.emitBufferedOnly(fullDuration);
-      await Future<void>.delayed(Duration.zero);
-      expect(handler.playbackState.value.bufferedPosition, fullDuration);
-    });
+        // 到达曲目末尾（buffered >= duration）即便距离上次增量 <1s 也必须放行
+        final fullDuration = audio.duration!;
+        audio.emitBufferedOnly(
+          fullDuration - const Duration(milliseconds: 400),
+        );
+        audio.emitBufferedOnly(fullDuration);
+        await Future<void>.delayed(Duration.zero);
+        expect(handler.playbackState.value.bufferedPosition, fullDuration);
+      },
+    );
   });
 
   group('PlaybackQueue 与 ShuffleCycle 算法正确性', () {
@@ -796,7 +876,9 @@ void main() {
       var controllerNotifies = 0;
       var progressNotifies = 0;
       controller.addListener(() => controllerNotifies++);
-      controller.progressListenableFor(songA).addListener(() => progressNotifies++);
+      controller
+          .progressListenableFor(songA)
+          .addListener(() => progressNotifies++);
 
       await controller.download(songA, AudioQuality.standard);
 
@@ -806,52 +888,56 @@ void main() {
       expect(controller.isDownloaded(songA), isTrue);
     });
 
-    test('progressListenableFor 在无监听且非下载态时自动回收，prunePlayCache 不清零受保护文件', () async {
-      final dir = await Directory.systemTemp.createTemp('ka_perf_prune_');
-      addTearDown(() => dir.delete(recursive: true));
-      SharedPreferences.setMockInitialValues({
-        'settings.custom_download_dir': dir.path,
-      });
-      final service = _ChunkedProgressDownloadService(dir);
-      final api = _TransportFailureApi();
-      final controller = DownloadController(service, api);
-      addTearDown(() {
-        controller.dispose();
-        service.dispose();
-      });
-      await controller.initialize();
+    test(
+      'progressListenableFor 在无监听且非下载态时自动回收，prunePlayCache 不清零受保护文件',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('ka_perf_prune_');
+        addTearDown(() => dir.delete(recursive: true));
+        SharedPreferences.setMockInitialValues({
+          'settings.custom_download_dir': dir.path,
+        });
+        final service = _ChunkedProgressDownloadService(dir);
+        final api = _TransportFailureApi();
+        final controller = DownloadController(service, api);
+        addTearDown(() {
+          controller.dispose();
+          service.dispose();
+        });
+        await controller.initialize();
 
-      // 监听 -> 下载完成 -> 移除监听后，旧 ValueNotifier 应自动移除释放
-      final listenable1 = controller.progressListenableFor(songA);
-      void noop() {}
-      listenable1.addListener(noop);
-      await controller.download(songA, AudioQuality.standard);
-      listenable1.removeListener(noop);
-      final listenable2 = controller.progressListenableFor(songA);
-      expect(identical(listenable1, listenable2), isFalse);
+        // 监听 -> 下载完成 -> 移除监听后，旧 ValueNotifier 应自动移除释放
+        final listenable1 = controller.progressListenableFor(songA);
+        void noop() {}
+        listenable1.addListener(noop);
+        await controller.download(songA, AudioQuality.standard);
+        listenable1.removeListener(noop);
+        final listenable2 = controller.progressListenableFor(songA);
+        expect(identical(listenable1, listenable2), isFalse);
 
-      // 非缓存目录（或删盘被跳过的受保护文件）未被删除时，prunePlayCache 不应将其标为 0
-      final cacheDir = Directory('${dir.path}${Platform.pathSeparator}cache');
-      final outsideDir = Directory('${dir.path}${Platform.pathSeparator}outside');
-      await cacheDir.create(recursive: true);
-      await outsideDir.create(recursive: true);
-      final customService = _CustomCacheDirDownloadService(cacheDir);
-      addTearDown(customService.dispose);
-      final outsideFile = File('${outsideDir.path}${Platform.pathSeparator}keep.mp3');
-      await outsideFile.writeAsBytes(List<int>.filled(1024, 1));
-      final returnedSizes = await customService.prunePlayCache(
-        [
+        // 非缓存目录（或删盘被跳过的受保护文件）未被删除时，prunePlayCache 不应将其标为 0
+        final cacheDir = Directory('${dir.path}${Platform.pathSeparator}cache');
+        final outsideDir = Directory(
+          '${dir.path}${Platform.pathSeparator}outside',
+        );
+        await cacheDir.create(recursive: true);
+        await outsideDir.create(recursive: true);
+        final customService = _CustomCacheDirDownloadService(cacheDir);
+        addTearDown(customService.dispose);
+        final outsideFile = File(
+          '${outsideDir.path}${Platform.pathSeparator}keep.mp3',
+        );
+        await outsideFile.writeAsBytes(List<int>.filled(1024, 1));
+        final returnedSizes = await customService.prunePlayCache([
           (
             cacheKey: 'k1',
             filePath: outsideFile.path,
             cachedAt: DateTime(2025, 1, 1),
           ),
-        ],
-        maxBytes: 100,
-      );
-      expect(outsideFile.existsSync(), isTrue);
-      expect(returnedSizes.containsKey(outsideFile.path), isFalse);
-    });
+        ], maxBytes: 100);
+        expect(outsideFile.existsSync(), isTrue);
+        expect(returnedSizes.containsKey(outsideFile.path), isFalse);
+      },
+    );
   });
 
   group('MarqueeText / PlaybackStatsService / PinyinUtils / CoverService 边界', () {
@@ -875,10 +961,7 @@ void main() {
           home: Scaffold(
             body: SizedBox(
               width: 80,
-              child: MarqueeText(
-                text: '短标题',
-                style: TextStyle(fontSize: 16),
-              ),
+              child: MarqueeText(text: '短标题', style: TextStyle(fontSize: 16)),
             ),
           ),
         ),
@@ -905,14 +988,19 @@ void main() {
         '{"totalPlays":650,"totalListenMs":0,"artistPlayCount":{},"songPlayCount":${songs.entries.map((e) => '"${e.key}":${e.value}').join(',').replaceFirst('', '{')}}}',
       );
       await service.recordPlay(
-        const Song(id: 'new1', hash: 'NEW1', title: 'brand_new_song', artist: 'NewArtist'),
+        const Song(
+          id: 'new1',
+          hash: 'NEW1',
+          title: 'brand_new_song',
+          artist: 'NewArtist',
+        ),
       );
       await service.addListenTime(const Duration(seconds: 15));
 
       final stats = await service.getStats();
       expect(stats.songPlayCount.length, 553);
       expect(stats.songPlayCount['song_0'], 1);
-      expect(stats.songPlayCount['brand_new_song'], 1);
+      expect(stats.songPlayCount['kugou:new1'], 1);
       expect(stats.songPlayCount['favorite_song'], 99);
       expect(stats.totalListenTime, const Duration(seconds: 15));
       expect(stats.topSongs.length, 10);
@@ -933,10 +1021,16 @@ void main() {
       // 1. 新版播放并累计 75 秒（未切换下一首），直接回退旧版 e248141 读取并再听 30 秒
       await service.recordPlay(songA);
       await service.addListenTime(const Duration(seconds: 75));
-      expect((await legacy.getStats()).totalListenTime, const Duration(seconds: 75));
+      expect(
+        (await legacy.getStats()).totalListenTime,
+        const Duration(seconds: 75),
+      );
 
       await legacy.addListenTime(const Duration(seconds: 30));
-      expect((await legacy.getStats()).totalListenTime, const Duration(seconds: 105));
+      expect(
+        (await legacy.getStats()).totalListenTime,
+        const Duration(seconds: 105),
+      );
 
       // 再次升级回新版并继续播放记录，105 秒必须完整保留
       expect(
@@ -953,11 +1047,11 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final savedBeforeReject = prefs.getString('playback_stats')!;
       final originalStore = SharedPreferencesStorePlatform.instance;
-      addTearDown(() => SharedPreferencesStorePlatform.instance = originalStore);
+      addTearDown(
+        () => SharedPreferencesStorePlatform.instance = originalStore,
+      );
       SharedPreferencesStorePlatform.instance = _RejectPrefWrites(
-        {
-          for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!,
-        },
+        {for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!},
         const {'flutter.playback_stats'},
       );
 
@@ -1000,27 +1094,33 @@ void main() {
       final savedBeforeReject = prefs.getString('playback_history')!;
 
       final originalStore = SharedPreferencesStorePlatform.instance;
-      addTearDown(() => SharedPreferencesStorePlatform.instance = originalStore);
+      addTearDown(
+        () => SharedPreferencesStorePlatform.instance = originalStore,
+      );
       SharedPreferencesStorePlatform.instance = _RejectPrefWrites(
-        {
-          for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!,
-        },
+        {for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!},
         const {'flutter.playback_history'},
       );
 
       await expectLater(history.record(songB), throwsStateError);
       expect(PlaybackHistoryService.revision.value, revAfterA);
-      expect((await history.getHistory()).map((s) => s.hash).toList(), [songA.hash]);
+      expect((await history.getHistory()).map((s) => s.hash).toList(), [
+        songA.hash,
+      ]);
       expect(prefs.getString('playback_history'), savedBeforeReject);
 
       await expectLater(history.clear(), throwsStateError);
       expect(PlaybackHistoryService.revision.value, revAfterA);
-      expect((await history.getHistory()).map((s) => s.hash).toList(), [songA.hash]);
+      expect((await history.getHistory()).map((s) => s.hash).toList(), [
+        songA.hash,
+      ]);
 
       SharedPreferencesStorePlatform.instance = originalStore;
       await prefs.reload();
       expect(
-        (await PlaybackHistoryService().getHistory()).map((s) => s.hash).toList(),
+        (await PlaybackHistoryService().getHistory())
+            .map((s) => s.hash)
+            .toList(),
         [songA.hash],
       );
     });
@@ -1098,9 +1198,9 @@ void main() {
         );
       }
       // 不释放前 6 个服务端响应，第 7 个请求必须立即到达并成功
-      final seventhAfterBody = await NeteaseImageProvider('$base/ok')
-          .fetchBytes(Uri.parse('$base/ok'))
-          .timeout(const Duration(seconds: 2));
+      final seventhAfterBody = await NeteaseImageProvider(
+        '$base/ok',
+      ).fetchBytes(Uri.parse('$base/ok')).timeout(const Duration(seconds: 2));
       expect(seventhAfterBody, equals(Uint8List.fromList([1, 2, 3, 4])));
 
       // 2. 非 200 响应体排空卡死（6 个并发全部超时后仍不占槽）
@@ -1114,9 +1214,9 @@ void main() {
       for (final r in drainResults) {
         expect(r, isA<NetworkImageLoadException>());
       }
-      final seventhAfterDrain = await NeteaseImageProvider('$base/ok')
-          .fetchBytes(Uri.parse('$base/ok'))
-          .timeout(const Duration(seconds: 2));
+      final seventhAfterDrain = await NeteaseImageProvider(
+        '$base/ok',
+      ).fetchBytes(Uri.parse('$base/ok')).timeout(const Duration(seconds: 2));
       expect(seventhAfterDrain, equals(Uint8List.fromList([1, 2, 3, 4])));
 
       // 3. 响应头阶段卡死（6 个并发全部超时后仍不占槽）
@@ -1130,9 +1230,9 @@ void main() {
       for (final r in headerResults) {
         expect(r, isA<TimeoutException>());
       }
-      final seventhAfterHeaders = await NeteaseImageProvider('$base/ok')
-          .fetchBytes(Uri.parse('$base/ok'))
-          .timeout(const Duration(seconds: 2));
+      final seventhAfterHeaders = await NeteaseImageProvider(
+        '$base/ok',
+      ).fetchBytes(Uri.parse('$base/ok')).timeout(const Duration(seconds: 2));
       expect(seventhAfterHeaders, equals(Uint8List.fromList([1, 2, 3, 4])));
     });
 
@@ -1147,7 +1247,9 @@ void main() {
       final client = MockClient((_) async {
         calls++;
         if (calls == 1) throw http.ClientException('temporary network glitch');
-        if (calls == 2) return http.Response('{"code":-460,"msg":"Cheating"}', 200);
+        if (calls == 2) {
+          return http.Response('{"code":-460,"msg":"Cheating"}', 200);
+        }
         return http.Response(
           '{"code":200,"songs":[{"al":{"picUrl":"https://p1.music.126.net/ok.jpg"}}]}',
           200,
@@ -1169,7 +1271,9 @@ void main() {
       expect(calls, 3);
     });
 
-    testWidgets('ThemeController.dispose 清理单例且 FloatingGlassButton 响应液态玻璃切换', (tester) async {
+    testWidgets('ThemeController.dispose 清理单例且 FloatingGlassButton 响应液态玻璃切换', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({});
       final theme = ThemeController();
       expect(ThemeController.maybeInstance, same(theme));
@@ -1224,7 +1328,9 @@ void main() {
       }
     });
 
-    testWidgets('ListenableSelector 与 FavoriteIconButton 过滤无关状态广播，仅重建受影响项', (tester) async {
+    testWidgets('ListenableSelector 与 FavoriteIconButton 过滤无关状态广播，仅重建受影响项', (
+      tester,
+    ) async {
       final auth = _SelectiveAuth();
       addTearDown(auth.dispose);
       var songABuilds = 0;
@@ -1465,150 +1571,150 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets(
-      'BlurredLyricView 逐字高亮推进不触发静态层重绘与组件重建，滚动期间命中模糊位图缓存且卸载安全释放',
-      (tester) async {
-        final controller = fl.LyricController();
-        addTearDown(controller.dispose);
+    testWidgets('BlurredLyricView 逐字高亮推进不触发静态层重绘与组件重建，滚动期间命中模糊位图缓存且卸载安全释放', (
+      tester,
+    ) async {
+      final controller = fl.LyricController();
+      addTearDown(controller.dispose);
 
-        final lyrics = List.generate(14, (i) {
-          final start = Duration(seconds: i * 4);
-          return LyricLine(
-            time: start,
-            text: '第 ${i + 1} 句逐字高亮与远端模糊测试歌词',
-            translation: 'Line ${i + 1} translated subtitle',
-            words: [
-              LyricWord(
-                text: '第 ${i + 1} 句',
-                time: start,
-                duration: const Duration(milliseconds: 1200),
-              ),
-              LyricWord(
-                text: '逐字高亮',
-                time: start + const Duration(milliseconds: 1200),
-                duration: const Duration(milliseconds: 1400),
-              ),
-              LyricWord(
-                text: '与远端模糊测试歌词',
-                time: start + const Duration(milliseconds: 2600),
-                duration: const Duration(milliseconds: 1400),
-              ),
-            ],
-          );
-        });
-        controller.loadLyricModel(
-          convertToFlutterLyricModel(lyrics, showTranslation: true),
+      final lyrics = List.generate(14, (i) {
+        final start = Duration(seconds: i * 4);
+        return LyricLine(
+          time: start,
+          text: '第 ${i + 1} 句逐字高亮与远端模糊测试歌词',
+          translation: 'Line ${i + 1} translated subtitle',
+          words: [
+            LyricWord(
+              text: '第 ${i + 1} 句',
+              time: start,
+              duration: const Duration(milliseconds: 1200),
+            ),
+            LyricWord(
+              text: '逐字高亮',
+              time: start + const Duration(milliseconds: 1200),
+              duration: const Duration(milliseconds: 1400),
+            ),
+            LyricWord(
+              text: '与远端模糊测试歌词',
+              time: start + const Duration(milliseconds: 2600),
+              duration: const Duration(milliseconds: 1400),
+            ),
+          ],
         );
+      });
+      controller.loadLyricModel(
+        convertToFlutterLyricModel(lyrics, showTranslation: true),
+      );
 
-        var staticPaints = 0;
-        var activePaints = 0;
-        var blurCacheHits = 0;
-        var blurCreates = 0;
-        BlurredLyricView.debugOnStaticPaint = () => staticPaints++;
-        BlurredLyricView.debugOnActivePaint = () => activePaints++;
-        BlurredLyricView.debugOnBlurCacheHit = () => blurCacheHits++;
-        BlurredLyricView.debugOnBlurCacheCreate = () => blurCreates++;
-        addTearDown(() {
-          BlurredLyricView.debugOnStaticPaint = null;
-          BlurredLyricView.debugOnActivePaint = null;
-          BlurredLyricView.debugOnBlurCacheHit = null;
-          BlurredLyricView.debugOnBlurCacheCreate = null;
-        });
+      var staticPaints = 0;
+      var activePaints = 0;
+      var blurCacheHits = 0;
+      var blurCreates = 0;
+      BlurredLyricView.debugOnStaticPaint = () => staticPaints++;
+      BlurredLyricView.debugOnActivePaint = () => activePaints++;
+      BlurredLyricView.debugOnBlurCacheHit = () => blurCacheHits++;
+      BlurredLyricView.debugOnBlurCacheCreate = () => blurCreates++;
+      addTearDown(() {
+        BlurredLyricView.debugOnStaticPaint = null;
+        BlurredLyricView.debugOnActivePaint = null;
+        BlurredLyricView.debugOnBlurCacheHit = null;
+        BlurredLyricView.debugOnBlurCacheCreate = null;
+      });
 
-        final style = fl.LyricStyles.default1.copyWith(
-          textStyle: TextStyle(
-            color: Colors.white.withValues(alpha: 0.42),
-            fontSize: 24,
-            height: 1.24,
-          ),
-          activeStyle: TextStyle(
-            color: Colors.white.withValues(alpha: 0.55),
-            fontSize: 30,
-            height: 1.24,
-          ),
-          translationStyle: TextStyle(
-            color: Colors.white.withValues(alpha: 0.40),
-            fontSize: 16,
-            height: 1.3,
-          ),
-          translationActiveColor: Colors.white.withValues(alpha: 0.95),
-          fadeRange: fl.FadeRange(top: 40, bottom: 40),
-          activeHighlightColor: Colors.white,
-          enableSwitchAnimation: true,
-          scrollDuration: const Duration(milliseconds: 480),
-        );
+      final style = fl.LyricStyles.default1.copyWith(
+        textStyle: TextStyle(
+          color: Colors.white.withValues(alpha: 0.42),
+          fontSize: 24,
+          height: 1.24,
+        ),
+        activeStyle: TextStyle(
+          color: Colors.white.withValues(alpha: 0.55),
+          fontSize: 30,
+          height: 1.24,
+        ),
+        translationStyle: TextStyle(
+          color: Colors.white.withValues(alpha: 0.40),
+          fontSize: 16,
+          height: 1.3,
+        ),
+        translationActiveColor: Colors.white.withValues(alpha: 0.95),
+        fadeRange: fl.FadeRange(top: 40, bottom: 40),
+        activeHighlightColor: Colors.white,
+        enableSwitchAnimation: true,
+        scrollDuration: const Duration(milliseconds: 480),
+      );
 
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SizedBox(
-                width: 420,
-                height: 700,
-                child: BlurredLyricView(
-                  controller: controller,
-                  playing: true,
-                  style: style,
-                  maxBlurSigma: 2.2,
-                  blurStep: 0.45,
-                ),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 420,
+              height: 700,
+              child: BlurredLyricView(
+                controller: controller,
+                playing: true,
+                style: style,
+                maxBlurSigma: 2.2,
+                blurStep: 0.45,
               ),
             ),
           ),
-        );
-        await tester.pumpAndSettle();
+        ),
+      );
+      await tester.pumpAndSettle();
 
-        final paintsBefore = tester
-            .widgetList<CustomPaint>(
-              find.descendant(
-                of: find.byType(BlurredLyricView),
-                matching: find.byType(CustomPaint),
-              ),
-            )
-            .toList();
-        expect(paintsBefore, hasLength(2));
+      final paintsBefore = tester
+          .widgetList<CustomPaint>(
+            find.descendant(
+              of: find.byType(BlurredLyricView),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .toList();
+      expect(paintsBefore, hasLength(2));
 
-        // 在同一句内连续推进 20 帧逐字进度：仅活跃层重绘，静态层零重绘且 CustomPaint 不重建。
-        final staticBefore = staticPaints;
-        final activeBefore = activePaints;
-        for (var step = 1; step <= 20; step++) {
-          controller.setProgress(Duration(milliseconds: step * 150));
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        final paintsAfter = tester
-            .widgetList<CustomPaint>(
-              find.descendant(
-                of: find.byType(BlurredLyricView),
-                matching: find.byType(CustomPaint),
-              ),
-            )
-            .toList();
-        expect(staticPaints, staticBefore);
-        expect(activePaints, greaterThan(activeBefore));
-        expect(identical(paintsBefore[0], paintsAfter[0]), isTrue);
-        expect(identical(paintsBefore[1], paintsAfter[1]), isTrue);
+      // 在同一句内连续推进 20 帧逐字进度：仅活跃层重绘，静态层零重绘且 CustomPaint 不重建。
+      final staticBefore = staticPaints;
+      final activeBefore = activePaints;
+      for (var step = 1; step <= 20; step++) {
+        controller.setProgress(Duration(milliseconds: step * 150));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final paintsAfter = tester
+          .widgetList<CustomPaint>(
+            find.descendant(
+              of: find.byType(BlurredLyricView),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .toList();
+      expect(staticPaints, staticBefore);
+      expect(activePaints, greaterThan(activeBefore));
+      expect(identical(paintsBefore[0], paintsAfter[0]), isTrue);
+      expect(identical(paintsBefore[1], paintsAfter[1]), isTrue);
 
-        // 切至第 5 句触发 480ms 滚动动画：后续滚动帧命中模糊行位图缓存。
-        blurCacheHits = 0;
-        blurCreates = 0;
-        controller.setProgress(const Duration(seconds: 20, milliseconds: 200));
-        for (var frame = 0; frame < 15; frame++) {
-          final before = blurCreates;
-          await tester.pump(const Duration(milliseconds: 32));
-          expect(blurCreates - before, lessThanOrEqualTo(1));
-        }
-        expect(blurCreates, greaterThan(1));
-        expect(blurCacheHits, greaterThan(0));
+      // 切至第 5 句触发 480ms 滚动动画：后续滚动帧命中模糊行位图缓存。
+      blurCacheHits = 0;
+      blurCreates = 0;
+      controller.setProgress(const Duration(seconds: 20, milliseconds: 200));
+      for (var frame = 0; frame < 15; frame++) {
+        final before = blurCreates;
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(blurCreates - before, lessThanOrEqualTo(1));
+      }
+      expect(blurCreates, greaterThan(1));
+      expect(blurCacheHits, greaterThan(0));
 
-        // 卸载组件安全释放所有缓存的 ui.Image 与 TextPainter，无异常。
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.android),
-    );
+      // 卸载组件安全释放所有缓存的 ui.Image 与 TextPainter，无异常。
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 }
 
-class _SelectiveAuth extends Fake with ChangeNotifier implements AuthController {
+class _SelectiveAuth extends Fake
+    with ChangeNotifier
+    implements AuthController {
   final Set<String> _liked = {};
 
   @override

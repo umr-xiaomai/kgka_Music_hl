@@ -87,9 +87,7 @@ void main() {
     });
 
     test('返回空结构时不抛异常', () async {
-      final api = MusicApi(
-        clientWith((request) async => jsonResponse({})),
-      );
+      final api = MusicApi(clientWith((request) async => jsonResponse({})));
       expect(await api.searchSuggest('任意'), isEmpty);
     });
   });

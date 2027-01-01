@@ -60,6 +60,7 @@ class _RecordingPlayer extends Fake implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     played.add((song: song, queue: queue));
     _currentSong = song;
@@ -249,7 +250,9 @@ void main() {
       final api = _detailApi(fail: true, requests: requests);
 
       await tester.pumpWidget(
-        MaterialApp(home: SongDetailPage(song: _kugouSong(), api: api)),
+        MaterialApp(
+          home: SongDetailPage(song: _kugouSong(), api: api),
+        ),
       );
       await tester.pumpAndSettle();
 

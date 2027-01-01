@@ -116,9 +116,7 @@ class _SimilarSongsPageState extends State<SimilarSongsPage> {
   void _openArtist(Song song) {
     if (song.source != SongSource.kugou) {
       Toast.info(
-        song.source == SongSource.local
-            ? '本地歌曲暂不支持查看歌手'
-            : '其他平台歌曲暂不支持查看歌手',
+        song.source == SongSource.local ? '本地歌曲暂不支持查看歌手' : '其他平台歌曲暂不支持查看歌手',
       );
       return;
     }
@@ -326,12 +324,11 @@ class _SimilarSongRow extends StatelessWidget {
         ),
       ),
       if (downloads != null)
-        SongSheetAction(
-          icon: downloads.isDownloaded(song)
-              ? Icons.download_done_rounded
-              : Icons.download_rounded,
-          title: downloads.isDownloaded(song) ? '已下载' : '下载',
-          onTap: () => downloads.download(song, player.downloadQuality),
+        buildSongDownloadAction(
+          context: context,
+          song: song,
+          downloads: downloads,
+          quality: player.downloadQuality,
         ),
     ];
   }
@@ -346,7 +343,8 @@ class _SimilarSongRow extends StatelessWidget {
       child: ListenableSelector<({bool active, bool playing})>(
         listenable: player.playbackTrackNotifier,
         selector: () {
-          final active = player.currentSong?.matchesPlaybackTrack(song) ?? false;
+          final active =
+              player.currentSong?.matchesPlaybackTrack(song) ?? false;
           return (active: active, playing: active && player.isPlaying);
         },
         child: artwork,

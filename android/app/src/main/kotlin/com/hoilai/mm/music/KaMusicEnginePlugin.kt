@@ -39,22 +39,16 @@ import com.hoilai.mm.music.widget.WidgetStateStore
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
 /**
@@ -62,7 +56,7 @@ import kotlin.math.max
  *
  * `AudioServiceActivity` 会复用同一个缓存的 `FlutterEngine`，关闭或重建
  * `MainActivity` 时后台音频播放仍继续运行。因此所有后台能力（音效、桌面歌词、
- * 超级歌词、车载蓝牙广播、桌面小部件、本地音乐查询与摘要计算）必须随引擎生命周期
+ * 超级歌词、车载蓝牙广播、桌面小部件、本地音乐查询与听歌识曲）必须随引擎生命周期
  * 存活并仅使用 `applicationContext`，避免 `MainActivity.onDestroy()` 注销通道
  * 或在重建竞争中覆盖新 Activity 的处理器；仅 `screen`、`deep_link` 与权限申请
  * 等窗口级交互通过 [ActivityAware] 动态挂载到当前 Activity。
@@ -84,7 +78,6 @@ internal class KaMusicEnginePlugin :
     private var keepScreenOn = false
 
     private var lyricsStateReceiverRegistered = false
-    private var downloadDigestChannel: MethodChannel? = null
     private var desktopLyricsChannel: MethodChannel? = null
     private var superLyricChannel: MethodChannel? = null
     private var screenChannel: MethodChannel? = null
@@ -95,6 +88,24 @@ internal class KaMusicEnginePlugin :
     private var deepLinkChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
     private var mediaSessionChannel: MethodChannel? = null
+    private var songRecognitionChannel: MethodChannel? = null
+    private var songRecognitionStreamChannel: EventChannel? = null
+    private var songRecognitionRecorder: SongRecognitionRecorder? = null
+
+    @Volatile
+    private var songRecognitionEventSink: EventChannel.EventSink? = null
+
+    @Volatile
+    private var songRecognitionSessionId: String? = null
+
+    private val songRecognitionPermissionLock = Any()
+    private val pendingSongRecognitionPermissionResults = mutableListOf<MethodChannel.Result>()
+
+    @Volatile
+    private var songRecognitionPermissionRequestInFlight = false
+
+    @Volatile
+    private var songRecognitionPermissionRequested = false
 
     @Volatile
     private var superLyricRegistered = false
@@ -118,16 +129,12 @@ internal class KaMusicEnginePlugin :
 
     private val localMusicExecutor = Executors.newSingleThreadExecutor()
     private val albumArtExecutor = Executors.newFixedThreadPool(3)
-    // 将后台下载落盘摘要（无超时）与点歌播放校验（带空闲超时）隔离到独立并发线程池：
-    // 避免共用串行 BackgroundTaskQueue 时大文件下载摘要阻塞 400ms 点歌校验。
-    private val digestBackgroundExecutor = Executors.newFixedThreadPool(2)
-    private val digestInteractiveExecutor = Executors.newCachedThreadPool()
-    private val digestTimeoutExecutor = Executors.newCachedThreadPool()
     private val missingAlbumArtIds: MutableSet<Long> =
         Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
     companion object {
         private const val REQUEST_READ_AUDIO = 1001
+        private const val REQUEST_SONG_RECOGNITION_AUDIO = 1002
         private const val TAG_SUPER_LYRIC = "SuperLyricPublisher"
         private const val TAG_BLUETOOTH_LYRICS = "BluetoothLyrics"
     }
@@ -175,69 +182,123 @@ internal class KaMusicEnginePlugin :
         isDetached = false
         val messenger = binding.binaryMessenger
 
-        // 摘要计算按是否带 idleTimeout 分流到独立并发线程池：主线程仅做参数校验并立即派发，
-        // 避免串行队列下后台下载摘要阻塞点歌 400ms 校验且空闲超时覆盖不到排队时间。
-        downloadDigestChannel = MethodChannel(
-            messenger,
-            "kgka_music_hl/download_digest"
-        ).apply {
-            setMethodCallHandler { call, result ->
-                if (call.method != "sha256") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val path: String?
-                val idleTimeoutMs: Long?
-                when (val raw = call.arguments) {
-                    is String -> {
-                        path = raw
-                        idleTimeoutMs = null
-                    }
-                    is Map<*, *> -> {
-                        path = raw["path"] as? String
-                        idleTimeoutMs = (raw["idleTimeoutMs"] as? Number)?.toLong()
-                    }
-                    else -> {
-                        path = null
-                        idleTimeoutMs = null
+        songRecognitionRecorder = SongRecognitionRecorder(
+            onChunk = { sessionId, pcm, rms ->
+                mainHandler.post {
+                    if (!isDetached &&
+                        (sessionId == null || songRecognitionSessionId == sessionId)
+                    ) {
+                        val event = mutableMapOf<String, Any>(
+                            "type" to "chunk",
+                            "pcm" to pcm,
+                            "rms" to rms
+                        )
+                        if (sessionId != null) event["sessionId"] = sessionId
+                        songRecognitionEventSink?.success(
+                            event
+                        )
                     }
                 }
-                if (path.isNullOrBlank()) {
-                    result.error("invalid_path", "Missing audio path", null)
-                    return@setMethodCallHandler
-                }
-                val executor = if (idleTimeoutMs != null && idleTimeoutMs > 0L) {
-                    digestInteractiveExecutor
-                } else {
-                    digestBackgroundExecutor
-                }
-                if (isDetached || executor.isShutdown) {
-                    result.error("digest_failed", "EngineDetached", null)
-                    return@setMethodCallHandler
-                }
-                try {
-                    executor.execute {
-                        val outcome = runCatching { computeFileSha256(path, idleTimeoutMs) }
-                        mainHandler.post {
-                            if (isDetached) return@post
-                            outcome.onSuccess { digest ->
-                                result.success(digest)
-                            }.onFailure { error ->
-                                when (error) {
-                                    is DigestIdleTimeoutException -> {
-                                        result.error("digest_timeout", error.message, null)
-                                    }
-                                    else -> {
-                                        result.error("digest_failed", error.javaClass.simpleName, null)
-                                    }
-                                }
-                            }
-                        }
+            },
+            onReadError = { sessionId, message ->
+                mainHandler.post {
+                    if (!isDetached &&
+                        (sessionId == null || songRecognitionSessionId == sessionId)
+                    ) {
+                        val event = mutableMapOf<String, Any>(
+                            "type" to "error",
+                            "code" to "READ_FAILED",
+                            "message" to message
+                        )
+                        if (sessionId != null) event["sessionId"] = sessionId
+                        songRecognitionEventSink?.success(
+                            event
+                        )
                     }
-                } catch (_: RejectedExecutionException) {
-                    result.error("digest_failed", "EngineDetached", null)
                 }
             }
+        )
+
+        songRecognitionChannel = MethodChannel(
+            messenger,
+            "com.hoilai.mm.music/song_recognition"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isSupported" -> result.success(true)
+                    "checkPermission" -> result.success(songRecognitionPermissionStatus())
+                    "requestPermission" -> requestSongRecognitionPermission(result)
+                    "start" -> {
+                        if (!hasSongRecognitionPermission()) {
+                            result.error(
+                                "PERMISSION_DENIED",
+                                "RECORD_AUDIO permission not granted",
+                                null
+                            )
+                            return@setMethodCallHandler
+                        }
+                        val recorder = songRecognitionRecorder
+                        if (recorder == null) {
+                            result.error("INIT_FAILED", "Recorder is unavailable", null)
+                            return@setMethodCallHandler
+                        }
+                        val sampleRate =
+                            call.argument<Number>("sampleRate")?.toInt() ?: SongRecognitionRecorder.SAMPLE_RATE
+                        val channels =
+                            call.argument<Number>("channels")?.toInt() ?: SongRecognitionRecorder.CHANNELS
+                        val sessionId = call.argument<String>("sessionId")
+                        songRecognitionSessionId = sessionId
+                        try {
+                            recorder.start(sampleRate, channels, sessionId)
+                            result.success(true)
+                        } catch (error: SongRecognitionRecorder.StartFailure) {
+                            if (songRecognitionSessionId == sessionId) {
+                                songRecognitionSessionId = null
+                            }
+                            result.error(error.code, error.message, null)
+                        } catch (error: SecurityException) {
+                            if (songRecognitionSessionId == sessionId) {
+                                songRecognitionSessionId = null
+                            }
+                            result.error("PERMISSION_DENIED", error.message, null)
+                        } catch (error: Throwable) {
+                            if (songRecognitionSessionId == sessionId) {
+                                songRecognitionSessionId = null
+                            }
+                            result.error("INIT_FAILED", error.message, null)
+                        }
+                    }
+                    "stop" -> {
+                        val sessionId = call.argument<String>("sessionId")
+                        songRecognitionRecorder?.stop(sessionId)
+                        if (sessionId == null || songRecognitionSessionId == sessionId) {
+                            songRecognitionSessionId = null
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        songRecognitionStreamChannel = EventChannel(
+            messenger,
+            "com.hoilai.mm.music/song_recognition_stream"
+        ).apply {
+            setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    songRecognitionEventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    songRecognitionEventSink = null
+                    val sessionId = (arguments as? Map<*, *>)?.get("sessionId") as? String
+                    songRecognitionRecorder?.stop(sessionId)
+                    if (sessionId == null || songRecognitionSessionId == sessionId) {
+                        songRecognitionSessionId = null
+                    }
+                }
+            })
         }
 
         deepLinkChannel = MethodChannel(
@@ -972,9 +1033,15 @@ internal class KaMusicEnginePlugin :
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         isDetached = true
         detachActivity(resolvePendingPermission = true)
+        songRecognitionEventSink = null
+        songRecognitionRecorder?.stop()
+        songRecognitionSessionId = null
+        songRecognitionRecorder = null
+        songRecognitionStreamChannel?.setStreamHandler(null)
+        songRecognitionStreamChannel = null
+        songRecognitionChannel?.setMethodCallHandler(null)
+        songRecognitionChannel = null
 
-        downloadDigestChannel?.setMethodCallHandler(null)
-        downloadDigestChannel = null
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
         BaseMusicWidgetProvider.onWidgetsPresenceChanged = null
@@ -1000,9 +1067,6 @@ internal class KaMusicEnginePlugin :
 
         localMusicExecutor.shutdownNow()
         albumArtExecutor.shutdownNow()
-        digestBackgroundExecutor.shutdownNow()
-        digestInteractiveExecutor.shutdownNow()
-        digestTimeoutExecutor.shutdownNow()
         synchronized(audioEffectsLock) {
             releaseEqualizer()
             releaseBassBoost()
@@ -1033,6 +1097,8 @@ internal class KaMusicEnginePlugin :
     }
 
     override fun onDetachedFromActivity() {
+        songRecognitionRecorder?.stop()
+        songRecognitionSessionId = null
         detachActivity(resolvePendingPermission = true)
     }
 
@@ -1071,6 +1137,7 @@ internal class KaMusicEnginePlugin :
         if (resolvePendingPermission) {
             pendingPermissionResult?.success(false)
             pendingPermissionResult = null
+            resolvePendingSongRecognitionPermissionRequests()
         }
     }
 
@@ -1096,6 +1163,14 @@ internal class KaMusicEnginePlugin :
         permissions: Array<out String>,
         grantResults: IntArray
     ): Boolean {
+        if (requestCode == REQUEST_SONG_RECOGNITION_AUDIO) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            completeSongRecognitionPermissionRequest(
+                if (granted) "granted" else songRecognitionPermissionStatusAfterRequest()
+            )
+            return true
+        }
         if (requestCode != REQUEST_READ_AUDIO) {
             return false
         }
@@ -1106,72 +1181,94 @@ internal class KaMusicEnginePlugin :
         return true
     }
 
-    private class DigestIdleTimeoutException(message: String) : Exception(message)
+    private fun hasSongRecognitionPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 
-    private fun computeFileSha256(path: String, idleTimeoutMs: Long?): ByteArray {
-        if (idleTimeoutMs == null || idleTimeoutMs <= 0L) {
-            val sha256 = MessageDigest.getInstance("SHA-256")
-            File(path).inputStream().use { input ->
-                val buffer = ByteArray(256 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    sha256.update(buffer, 0, count)
-                }
-            }
-            return sha256.digest()
+    private fun songRecognitionPermissionStatus(): String {
+        if (hasSongRecognitionPermission()) {
+            return "granted"
+        }
+        val activity = currentActivity ?: return "denied"
+        if (!songRecognitionPermissionRequested) {
+            return "denied"
+        }
+        return if (ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.RECORD_AUDIO
+            )
+        ) {
+            "denied"
+        } else {
+            "permanentlyDenied"
+        }
+    }
+
+    private fun songRecognitionPermissionStatusAfterRequest(): String {
+        val activity = currentActivity ?: return "denied"
+        return if (songRecognitionPermissionRequested &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.RECORD_AUDIO
+            )
+        ) {
+            "permanentlyDenied"
+        } else {
+            "denied"
+        }
+    }
+
+    private fun requestSongRecognitionPermission(result: MethodChannel.Result) {
+        if (hasSongRecognitionPermission()) {
+            result.success("granted")
+            return
         }
 
-        val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(idleTimeoutMs)
-        val lastProgressNanos = AtomicLong(System.nanoTime())
-        val done = CountDownLatch(1)
-        val digestRef = AtomicReference<ByteArray?>(null)
-        val errorRef = AtomicReference<Throwable?>(null)
-        val future = digestTimeoutExecutor.submit {
-            try {
-                val sha256 = MessageDigest.getInstance("SHA-256")
-                val bytes = ByteArray(256 * 1024)
-                val buffer = ByteBuffer.wrap(bytes)
-                FileInputStream(path).use { fis ->
-                    val channel = fis.channel
-                    while (true) {
-                        buffer.clear()
-                        val count = channel.read(buffer)
-                        lastProgressNanos.set(System.nanoTime())
-                        if (count < 0) break
-                        if (count > 0) {
-                            sha256.update(bytes, 0, count)
-                        }
-                    }
-                }
-                digestRef.set(sha256.digest())
-            } catch (t: Throwable) {
-                errorRef.set(t)
-            } finally {
-                done.countDown()
+        val activity = currentActivity
+        if (activity == null) {
+            result.success("denied")
+            return
+        }
+
+        var shouldRequest = false
+        synchronized(songRecognitionPermissionLock) {
+            pendingSongRecognitionPermissionResults += result
+            if (!songRecognitionPermissionRequestInFlight) {
+                songRecognitionPermissionRequestInFlight = true
+                songRecognitionPermissionRequested = true
+                shouldRequest = true
             }
+        }
+        if (!shouldRequest) {
+            return
         }
 
         try {
-            while (true) {
-                val remainingNanos = timeoutNanos - (System.nanoTime() - lastProgressNanos.get())
-                if (remainingNanos <= 0L) {
-                    future.cancel(true)
-                    throw DigestIdleTimeoutException("SHA-256 read idle timeout (${idleTimeoutMs}ms)")
-                }
-                if (done.await(remainingNanos, TimeUnit.NANOSECONDS)) {
-                    break
-                }
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQUEST_SONG_RECOGNITION_AUDIO
+            )
+        } catch (error: RuntimeException) {
+            completeSongRecognitionPermissionRequest("denied")
+        }
+    }
+
+    private fun completeSongRecognitionPermissionRequest(status: String) {
+        val results = synchronized(songRecognitionPermissionLock) {
+            songRecognitionPermissionRequestInFlight = false
+            pendingSongRecognitionPermissionResults.toList().also {
+                pendingSongRecognitionPermissionResults.clear()
             }
-        } catch (t: Throwable) {
-            future.cancel(true)
-            throw t
         }
-        errorRef.get()?.let { err ->
-            if (err is Exception) throw err
-            throw RuntimeException(err)
-        }
-        return digestRef.get() ?: throw IllegalStateException("Empty digest result")
+        results.forEach { it.success(status) }
+    }
+
+    private fun resolvePendingSongRecognitionPermissionRequests() {
+        completeSongRecognitionPermissionRequest("denied")
     }
 
     private fun readAudioPermission(): String {

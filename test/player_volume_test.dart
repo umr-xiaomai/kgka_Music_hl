@@ -8,11 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
+import 'package:kgka_music_hl/controllers/local_music_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/cover_service.dart';
-import 'package:kgka_music_hl/services/download_ownership.dart';
 import 'package:kgka_music_hl/services/download_recovery.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
@@ -105,10 +105,13 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
   final _FakeAudioPlayer audioPlayer = _FakeAudioPlayer();
 
   final sources = <String>[];
+  final publishedQueues = <List<Song>>[];
   final seeks = <Duration>[];
   Song? _loadedSong;
   @override
   Song? get loadedSong => _loadedSong;
+  @override
+  Song? publishedSong;
 
   @override
   Future<void> loadSong({
@@ -116,15 +119,21 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
     required String url,
     List<Song> queueSongs = const [],
     int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     sources.add(url);
     _loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
   }
 
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     await audioPlayer.play();
+    return audioPlayer.playing;
   }
+
+  @override
+  void cancelPendingPlay() {}
 
   @override
   Future<void> pause({bool userInitiated = true}) async {
@@ -145,7 +154,10 @@ class _FakeHandler extends Fake implements MusicAudioHandler {
     required List<Song> queueSongs,
     required int queueIndex,
     Song? currentSong,
-  }) async {}
+  }) async {
+    publishedQueues.add(queueSongs);
+    if (currentSong != null) publishedSong = currentSong;
+  }
 
   @override
   void attachTransportControls({
@@ -582,6 +594,163 @@ void main() {
     source: SongSource.local,
   );
 
+  group('批量队列编辑', () {
+    const c = Song(id: 'c', title: 'C', artist: '歌手', hash: 'HASH_C');
+    const d = Song(id: 'd', title: 'D', artist: '歌手', hash: 'HASH_D');
+    const e = Song(id: 'e', title: 'E', artist: '歌手', hash: 'HASH_E');
+    const x = Song(id: 'x', title: 'X', artist: '歌手', hash: 'HASH_X');
+    const y = Song(id: 'y', title: 'Y', artist: '歌手', hash: 'HASH_Y');
+    const otherB = Song(id: '2', title: 'B2', artist: '歌手', hash: 'hash_b');
+    late _FakeHandler handler;
+    late PlayerController p;
+
+    setUp(() async {
+      await isolatedStorage();
+      handler = _FakeHandler();
+      p = PlayerController(
+        _ConfigurableMusicApi(),
+        handler,
+        audioSessionProvider: () async => _FakeSession(),
+      );
+      addTearDown(p.dispose);
+      await p.settingsRestored;
+    });
+
+    test('暂停时按批发布，重复点播不移位，追加保留待播、进度和实际历史', () async {
+      const origin = QueueOrigin.playlist(id: 'test');
+      const source = [a, b, c];
+      await p.playSong(a, queue: source, origin: origin);
+      await p.playQueueAt(2);
+      expect(await p.addToQueue(x), isTrue);
+      const position = Duration(seconds: 12);
+      await p.seek(position);
+      await p.pause();
+      await expectSavedPosition(c, position);
+      final loads = handler.sources.length;
+      handler.publishedQueues.clear();
+      var notifications = 0;
+      p.addListener(() => notifications++);
+
+      expect(await p.playNextSongs([c, b, x, y, otherB]), 2);
+      expect(p.pendingSongs, [x, b, y]);
+      expect(p.queueOrigin, origin);
+      expect(notifications, 1);
+      expect(handler.publishedQueues.single, [a, b, c, x, b, y]);
+      expect(await p.addToQueue(otherB), isFalse);
+      expect(await p.playNextSongs([y, c]), 0);
+      expect(p.canAppendToQueue, isTrue);
+      expect(await p.appendToQueue([x, d, otherB, e, d, c, y, a]), 2);
+      expect(await p.appendSongToQueue(e), 0);
+      expect(p.queue, [a, b, c, d, e]);
+      expect(p.pendingSongs, [x, b, y]);
+      expect(p.queueOrigin, isNull);
+      expect(
+        await p.replaceQueueIfMatches(expectedQueue: source, newQueue: [a, c]),
+        isFalse,
+      );
+      expect(notifications, 2);
+      expect(handler.publishedQueues, hasLength(2));
+      expect(handler.publishedQueues.last, [a, b, c, x, b, y, d, e]);
+      expect(handler.sources, hasLength(loads));
+      expect(p.isPlaying, isFalse);
+      expect(handler.audioPlayer.playing, isFalse);
+      expect(p.position, position);
+      expect(p.currentSong, c);
+      await p.previous();
+      expect(p.currentSong, a);
+      for (final song in [c, x, b, y, d, e]) {
+        await p.next();
+        expect(handler.loadedSong, same(song));
+      }
+    });
+
+    test('临时曲播放中追加不改变当前步骤和来源锚点', () async {
+      await p.playSong(a, queue: [a, b]);
+      expect(await p.playNextSongs([x, y]), 2);
+      await p.next();
+      final loads = handler.sources.length;
+      expect(await p.appendToQueue([x, y, c, b]), 1);
+      expect(p.queue, [a, x, b, c]);
+      expect(p.currentIndex, 1);
+      expect(handler.publishedQueues.last, [a, x, y, b, c]);
+      expect(handler.sources, hasLength(loads));
+      expect(handler.audioPlayer.playing, isTrue);
+      for (final song in [y, b, c]) {
+        await p.next();
+        expect(handler.loadedSong, same(song));
+      }
+      expect(p.queue, [a, b, c]);
+    });
+
+    test('批量入队区分音源，旧曲目没有 hash 时仍沿用单曲身份匹配', () async {
+      const legacy = Song(id: 'b', title: '旧 B', artist: '歌手', hash: '');
+      const local = Song(
+        id: 'HASH_B',
+        title: '本地 B',
+        artist: '歌手',
+        hash: 'HASH_B',
+        source: SongSource.local,
+      );
+      await p.addToQueue(a);
+      expect(await p.playNextSongs([legacy, b, local, local]), 2);
+      expect(p.pendingSongs, [legacy, local]);
+      expect(await p.addToQueue(b), isFalse);
+      expect(await p.appendToQueue([b, local, c]), 1);
+      expect(p.queue, [a, c]);
+    });
+
+    test('随机轮次只补入新歌，不重抽已播曲目', () async {
+      p.playbackMode = PlaybackMode.shuffle;
+      await p.playSong(a, queue: [a, b]);
+      await p.next();
+      expect(p.currentSong, b);
+      expect(await p.appendSongToQueue(c), 1);
+      await p.next();
+      expect(p.currentSong, c);
+      await p.previous();
+      expect(p.currentSong, b);
+    });
+
+    test('私人 FM 禁用单曲和批量追加，仍允许临时点播', () async {
+      expect(await p.startPersonalFm(initialSongs: [a, b]), isTrue);
+      expect(p.canAppendToQueue, isFalse);
+      handler.publishedQueues.clear();
+      var notifications = 0;
+      p.addListener(() => notifications++);
+      expect(await p.appendToQueue([c, d]), 0);
+      expect(await p.appendSongToQueue(e), 0);
+      expect(notifications, 0);
+      expect(handler.publishedQueues, isEmpty);
+      expect(await p.playNextSongs([x, y]), 2);
+      expect(p.pendingSongs, [x, y]);
+      expect(p.queue, [a, b]);
+      expect(p.isPersonalFmActive, isTrue);
+    });
+
+    for (final playNext in [true, false]) {
+      test('空队列${playNext ? "插播" : "追加"}只选首曲，其余保序且不自动播放', () async {
+        var notifications = 0;
+        p.addListener(() => notifications++);
+        final enqueue = playNext ? p.playNextSongs : p.appendToQueue;
+        expect(await enqueue([]), 0);
+        expect(p.currentSong, isNull);
+        expect(notifications, 0);
+        expect(await enqueue([a, b, a, otherB, c]), 3);
+        expect(p.currentSong, a);
+        expect(p.queue, playNext ? [a] : [a, b, c]);
+        expect(p.pendingSongs, playNext ? [b, c] : isEmpty);
+        expect(notifications, 1);
+        expect(handler.publishedQueues.single, [a, b, c]);
+        expect(handler.sources, isEmpty);
+        expect(handler.audioPlayer.playing, isFalse);
+        await p.togglePlay();
+        expect(handler.loadedSong, same(a));
+        await p.next();
+        expect(handler.loadedSong, same(b));
+      });
+    }
+  });
+
   const platforms = [
     TargetPlatform.android,
     TargetPlatform.iOS,
@@ -731,6 +900,40 @@ void main() {
     }
   }
 
+  test('隐藏和恢复正在播放的本地文件不修改共用的来源列表及待播', () async {
+    final root = await isolatedStorage();
+    final music = await Directory('${root.path}/tracks').create();
+    await File('test/fixtures/lyrics.mp3').copy('${music.path}/test.mp3');
+    await File('${music.path}/test.lrc').writeAsString('[00:00.00]local');
+    final local = LocalMusicController(
+      desktopDefaultRootsOverride: [music.path],
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    addTearDown(local.dispose);
+    await local.initialized;
+    final song = local.songs.single;
+    final handler = _FakeHandler();
+    final p = PlayerController(
+      _ConfigurableMusicApi(),
+      handler,
+      audioSessionProvider: () async => _FakeSession(),
+    )..localMusic = local;
+    addTearDown(p.dispose);
+    await p.settingsRestored;
+    await p.playSong(song, queue: local.songs);
+    await waitForLocalLyrics(p);
+    await p.playNextSongs([a, b]);
+    expect(await local.hideTracks([song]), 1);
+    expect(local.songs, isEmpty);
+    expect(p.queue, [song]);
+    expect(p.pendingSongs, [a, b]);
+    expect(await local.unhideTrack(song.id), isTrue);
+    expect(p.queue, [song]);
+    expect(p.pendingSongs, [a, b]);
+    expect(handler.sources, [song.id]);
+    expect(handler.audioPlayer.playing, isTrue);
+  });
+
   test('macOS 正常播放跟随引擎时间，回调间隔和缓冲不额外推进歌词', () async {
     target(TargetPlatform.macOS);
     final h = _FakeHandler();
@@ -836,8 +1039,8 @@ void main() {
     expect(p.currentSong, a);
   });
 
-  for (final interrupt in ['none', 'pause', 'switch']) {
-    test('macOS 离线启动等唯一下载重新关联，尊重期间操作 $interrupt', () async {
+  for (final scenario in ['none', 'pause', 'switch', 'moved']) {
+    test('macOS 离线恢复下载，扫描期间遵守播放意图，移走的文件只读发现 $scenario', () async {
       target(TargetPlatform.macOS);
       final dir = await isolatedStorage();
       final folder = await Directory('${dir.path}/tracks').create();
@@ -856,16 +1059,14 @@ void main() {
             'quality': AudioQuality.standard.apiValue,
             'filePath': file.path,
             'playbackStamp': await service.downloadStamp(file.path),
-            'ownership': (await DownloadOwnership.capture(
-              file.path,
-              null,
-            )).toCache(),
           },
         ]),
       );
       await prefs.setString('playback.current_song', jsonEncode(a.toCache()));
       await prefs.setInt('playback.current_position', 45000);
-      final moved = await file.rename('${folder.path}/new.mp3');
+      final moved = scenario == 'moved'
+          ? await file.rename('${folder.path}/new.mp3')
+          : null;
       final handler = _FakeHandler();
       final api = _ConfigurableMusicApi()..offline = true;
       final downloads = _RestoringDownloads(service, api);
@@ -881,28 +1082,46 @@ void main() {
       await p.restoreQueueState();
       final prepare = p.prepareRestoredSong(autoPlay: true);
       await downloads.lookingUp.future;
-      if (interrupt == 'pause') await p.pause();
-      if (interrupt == 'switch') {
+      if (scenario == 'pause') await p.pause();
+      if (scenario == 'switch') {
         api.offline = false;
         await p.playSong(b);
       }
       service.release.complete();
       await scan;
       await prepare;
-      expect(downloads.entryFor(a)?.filePath, moved.path);
-      if (interrupt == 'switch') {
+      if (moved != null) {
+        expect(downloads.entryFor(a), isNull);
+        expect(handler.sources, isEmpty);
+        final local = downloads.downloadEntries.single;
+        expect(local.discovered, isTrue);
+        expect(local.filePath, moved.path);
+        await File('${folder.path}/new.lrc').writeAsString('[00:00.00]A');
+        await p.playSong(local.song);
+        expect(handler.sources, [moved.path]);
+        await waitForLocalLyrics(p);
+        return;
+      }
+      expect(downloads.entryFor(a)?.filePath, file.path);
+      if (scenario == 'switch') {
         expect(handler.loadedSong, b);
         expect(handler.seeks, isEmpty);
       } else {
-        expect(handler.sources, [moved.path]);
+        expect(handler.sources, [file.path]);
         expect(handler.seeks, [const Duration(seconds: 45)]);
-        expect(p.isPlaying, interrupt == 'none');
+        expect(p.isPlaying, scenario == 'none');
       }
     }, skip: !Platform.isMacOS);
   }
 
   for (final platform in platforms) {
-    for (final action in ['queue', 'pending', 'next', 'previous', 'completion']) {
+    for (final action in [
+      'queue',
+      'pending',
+      'next',
+      'previous',
+      'completion',
+    ]) {
       test('$platform 失联曲目 $action 保留选曲及持久化，自动播完才停下', () async {
         target(platform);
         await isolatedStorage();
@@ -964,7 +1183,9 @@ void main() {
         expect(saved.fromFile, isTrue);
         expect(progress, position);
         expect(saved.song?.hash, a.hash);
-        if (action == 'pending') expect(saved.navigation['pending'], isNotEmpty);
+        if (action == 'pending') {
+          expect(saved.navigation['pending'], isNotEmpty);
+        }
       });
     }
 
@@ -1109,8 +1330,11 @@ void main() {
   test('酷狗一次降档不影响同曲重播，手动重试恢复无损', () async {
     target(TargetPlatform.macOS);
     final api = _ConfigurableMusicApi()..failLossless = true;
-    final p = PlayerController(api, _FakeHandler(),
-      audioSessionProvider: () async => _FakeSession());
+    final p = PlayerController(
+      api,
+      _FakeHandler(),
+      audioSessionProvider: () async => _FakeSession(),
+    );
     addTearDown(p.dispose);
     await p.settingsRestored;
     expect(p.adaptiveQualityEnabled, isFalse);
@@ -1122,8 +1346,10 @@ void main() {
     expect(p.activeAudioQuality, AudioQuality.lossless);
     await p.playSong(a);
     expect(api.requestedQualities, [
-      AudioQuality.lossless, AudioQuality.high,
-      AudioQuality.lossless, AudioQuality.lossless,
+      AudioQuality.lossless,
+      AudioQuality.high,
+      AudioQuality.lossless,
+      AudioQuality.lossless,
     ]);
   });
 

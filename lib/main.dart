@@ -126,7 +126,11 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
     _downloads = DownloadController(_downloadService, _api);
     _auth = AuthController(_api, _cacheService);
     _localMusic = LocalMusicController(
-      downloads: !kIsWeb && Platform.isMacOS ? _downloads : null,
+      downloads:
+          !kIsWeb &&
+              (Platform.isMacOS || Platform.isWindows || Platform.isLinux)
+          ? _downloads
+          : null,
     );
     _player = PlayerController(_api, widget.audioHandler)
       ..downloadController = kIsWeb ? null : _downloads
@@ -403,8 +407,10 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    _theme.applyOrientations(AdaptiveLayout.isTablet(context));
     final desktop = AdaptiveLayout.isDesktop;
+    if (!desktop) {
+      _theme.applyOrientations(AdaptiveLayout.isTablet(context));
+    }
     return AnimatedBuilder(
       animation: _theme,
       builder: (context, _) {
@@ -421,33 +427,31 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           theme: _cachedLightTheme,
           darkTheme: _cachedDarkTheme,
           builder: (context, child) {
-            // 全局字体大小（保留系统无障碍缩放）。
-            final baseScale = MediaQuery.textScalerOf(context).scale(1.0);
-            final textScaler = TextScaler.linear(baseScale * _theme.fontScale);
             final background = _AppBackground(
               themeController: _theme,
               child: _SystemUiOverlay(child: child ?? const SizedBox.shrink()),
             );
-            return MediaQuery(
-              data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-              child: desktop
-                  ? AppShortcutScope(
-                      player: _player,
-                      navigatorKey: Toast.navigatorKey,
-                      onEscape: AppEvents.requestEscape,
-                      onOpenSearch: () {
-                        if (!_auth.isRestoring && _auth.isLoggedIn) {
-                          AppEvents.requestSearch('');
-                        }
-                      },
-                      onOpenSettings: () {
-                        if (!_auth.isRestoring && _auth.isLoggedIn) {
-                          AppEvents.requestOpenSettings();
-                        }
-                      },
-                      child: MacosWindowFrame(child: background),
-                    )
-                  : background,
+            final content = desktop
+                ? AppShortcutScope(
+                    player: _player,
+                    navigatorKey: Toast.navigatorKey,
+                    onEscape: AppEvents.requestEscape,
+                    onOpenSearch: () {
+                      if (!_auth.isRestoring && _auth.isLoggedIn) {
+                        AppEvents.requestSearch('');
+                      }
+                    },
+                    onOpenSettings: () {
+                      if (!_auth.isRestoring && _auth.isLoggedIn) {
+                        AppEvents.requestOpenSettings();
+                      }
+                    },
+                    child: MacosWindowFrame(child: background),
+                  )
+                : background;
+            return _FontScaleMediaQuery(
+              fontScale: _theme.fontScale,
+              child: content,
             );
           },
           home: ListenableSelector<bool>(
@@ -473,6 +477,30 @@ class _KaMusicAppState extends State<KaMusicApp> with WidgetsBindingObserver {
           ),
         );
       },
+    );
+  }
+}
+
+/// 仅在自定义字体缩放不为 1.0 时覆写 [MediaQueryData.textScaler]，
+/// 避免默认缩放下订阅整份 [MediaQuery] 导致桌面端缩放窗口时触发根级整树重建。
+class _FontScaleMediaQuery extends StatelessWidget {
+  const _FontScaleMediaQuery({required this.fontScale, required this.child});
+
+  final double fontScale;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if ((fontScale - 1.0).abs() < 0.0001) {
+      return child;
+    }
+    final media = MediaQuery.of(context);
+    final baseScale = media.textScaler.scale(1.0);
+    return MediaQuery(
+      data: media.copyWith(
+        textScaler: TextScaler.linear(baseScale * fontScale),
+      ),
+      child: child,
     );
   }
 }

@@ -106,11 +106,7 @@ void main() {
         closeTo(1.0, 1e-6),
         reason: '旧封面必须停在复位前的角度淡出',
       );
-      expect(
-        _angleOf(layers.last),
-        isNull,
-        reason: '新封面从 0 度淡入，不该带偏移',
-      );
+      expect(_angleOf(layers.last), isNull, reason: '新封面从 0 度淡入，不该带偏移');
     });
 
     testWidgets('过渡结束后旧层释放，不再构建', (tester) async {
@@ -122,11 +118,7 @@ void main() {
         outgoingWrapper: _rotator(1.0),
       );
 
-      expect(
-        _layers(tester).length,
-        1,
-        reason: '动画走完后旧图应释放，不占显存',
-      );
+      expect(_layers(tester).length, 1, reason: '动画走完后旧图应释放，不占显存');
     });
 
     testWidgets('同一首歌重建不触发过渡，也不套偏移', (tester) async {
@@ -137,11 +129,7 @@ void main() {
       await tester.pumpWidget(_host(song, outgoingWrapper: _rotator(1.0)));
       await tester.pump(const Duration(milliseconds: 17));
 
-      expect(
-        _layers(tester).length,
-        1,
-        reason: '同一首歌反复重建不应产生旧层',
-      );
+      expect(_layers(tester).length, 1, reason: '同一首歌反复重建不应产生旧层');
     });
   });
 
@@ -157,11 +145,7 @@ void main() {
         outgoingWrapper: _rotator(1.0),
       );
 
-      expect(
-        _layers(tester).length,
-        1,
-        reason: '功能关闭时即时切换，不留旧层也没有偏移可谈',
-      );
+      expect(_layers(tester).length, 1, reason: '功能关闭时即时切换，不留旧层也没有偏移可谈');
     });
   });
 

@@ -1,11 +1,13 @@
 name: Flutter Analyze & Build Check
 
-# 本地与 CI 共用依赖、分析、测试和 APK 验证。签名配置在测试成功后才读取。
+# 本地与 CI 共用依赖、分析、测试和 APK 验证。PR 只做 debug APK 验证，正式构建仅接受受控 Secret 注入。
 on:
   push:
-    # 只在主干上打包；其它分支交给 pull_request 触发，避免同一分支跑两遍。
+    # 主干和版本标签构建 release APK，其它分支交给 pull_request 验证。
     branches:
       - master
+    tags:
+      - 'v*'
   pull_request:
   workflow_dispatch:
 
@@ -19,9 +21,12 @@ permissions:
 
 jobs:
   verify:
-    name: analyze + release apk
+    name: analyze + APK check
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      release_signed: ${{ steps.signing.outputs.release_signed }}
+      apk: ${{ steps.pack.outputs.apk }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,57 +86,86 @@ jobs:
       - name: Check dependencies, analyze and test
         run: bash tool/check.sh
 
-      # release 签名：android/app/build.gradle.kts 从 android/key.properties 读取。
-      # 有 secrets 就写 key.properties 用正式证书签名；没有就留空，Gradle 会按
-      # build.gradle.kts 里的逻辑回退 debug 签名（仍然是 release 构建）。
-      #   ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
-      #   ANDROID_KEYSTORE_BASE64（可选，不给就用仓库里已跟踪的 buildKey.keystore）
+      - name: Test Android signing configuration with isolated inputs
+        run: bash tool/test_android_signing.sh
+
+      # 只有四项全空时才允许回退，部分配置必须报错。
       - name: Configure release signing
+        id: signing
         if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [[ -n "$STORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
-            if [[ -n "$KEYSTORE_B64" ]]; then
-              echo "$KEYSTORE_B64" | base64 -d > android/release.keystore
-              STORE_FILE="../release.keystore"
-            else
-              STORE_FILE="../buildKey.keystore"
-            fi
-            cat > android/key.properties <<EOF
-          storeFile=$STORE_FILE
-          storePassword=$STORE_PASSWORD
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          EOF
-            echo "已写入 android/key.properties，release 使用正式证书签名"
-          else
-            echo "::warning::未提供签名 secrets，release APK 将使用 debug 签名"
-          fi
+        run: bash tool/configure_android_signing.sh
 
-      # 没有正式签名时 Gradle 会回退到 ~/.android/debug.keystore，而 runner 每次都是
-      # 全新环境、debug keystore 每次随机生成 → 每次产出的 APK 签名都不同，覆盖安装会
-      # 报 INSTALL_FAILED_UPDATE_INCOMPATIBLE。这里把 debug keystore 缓存住，
-      # 让多次构建的签名保持一致。
+      # PR 与未配置签名的 release 构建共用缓存的 debug keystore，避免重复验证时签名不一致。
       - name: Cache stable debug keystore
+        if: steps.signing.outputs.release_signed != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
 
       - name: Build release APK
-        run: flutter build apk --release --no-pub
+        if: github.event_name != 'pull_request'
+        run: flutter build apk --release --no-pub ${{ steps.signing.outputs.release_signed == 'true' && '-PrequireReleaseSigning=true' || '' }}
 
       - name: Verify APK signature and application ID
+        if: github.event_name != 'pull_request'
+        env:
+          REQUIRE_RELEASE_SIGNING: ${{ steps.signing.outputs.release_signed }}
         run: bash tool/verify_apk.sh build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Upload release APK
+      - name: Name verified APK and generate SHA-256 checksum
+        id: pack
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          ver=$(awk '/^version:/ { print $2; exit }' pubspec.yaml)
+          test -n "$ver"
+          apk="kgmusic_android_v${ver}.apk"
+          cd build/app/outputs/flutter-apk
+          mv app-release.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Build debug APK for pull request
+        if: github.event_name == 'pull_request'
+        run: flutter build apk --debug --no-pub
+
+      - name: Upload release APK and checksum as Artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: kgka-music-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: ${{ steps.signing.outputs.release_signed == 'true' && 'kgka-music-release-apk' || 'kgka-music-debug-signed-apk' }}
+          path: |
+            build/app/outputs/flutter-apk/${{ steps.pack.outputs.apk }}
+            build/app/outputs/flutter-apk/${{ steps.pack.outputs.apk }}.sha256
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') && needs.verify.outputs.release_signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kgka-music-release-apk
+
+      - name: Create GitHub Release (on tag push)
+        uses: softprops/action-gh-release@v2
+        with:
+          name: KA Music ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            ${{ needs.verify.outputs.apk }}
+            ${{ needs.verify.outputs.apk }}.sha256
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

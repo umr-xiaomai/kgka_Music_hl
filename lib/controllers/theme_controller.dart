@@ -95,10 +95,10 @@ class ThemeController extends ChangeNotifier {
   Color get seedColor => _seedColor;
   ThemeMode get themeMode => _themeMode;
   String get themeModeLabel => switch (_themeMode) {
-        ThemeMode.system => '跟随系统',
-        ThemeMode.light => '浅色模式',
-        ThemeMode.dark => '深色模式',
-      };
+    ThemeMode.system => '跟随系统',
+    ThemeMode.light => '浅色模式',
+    ThemeMode.dark => '深色模式',
+  };
   bool get backgroundEnabled => _backgroundEnabled;
   String? get backgroundImagePath => _backgroundImagePath;
   double get backgroundOpacity => _backgroundOpacity;
@@ -169,7 +169,9 @@ class ThemeController extends ChangeNotifier {
         await prefs.setDouble(_playerBgBlurKey, _playerBackgroundBlur);
       } catch (error) {
         // 首帧前读取主题，迁移写入失败仍可使用这次读到的偏好。
-        debugPrint('[KA Music][theme] background blur migration failed: $error');
+        debugPrint(
+          '[KA Music][theme] background blur migration failed: $error',
+        );
       }
     }
     _coverCrossfadeEnabled = prefs.getBool(_coverCrossfadeEnabledKey) ?? true;
@@ -315,7 +317,8 @@ class ThemeController extends ChangeNotifier {
 
   static double _normalizePlayerBlur(double value) {
     final bounded = value.clamp(0.0, maxPlayerBackgroundBlur);
-    return (bounded / playerBackgroundBlurStep).round() * playerBackgroundBlurStep;
+    return (bounded / playerBackgroundBlurStep).round() *
+        playerBackgroundBlurStep;
   }
 
   Future<void> setPlayerBackgroundBlur(double blur) async {

@@ -25,10 +25,16 @@ class SourceSwapTimeoutException implements Exception {
   String toString() => '音源加载超时';
 }
 
+/// 音源加载成功时一起读取队列和已就绪的当前句。过期请求返回 null，保留上次发布。
+typedef MediaQueueResolver =
+    ({List<Song> songs, int index, LyricLine? lyric})? Function();
+
 class MusicAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
-  MusicAudioHandler({AudioPlayer? player, this.sourceLoadTimeout = defaultSourceLoadTimeout})
-    : audioPlayer = player ?? AudioPlayer(handleInterruptions: false) {
+  MusicAudioHandler({
+    AudioPlayer? player,
+    this.sourceLoadTimeout = defaultSourceLoadTimeout,
+  }) : audioPlayer = player ?? AudioPlayer(handleInterruptions: false) {
     // 注意：不能使用 .map(...).pipe(playbackState)。pipe 内部是常驻
     // addStream，期间任何外部 playbackState.add()（如 refreshMediaControls）
     // 都会抛 "Bad state: You cannot add items while items are being added
@@ -383,7 +389,9 @@ class MusicAudioHandler extends BaseAudioHandler
     Map<String, dynamic>? extras,
   ]) async {
     final song = _currentSong;
-    if (name == _favoriteActionName && song != null && song.source == SongSource.kugou) {
+    if (name == _favoriteActionName &&
+        song != null &&
+        song.source == SongSource.kugou) {
       await _onFavorite?.call(song);
     }
     return null;
@@ -417,8 +425,7 @@ class MusicAudioHandler extends BaseAudioHandler
   /// 音源用 [defaultNetworkSourceLoadTimeout]，本地音源用 [sourceLoadTimeout]。
   Duration _loadTimeoutFor(String url) {
     if (sourceLoadTimeout != defaultSourceLoadTimeout) return sourceLoadTimeout;
-    final isNetwork =
-        url.startsWith('http://') || url.startsWith('https://');
+    final isNetwork = url.startsWith('http://') || url.startsWith('https://');
     return isNetwork ? defaultNetworkSourceLoadTimeout : sourceLoadTimeout;
   }
 
@@ -428,22 +435,38 @@ class MusicAudioHandler extends BaseAudioHandler
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     await _swapAudioSource(url);
-    // 音源真正切换成功后才发布系统媒体信息与更新「已加载歌曲」：
-    // 若切源失败，保留上一首媒体状态，避免通知栏展示未加载成功的新曲目。
-    _currentSong = song;
-    _queueIndex = queueIndex < 0 ? 0 : queueIndex;
+    // 暂停换档期间可能刚收到播放命令。新音源从装入时重新等待完整窗口，
+    // 不借用旧音源的播放时间，也不重复调用引擎 play。
+    _restartStabilityWindow();
+    // 已完成的原生切换决定进度归属。过期请求即使换源成功，也不能改写系统会话。
     _sourceSong = song;
-    final currentItem = _mediaItemFor(song);
+    final media = queueOnLoaded == null
+        ? (songs: queueSongs, index: queueIndex, lyric: null)
+        : queueOnLoaded();
+    if (media == null) return;
 
-    if (queueSongs.isNotEmpty) {
-      _publishMediaQueueIfChanged(queueSongs);
+    _currentSong = song;
+    _queueIndex = media.index < 0 ? 0 : media.index;
+    if (media.songs.isNotEmpty) {
+      _publishMediaQueueIfChanged(media.songs);
     }
-    mediaItem.add(currentItem);
+    final line = media.lyric;
+    if (line == null || line.text.isEmpty) {
+      mediaItem.add(_mediaItemFor(song));
+    } else {
+      updateLyricMetadata(
+        lyricText: line.text,
+        translationText: line.translation,
+        romanizationText: line.romanization,
+      );
+    }
     refreshMediaControls();
+    _syncQueueIndex();
   }
 
   /// 切换音源，并且保证不会无限期挂起。
@@ -585,15 +608,8 @@ class MusicAudioHandler extends BaseAudioHandler
     this.queue.add(queue);
   }
 
-  Future<void> setSongQueue({
-    required List<Song> queueSongs,
-    required int queueIndex,
-    Song? currentSong,
-  }) async {
-    if (currentSong != null) _currentSong = currentSong;
-    _queueIndex = queueIndex < 0 ? 0 : queueIndex;
-    _publishMediaQueueIfChanged(queueSongs, force: true);
-    // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
+  // 暂停编辑或同曲换源时，可能没有后续引擎事件或收藏控件刷新。
+  void _syncQueueIndex() {
     final state = playbackState.value;
     if (state.queueIndex != _queueIndex) {
       _lastEmittedQueueIndex = _queueIndex;
@@ -604,6 +620,17 @@ class MusicAudioHandler extends BaseAudioHandler
         ),
       );
     }
+  }
+
+  Future<void> setSongQueue({
+    required List<Song> queueSongs,
+    required int queueIndex,
+    Song? currentSong,
+  }) async {
+    if (currentSong != null) _currentSong = currentSong;
+    _queueIndex = queueIndex < 0 ? 0 : queueIndex;
+    _publishMediaQueueIfChanged(queueSongs, force: true);
+    _syncQueueIndex();
     if (currentSong != null) {
       final previous = mediaItem.value;
       final sameSong =
@@ -693,6 +720,31 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   int _playSessionId = 0;
+  Timer? _stabilityTimer;
+  Completer<void>? _stabilityWindow;
+
+  void _restartStabilityWindow() {
+    if (_stabilityWindow == null) return;
+    // iOS 会话激活期间可能短暂回落，其他平台沿用较短的起播检查。
+    final delay = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
+        ? const Duration(milliseconds: 500)
+        : const Duration(milliseconds: 50);
+    _stabilityTimer?.cancel();
+    _stabilityTimer = Timer(delay, _finishStabilityWindow);
+  }
+
+  void _finishStabilityWindow() {
+    _stabilityTimer = null;
+    _stabilityWindow?.complete();
+    _stabilityWindow = null;
+  }
+
+  /// 撤销等待闸门、重试或等待稳定的起播，不暂停已经播放的引擎。
+  void cancelPendingPlay() {
+    _playSessionId++;
+    _stabilityTimer?.cancel();
+    _finishStabilityWindow();
+  }
 
   /// 唯一播放入口。
   ///
@@ -715,12 +767,13 @@ class MusicAudioHandler extends BaseAudioHandler
   ///
   /// 用户意图（解锁断连挂起等）已在 controller 的公开入口处理，
   /// 这里只过闸门与执行起播。
-  Future<void> playInternal(PlayOrigin origin) async {
-    await _play(origin, internal: true);
-  }
+  /// 仅本次请求通过稳定窗口才返回 true。被新请求取代时，引擎可能仍在播放。
+  Future<bool> playInternal(PlayOrigin origin) => _play(origin, internal: true);
 
-  Future<void> _play(PlayOrigin origin, {required bool internal}) async {
+  Future<bool> _play(PlayOrigin origin, {required bool internal}) async {
+    final beforeGate = _playSessionId;
     await _gateReady?.call();
+    if (beforeGate != _playSessionId) return false;
     final gate = _gateDecide;
     if (gate != null) {
       final decision = gate(origin);
@@ -728,16 +781,21 @@ class MusicAudioHandler extends BaseAudioHandler
         debugPrint(
           '[KA Music][gate] handler.play(${origin.name}) -> ${decision.name}',
         );
-        return;
+        return false;
       }
     }
     // 未载入的首曲或失败后重试交给控制器重新取源，不能启动上一首。
     if (!internal && origin == PlayOrigin.systemMedia) {
       final preparation = _prepareSystemPlay?.call();
-      if (preparation != null) return preparation;
+      if (preparation != null) {
+        // 重试由控制器重新加载并单独确认起播。
+        await preparation;
+        return false;
+      }
     }
     if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
-    final sessionId = ++_playSessionId;
+    cancelPendingPlay();
+    final sessionId = _playSessionId;
     Object? lastError;
 
     // audio_session 在 macOS 上无原生 AVAudioSession 实现，仅移动端激活会话。
@@ -751,14 +809,14 @@ class MusicAudioHandler extends BaseAudioHandler
     // 会把这种情况误判为自动播放成功，而用户再点一次就能播放。
     // 在这里确认播放状态能短暂保持；若首次回落，重新激活会话并重试。
     for (var attempt = 0; attempt < 3; attempt++) {
-      if (sessionId != _playSessionId) return;
+      if (sessionId != _playSessionId) return false;
       if (attempt > 0) {
         final retryGate = _gateDecide;
         if (retryGate != null && retryGate(origin) != PlayDecision.allow) {
           debugPrint(
             '[KA Music][gate] handler.play retry(${origin.name}) aborted by gate',
           );
-          return;
+          return false;
         }
       }
       try {
@@ -775,14 +833,14 @@ class MusicAudioHandler extends BaseAudioHandler
               '[KA Music][playback] audio session setActive failed: $e',
             );
           }
-          if (sessionId != _playSessionId) return;
+          if (sessionId != _playSessionId) return false;
           final afterSessionGate = _gateDecide;
           if (afterSessionGate != null &&
               afterSessionGate(origin) != PlayDecision.allow) {
-            return;
+            return false;
           }
         }
-        if (sessionId != _playSessionId) return;
+        if (sessionId != _playSessionId) return false;
 
         final playback = audioPlayer.play();
         await Future.any<void>([
@@ -796,17 +854,12 @@ class MusicAudioHandler extends BaseAudioHandler
           }),
         ]).timeout(const Duration(seconds: 3));
 
-        if (sessionId != _playSessionId) return;
+        if (sessionId != _playSessionId) return false;
 
-        // iOS 首次设置音源后，playing 在 play() 后可能短暂为 true 随后因
-        // 音频会话激活未稳定而回落，保留 500ms 稳定窗口；其他平台缩短至 50ms，
-        // 既避免切歌白等 500ms，也保留起播瞬间被暂停/中断的拦截窗口。
-        final stabilityDelay =
-            !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
-            ? const Duration(milliseconds: 500)
-            : const Duration(milliseconds: 50);
-        await Future<void>.delayed(stabilityDelay);
-        if (sessionId != _playSessionId) return;
+        final window = _stabilityWindow = Completer<void>();
+        _restartStabilityWindow();
+        await window.future;
+        if (sessionId != _playSessionId) return false;
 
         if (audioPlayer.playing) {
           // 系统请求必须先通过路由和焦点检查。只有本次播放稳定且未被
@@ -817,32 +870,31 @@ class MusicAudioHandler extends BaseAudioHandler
           debugPrint(
             '[KA Music][playback] start-attempt=${attempt + 1} stable',
           );
-          return;
+          return true;
         }
         lastError = StateError('播放启动后立即停止');
       } catch (error) {
-        if (sessionId != _playSessionId) return;
+        if (sessionId != _playSessionId) return false;
         lastError = error;
         debugPrint(
           '[KA Music][playback] start-attempt=${attempt + 1} failed: $error',
         );
       }
 
-      if (sessionId != _playSessionId) return;
+      if (sessionId != _playSessionId) return false;
       if (attempt < 2) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
     }
 
-    if (sessionId == _playSessionId) {
-      throw StateError('无法自动开始播放：${lastError ?? '未知错误'}');
-    }
+    if (sessionId != _playSessionId) return false;
+    throw StateError('无法自动开始播放：${lastError ?? '未知错误'}');
   }
 
   @override
   Future<void> pause({bool userInitiated = true}) async {
     if (userInitiated) _onPause?.call();
-    _playSessionId++;
+    cancelPendingPlay();
     await audioPlayer.pause();
   }
 
@@ -874,11 +926,12 @@ class MusicAudioHandler extends BaseAudioHandler
   @override
   Future<void> stop() async {
     _onPause?.call();
-    _playSessionId++;
+    cancelPendingPlay();
     await audioPlayer.stop();
   }
 
   Future<void> close() async {
+    cancelPendingPlay();
     if (identical(_activeAndroidMediaSessionHandler, this)) {
       _activeAndroidMediaSessionHandler = null;
       try {

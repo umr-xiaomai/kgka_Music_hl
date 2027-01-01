@@ -22,6 +22,19 @@ fun hasReleaseSigning(): Boolean = keystorePropertiesFile.exists() &&
     !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
     !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
 
+val releaseStoreFile = if (hasReleaseSigning()) {
+    rootProject.file(keystoreProperties.getProperty("storeFile"))
+} else {
+    null
+}
+val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning")
+    .orNull.equals("true", ignoreCase = true)
+if (requireReleaseSigning && releaseStoreFile?.isFile != true) {
+    throw GradleException(
+        "Release signing is required (-PrequireReleaseSigning=true) but signing configuration is incomplete or keystore file is missing."
+    )
+}
+
 android {
     namespace = "com.hoilai.mm.music"
     compileSdk = 37
@@ -34,8 +47,8 @@ android {
 
     signingConfigs {
         create("release") {
-            if (hasReleaseSigning()) {
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+            if (releaseStoreFile != null) {
+                storeFile = releaseStoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -68,8 +81,8 @@ android {
     buildTypes {
         release {
             // key.properties 填好后，命令行与 Android Studio 打包统一使用 release 正式签名；
-            // 未配置完整信息时回退 debug 签名，保证开发期构建不被阻塞。
-            if (hasReleaseSigning()) {
+            // 仅在未强制正式签名且配置不完整时回退 debug 签名。
+            if (releaseStoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
                 println("Warning: android/key.properties 未配置完整签名信息，release 构建将回退使用 debug 签名。")

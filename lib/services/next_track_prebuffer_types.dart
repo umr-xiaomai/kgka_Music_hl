@@ -161,8 +161,8 @@ int computePrebufferTargetBytes({
     AudioQuality.high => 96 * 1024,
     AudioQuality.lossless => 128 * 1024,
   };
-  final rawBytes = ((kbps * 1000.0 / 8.0) * targetSeconds).round() +
-      headerAllowance;
+  final rawBytes =
+      ((kbps * 1000.0 / 8.0) * targetSeconds).round() + headerAllowance;
 
   final (int minBytes, int maxBytes) = switch ((quality, isMobile)) {
     (AudioQuality.standard, true) => (128 * 1024, 224 * 1024),

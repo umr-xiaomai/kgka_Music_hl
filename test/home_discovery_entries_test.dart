@@ -14,6 +14,7 @@ import 'package:kgka_music_hl/ui/pages/home_page.dart';
 import 'package:kgka_music_hl/ui/pages/playlist_plaza_page.dart';
 import 'package:kgka_music_hl/ui/pages/scene_music_page.dart';
 import 'package:kgka_music_hl/ui/pages/singer_list_page.dart';
+import 'package:kgka_music_hl/ui/widgets/retryable_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeDownloads extends Fake implements DownloadController {}
@@ -67,6 +68,7 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     playedSongs.add(song);
   }
@@ -88,12 +90,7 @@ class _HomeApi extends Fake implements MusicApi {
     int categoryId = 0,
     int page = 1,
   }) async => const [
-    PlaylistSummary(
-      id: 'pl-1',
-      title: '推荐歌单甲',
-      subtitle: '创建者',
-      songCount: 12,
-    ),
+    PlaylistSummary(id: 'pl-1', title: '推荐歌单甲', subtitle: '创建者', songCount: 12),
   ];
 
   @override
@@ -103,35 +100,34 @@ class _HomeApi extends Fake implements MusicApi {
   }) async => const [];
 
   @override
-  Future<List<Song>> topSongs({int type = 21608, int page = 1}) async =>
-      const [
-        Song(
-          id: 's1',
-          title: '新歌甲',
-          artist: '歌手甲',
-          hash: 'HASH_1',
-          artists: [
-            ArtistRef(
-              id: '100',
-              name: '歌手甲',
-              avatarUrl: 'http://singerimg.kugou.com/uploadpic/softhead/480/a.jpg',
-            ),
-          ],
+  Future<List<Song>> topSongs({int type = 21608, int page = 1}) async => const [
+    Song(
+      id: 's1',
+      title: '新歌甲',
+      artist: '歌手甲',
+      hash: 'HASH_1',
+      artists: [
+        ArtistRef(
+          id: '100',
+          name: '歌手甲',
+          avatarUrl: 'http://singerimg.kugou.com/uploadpic/softhead/480/a.jpg',
         ),
-        Song(
-          id: 's2',
-          title: '新歌乙',
-          artist: '歌手乙',
-          hash: 'HASH_2',
-          artists: [
-            ArtistRef(
-              id: '200',
-              name: '歌手乙',
-              avatarUrl: 'http://singerimg.kugou.com/uploadpic/softhead/480/b.jpg',
-            ),
-          ],
+      ],
+    ),
+    Song(
+      id: 's2',
+      title: '新歌乙',
+      artist: '歌手乙',
+      hash: 'HASH_2',
+      artists: [
+        ArtistRef(
+          id: '200',
+          name: '歌手乙',
+          avatarUrl: 'http://singerimg.kugou.com/uploadpic/softhead/480/b.jpg',
         ),
-      ];
+      ],
+    ),
+  ];
 
   @override
   Future<List<TopAlbumItem>> topAlbums({
@@ -388,4 +384,114 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));
   });
+
+  testWidgets('场景音乐卡片使用 184×120 横版海报、优先 bgPic 且不设 cacheHeight', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = null;
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _ScenePosterHomeApi();
+    final cache = CacheService();
+    final auth = AuthController(api, cache)..isRestoring = false;
+    final theme = ThemeController();
+    final player = _HomePlayer();
+    addTearDown(auth.dispose);
+    addTearDown(theme.dispose);
+    addTearDown(player.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomePage(
+            api: api,
+            auth: auth,
+            player: player,
+            cache: cache,
+            theme: theme,
+            downloads: _FakeDownloads(),
+            localMusic: _FakeLocalMusic(),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(tester.takeException(), isNull);
+
+    final sceneImages = tester
+        .widgetList<RetryableNetworkImage>(find.byType(RetryableNetworkImage))
+        .where(
+          (image) =>
+              image.url.contains('scene_bg.jpg') ||
+              image.url.contains('scene_icon.png') ||
+              image.url.contains('scene_fallback_pic.jpg'),
+        )
+        .toList();
+
+    expect(sceneImages, hasLength(2));
+
+    // 模块一同时有 pic 和 bgPic：优先渲染 bgPic。
+    final bgPoster = sceneImages.firstWhere(
+      (image) =>
+          image.url == 'http://mobileservice.bssdl.kugou.com/scene_bg.jpg',
+    );
+    expect(bgPoster.width, closeTo(184, 0.1));
+    expect(bgPoster.height, closeTo(120, 0.1));
+    expect(bgPoster.fit, BoxFit.cover);
+    expect(bgPoster.cacheWidth, 368);
+    expect(bgPoster.cacheHeight, isNull);
+
+    // 模块二只有 pic：回退渲染 pic，同样保持 184×120 且省略 cacheHeight。
+    final fallbackPoster = sceneImages.firstWhere(
+      (image) =>
+          image.url ==
+          'http://mobileservice.bssdl.kugou.com/scene_fallback_pic.jpg',
+    );
+    expect(fallbackPoster.width, closeTo(184, 0.1));
+    expect(fallbackPoster.height, closeTo(120, 0.1));
+    expect(fallbackPoster.fit, BoxFit.cover);
+    expect(fallbackPoster.cacheWidth, 368);
+    expect(fallbackPoster.cacheHeight, isNull);
+
+    // 模块三无图：使用兜底渐变 + 图标且尺寸为 184×120。
+    expect(find.byIcon(Icons.wb_twilight_rounded), findsWidgets);
+    final bgPosterSize = tester.getSize(find.byWidget(bgPoster));
+    expect(bgPosterSize.width, closeTo(184, 0.1));
+    expect(bgPosterSize.height, closeTo(120, 0.1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+  });
+}
+
+class _ScenePosterHomeApi extends _HomeApi {
+  @override
+  Future<List<SceneModule>> sceneModules() async => const [
+    SceneModule(
+      id: '595',
+      label: '催眠/纯音/雨声',
+      title: '助眠专区',
+      pic: 'http://mobileservice.bssdl.kugou.com/scene_icon.png',
+      bgPic: 'http://mobileservice.bssdl.kugou.com/scene_bg.jpg',
+      tags: [SceneTag(tagId: '42907', name: '快速入睡')],
+    ),
+    SceneModule(
+      id: '601',
+      label: '治愈/安静/抒情',
+      title: '心情专区',
+      pic: 'http://mobileservice.bssdl.kugou.com/scene_fallback_pic.jpg',
+      tags: [SceneTag(tagId: '42908', name: '治愈')],
+    ),
+    SceneModule(
+      id: '675',
+      label: 'DJ/流行/嗨歌',
+      title: '派对现场',
+      tags: [SceneTag(tagId: '42903', name: 'DJ')],
+    ),
+  ];
 }

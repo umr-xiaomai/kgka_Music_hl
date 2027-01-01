@@ -38,7 +38,8 @@ class FolderFilter {
     if (normalizedFolder == null) return false;
     final parent = parentFolderOf(filePath);
     if (parent == null) return false;
-    return parent == normalizedFolder || parent.startsWith('$normalizedFolder/');
+    return parent == normalizedFolder ||
+        parent.startsWith('$normalizedFolder/');
   }
 
   /// 过滤掉位于 [excludedFolders] 目录（含子目录）下的歌曲。
@@ -68,13 +69,14 @@ class FolderFilter {
       if (parent == null) continue;
       counts[parent] = (counts[parent] ?? 0) + 1;
     }
-    final result = counts.entries
-        .map((entry) => (folder: entry.key, count: entry.value))
-        .toList()
-      ..sort((a, b) {
-        final byCount = b.count.compareTo(a.count);
-        return byCount != 0 ? byCount : a.folder.compareTo(b.folder);
-      });
+    final result =
+        counts.entries
+            .map((entry) => (folder: entry.key, count: entry.value))
+            .toList()
+          ..sort((a, b) {
+            final byCount = b.count.compareTo(a.count);
+            return byCount != 0 ? byCount : a.folder.compareTo(b.folder);
+          });
     return result;
   }
 }

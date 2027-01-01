@@ -6,40 +6,62 @@ import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
 import 'http_client_factory.dart';
+import 'json_codec_offload.dart';
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.statusCode});
+  ApiException(this.message, {this.statusCode, this.isTimeout = false});
 
   final String message;
   final int? statusCode;
+  final bool isTimeout;
 
   @override
   String toString() => 'ApiException($statusCode): $message';
 }
 
 class ApiClient {
+  static const Duration defaultNonIdempotentWriteTimeout = Duration(
+    seconds: 75,
+  );
+
   ApiClient({
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 15),
+    this.nonIdempotentWriteTimeout = defaultNonIdempotentWriteTimeout,
   }) : _client = client ?? createDefaultHttpClient();
 
   static final Random _retryJitter = Random();
 
   final Duration requestTimeout;
+  final Duration nonIdempotentWriteTimeout;
 
   final http.Client _client;
   String? token;
   String? t1;
   String? sessionId;
+
+  /// Optional cookie value for endpoints that explicitly require it.
+  ///
+  /// It is never included in logs or exception text.
+  String? cookie;
+  String? _sessionOrigin;
   int _sessionGeneration = 0;
   int get sessionGeneration => _sessionGeneration;
 
-  void replaceSession({String? token, String? t1, String? sessionId}) {
+  void replaceSession({
+    String? token,
+    String? t1,
+    String? sessionId,
+    String? cookie,
+  }) {
     _sessionGeneration++;
     this.token = token;
     this.t1 = t1;
-    this.sessionId =
-        (sessionId != null && sessionId.isNotEmpty) ? sessionId : null;
+    this.sessionId = (sessionId != null && sessionId.isNotEmpty)
+        ? sessionId
+        : null;
+    this.cookie = (cookie != null && cookie.isNotEmpty) ? cookie : null;
+    _sessionOrigin = _hasSessionCredentials ? _currentApiOrigin : null;
   }
 
   void clearSession() => replaceSession();
@@ -53,30 +75,36 @@ class ApiClient {
     Duration? timeout,
   }) {
     final abort = Completer<void>();
-    final request = http.AbortableRequest(
-      method,
-      uri,
-      abortTrigger: abort.future,
-    )..headers.addAll(headers);
+    final request =
+        http.AbortableRequest(method, uri, abortTrigger: abort.future)
+          ..followRedirects = false
+          ..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);
-    return _client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(
-          timeout ?? requestTimeout,
-          onTimeout: () {
-            abort.complete();
-            throw ApiException('请求超时，请检查网络后重试');
-          },
-        );
+    final response = _client.send(request).then(http.Response.fromStream);
+    return response.timeout(
+      timeout ?? requestTimeout,
+      onTimeout: () {
+        if (!abort.isCompleted) abort.complete();
+        throw ApiException('请求超时，请检查网络后重试', isTimeout: true);
+      },
+    );
   }
 
   Future<http.Response> _get(Uri uri, {required Map<String, String> headers}) =>
       _request('GET', uri, headers: headers);
 
   Future<dynamic> get(String path, [Map<String, Object?> query = const {}]) {
+    final uri = AppConfig.apiUri(path, query);
     return _sendWithRetry(
-      () => _get(AppConfig.apiUri(path, query), headers: _headers),
+      () => _get(
+        uri,
+        headers: _headersFor(
+          token: token,
+          t1: t1,
+          sessionId: sessionId,
+          targetUri: uri,
+        ),
+      ),
     );
   }
 
@@ -88,10 +116,14 @@ class ApiClient {
     String? t1,
     String? sessionId,
   }) {
-    final headers = _headersFor(token: token, t1: t1, sessionId: sessionId);
-    return _sendCandidate(
-      () => _get(AppConfig.apiUri(path, query), headers: headers),
+    final uri = AppConfig.apiUri(path, query);
+    final headers = _headersFor(
+      token: token,
+      t1: t1,
+      sessionId: sessionId,
+      targetUri: uri,
     );
+    return _sendCandidate(() => _get(uri, headers: headers));
   }
 
   /// 直接请求外部 URI（不经过 AppConfig.apiUri），返回原始 JSON。
@@ -123,8 +155,17 @@ class ApiClient {
     String path, [
     Map<String, Object?> query = const {},
   ]) {
+    final uri = AppConfig.apiUri(path, query);
     return _sendWithRetry(
-      () => _get(AppConfig.apiUri(path, query), headers: _headers),
+      () => _get(
+        uri,
+        headers: _headersFor(
+          token: token,
+          t1: t1,
+          sessionId: sessionId,
+          targetUri: uri,
+        ),
+      ),
       unwrap: false,
     );
   }
@@ -135,11 +176,17 @@ class ApiClient {
     Map<String, Object?>? body,
     Duration? timeout,
   }) {
+    final uri = AppConfig.apiUri(path, query);
     return _sendWithRetry(
       () => _request(
         'POST',
-        AppConfig.apiUri(path, query),
-        headers: _headers,
+        uri,
+        headers: _headersFor(
+          token: token,
+          t1: t1,
+          sessionId: sessionId,
+          targetUri: uri,
+        ),
         body: body,
         timeout: timeout,
       ),
@@ -156,15 +203,16 @@ class ApiClient {
     String? sessionId,
     Duration? timeout,
   }) {
-    final headers = _headersFor(token: token, t1: t1, sessionId: sessionId);
+    final uri = AppConfig.apiUri(path, query);
+    final headers = _headersFor(
+      token: token,
+      t1: t1,
+      sessionId: sessionId,
+      targetUri: uri,
+    );
     return _sendCandidate(
-      () => _request(
-        'POST',
-        AppConfig.apiUri(path, query),
-        headers: headers,
-        body: body,
-        timeout: timeout,
-      ),
+      () =>
+          _request('POST', uri, headers: headers, body: body, timeout: timeout),
     );
   }
 
@@ -178,39 +226,173 @@ class ApiClient {
     bool retry = true,
     Duration? timeout,
   }) {
+    final uri = AppConfig.apiUri(path, query);
     return _sendWithRetry(
-      // 歌单写入没有幂等键且未传 timeout 时，保持一次提交并等待服务端结果；
-      // 显式传 timeout 的非重试请求（如听歌时长上报）按上限快速失败。
-      () => (retry || timeout != null)
-          ? _request(
-              'POST',
-              AppConfig.apiUri(path, query),
-              headers: _headers,
-              body: body,
-              timeout: timeout,
-            )
-          : _client.post(
-              AppConfig.apiUri(path, query),
-              headers: _headers,
-              body: body == null ? null : jsonEncode(body),
-            ),
+      // 非重试写请求（如歌单写入）禁用自动重试，同时强制施加硬超时上限（默认 75s），
+      // 防止半开 TCP 或丢包导致请求永久挂起；显式传 timeout（如听歌时长上报）按调用方上限执行。
+      () => _request(
+        'POST',
+        uri,
+        headers: _headersFor(
+          token: token,
+          t1: t1,
+          sessionId: sessionId,
+          targetUri: uri,
+        ),
+        body: body,
+        timeout:
+            timeout ?? (retry ? requestTimeout : nonIdempotentWriteTimeout),
+      ),
       unwrap: false,
       maxRetries: retry ? 2 : 0,
     );
   }
 
-  Map<String, String> get _headers =>
-      _headersFor(token: token, t1: t1, sessionId: sessionId);
+  /// Upload bytes as a single multipart file without touching the JSON
+  /// request path. The default keeps the response envelope so callers can
+  /// validate endpoint-specific status and error fields.
+  ///
+  /// [cancelToken] is a future that aborts the underlying HTTP request when
+  /// it completes. The multipart stream uses [bytes] directly without making
+  /// a second complete copy of the encoded body.
+  Future<dynamic> postMultipartBytes(
+    String path, {
+    required String fieldName,
+    required List<int> bytes,
+    String filename = 'upload.bin',
+    http.MediaType? contentType,
+    Future<void>? cancelToken,
+    Duration? timeout,
+    bool attachCookie = false,
+    bool unwrap = false,
+    bool retry = false,
+    bool requireStatus200 = false,
+    Map<String, Object?> query = const {},
+  }) {
+    return _sendWithRetry(
+      () => _multipartRequest(
+        path,
+        query: query,
+        fieldName: fieldName,
+        bytes: bytes,
+        filename: filename,
+        contentType: contentType,
+        cancelToken: cancelToken,
+        timeout: timeout,
+        attachCookie: attachCookie,
+      ),
+      maxRetries: retry ? 2 : 0,
+      unwrap: unwrap,
+      updateSession: false,
+      requireStatus200: requireStatus200,
+    );
+  }
+
+  Future<http.Response> _multipartRequest(
+    String path, {
+    required Map<String, Object?> query,
+    required String fieldName,
+    required List<int> bytes,
+    required String filename,
+    required http.MediaType? contentType,
+    required Future<void>? cancelToken,
+    required Duration? timeout,
+    required bool attachCookie,
+  }) async {
+    final uri = AppConfig.apiUri(path, query);
+    final abort = Completer<void>();
+    var cancelObserved = false;
+    void abortRequest() {
+      if (!abort.isCompleted) {
+        cancelObserved = true;
+        abort.complete();
+      }
+    }
+
+    final cancel = cancelToken?.whenComplete(abortRequest);
+    // Yield once so an already-completed cancellation future is observed
+    // before any bytes are sent.
+    if (cancelToken != null) {
+      await Future<void>.value();
+      if (cancelObserved) throw ApiException('请求已取消');
+    }
+
+    final request =
+        http.AbortableMultipartRequest('POST', uri, abortTrigger: abort.future)
+          ..followRedirects = false
+          ..headers.addAll(
+            _headersFor(
+              token: token,
+              t1: t1,
+              sessionId: sessionId,
+              targetUri: uri,
+              attachCookie: attachCookie,
+              includeContentType: false,
+            ),
+          )
+          ..files.add(
+            http.MultipartFile.fromBytes(
+              fieldName,
+              bytes,
+              filename: filename,
+              contentType:
+                  contentType ?? http.MediaType('application', 'octet-stream'),
+            ),
+          );
+    try {
+      final send = _client.send(request).then(http.Response.fromStream);
+      final cancelled = cancelToken?.then<http.Response>(
+        (_) {
+          abortRequest();
+          throw ApiException('请求已取消');
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          abortRequest();
+          throw ApiException('请求已取消');
+        },
+      );
+      var responseFuture = cancelled == null
+          ? send
+          : Future.any<http.Response>([send, cancelled]);
+      responseFuture = responseFuture.timeout(
+        timeout ?? requestTimeout,
+        onTimeout: () {
+          abortRequest();
+          throw ApiException('请求超时，请检查网络后重试', isTimeout: true);
+        },
+      );
+      final response = await responseFuture;
+      if (cancelObserved) {
+        throw ApiException('请求已取消');
+      }
+      return response;
+    } on http.RequestAbortedException {
+      throw ApiException('请求已取消');
+    } finally {
+      // Keeping the future alive is harmless, but cancelling the listener is
+      // not available on a plain Future. The request owns no retained bytes
+      // after this method returns.
+      unawaited(cancel?.catchError((_) {}));
+    }
+  }
 
   Map<String, String> _headersFor({
     String? token,
     String? t1,
     String? sessionId,
+    bool attachCookie = false,
+    Uri? targetUri,
+    bool includeContentType = true,
   }) {
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-    };
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (includeContentType) headers['Content-Type'] = 'application/json';
+
+    if (targetUri != null && !_sessionMatchesOrigin(targetUri)) {
+      token = null;
+      t1 = null;
+      sessionId = null;
+      attachCookie = false;
+    }
 
     if (token case final value? when value.isNotEmpty) {
       headers['X-Kg-Session-Id'] = value;
@@ -221,8 +403,49 @@ class ApiClient {
     if (sessionId case final value? when value.isNotEmpty) {
       headers['X-Kg-Session-Id'] = value;
     }
+    if (attachCookie) {
+      final value = cookie;
+      if (value != null && value.isNotEmpty) {
+        headers['Cookie'] = value;
+      }
+    }
 
     return headers;
+  }
+
+  bool get _hasSessionCredentials =>
+      (token?.isNotEmpty ?? false) ||
+      (t1?.isNotEmpty ?? false) ||
+      (sessionId?.isNotEmpty ?? false) ||
+      (cookie?.isNotEmpty ?? false);
+
+  String get _currentApiOrigin =>
+      _originOf(Uri.parse(AppConfig.effectiveBaseUrl));
+
+  String _originOf(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final port = uri.hasPort
+        ? uri.port
+        : switch (scheme) {
+            'http' => 80,
+            'https' => 443,
+            _ => 0,
+          };
+    return '$scheme|$host|$port';
+  }
+
+  bool _sessionMatchesOrigin(Uri targetUri) {
+    if (!_hasSessionCredentials) return true;
+    final targetOrigin = _originOf(targetUri);
+    final boundOrigin = _sessionOrigin;
+    if (boundOrigin == null) {
+      _sessionOrigin = targetOrigin;
+      return true;
+    }
+    if (boundOrigin == targetOrigin) return true;
+    clearSession();
+    return false;
   }
 
   Future<({dynamic data, String? sessionId})> _sendCandidate(
@@ -254,6 +477,7 @@ class ApiClient {
     int maxRetries = 2,
     bool unwrap = true,
     bool updateSession = true,
+    bool requireStatus200 = false,
   }) async {
     final generation = _sessionGeneration;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
@@ -275,7 +499,10 @@ class ApiClient {
           response,
           unwrap: unwrap,
           updateSession: updateSession && generation == _sessionGeneration,
+          requireStatus200: requireStatus200,
         );
+      } on http.RequestAbortedException {
+        throw ApiException('请求已取消');
       } on http.ClientException {
         // 网络连接异常（连接超时、断网等），重试
         if (attempt < maxRetries) {
@@ -301,24 +528,27 @@ class ApiClient {
     http.Response response, {
     bool unwrap = true,
     bool updateSession = true,
-  }) {
+    bool requireStatus200 = false,
+  }) async {
     final responseSessionId = updateSession
         ? response.headers['x-kg-session-id']
         : null;
     if (responseSessionId != null && responseSessionId.isNotEmpty) {
       sessionId = responseSessionId;
     }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    if ((requireStatus200 && response.statusCode != 200) ||
+        response.statusCode < 200 ||
+        response.statusCode >= 300) {
       throw ApiException(response.body, statusCode: response.statusCode);
     }
     if (response.body.trim().isEmpty) {
-      return Future.value(null);
+      return null;
     }
     try {
-      final decoded = jsonDecode(response.body);
-      return Future.value(unwrap ? unwrapData(decoded) : decoded);
+      final decoded = await JsonCodecOffload.decodeJson(response.body);
+      return unwrap ? unwrapData(decoded) : decoded;
     } on FormatException {
-      return Future.value(response.body);
+      return response.body;
     }
   }
 

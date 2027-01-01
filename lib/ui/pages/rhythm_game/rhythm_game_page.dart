@@ -12,10 +12,7 @@ import 'rhythm_beat_engine.dart';
 
 /// 炫酷赛博朋克音游主页面（支持随时中途无缝进入、24 频段模拟频谱、Fever 暴走、长键 Hold、金币 Bonus）
 class RhythmGamePage extends StatefulWidget {
-  const RhythmGamePage({
-    super.key,
-    required this.player,
-  });
+  const RhythmGamePage({super.key, required this.player});
 
   final PlayerController player;
 
@@ -27,7 +24,8 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     with SingleTickerProviderStateMixin {
   late Ticker _ticker;
   late List<BeatNode> _beats;
-  late List<Float32List> _spectrumFrames;
+  RhythmSpectrumEvaluator? _spectrumEvaluator;
+  int _nextJudgableIndex = 0;
 
   // 连贯时间轴
   double _gameTimeMs = 0.0;
@@ -92,18 +90,20 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
     // 初始化星空背景粒子
     for (int i = 0; i < 40; i++) {
-      _stars.add(_Star(
-        x: _random.nextDouble(),
-        y: _random.nextDouble(),
-        speed: 0.001 + _random.nextDouble() * 0.003,
-        size: 1.0 + _random.nextDouble() * 2.5,
-      ));
+      _stars.add(
+        _Star(
+          x: _random.nextDouble(),
+          y: _random.nextDouble(),
+          speed: 0.001 + _random.nextDouble() * 0.003,
+          size: 1.0 + _random.nextDouble() * 2.5,
+        ),
+      );
     }
 
     _painter = _RhythmGamePainter(
       repaint: _frameTick,
       beats: _beats,
-      spectrumFrames: _spectrumFrames,
+      spectrumEvaluator: _spectrumEvaluator,
       gameTimeMs: () => _gameTimeMs,
       speedPxPerMs: _speedPxPerMs,
       stars: _stars,
@@ -134,19 +134,35 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     final song = widget.player.currentSong;
     if (song != null) {
       _beats = RhythmBeatEngine.generateBeats(song);
-      _spectrumFrames = RhythmBeatEngine.generateAudioSpectrum(song, _beats);
+      _spectrumEvaluator = RhythmSpectrumEvaluator(song: song, beats: _beats);
 
       // 【随时中途进入核心逻辑】：静默标记在此时间之前已播放过的旧音符，确保零失误提示、零卡顿！
-      for (final node in _beats) {
+      var nextIndex = 0;
+      for (var i = 0; i < _beats.length; i++) {
+        final node = _beats[i];
         if (node.timeMs < currentAudioMs - 220) {
           node.hit = true;
           node.holdFinished = true;
+          nextIndex = i + 1;
+        } else {
+          break;
         }
       }
+      _nextJudgableIndex = nextIndex;
     } else {
       _beats = [];
-      _spectrumFrames = [];
+      _spectrumEvaluator = null;
+      _nextJudgableIndex = 0;
     }
+  }
+
+  void _reindexCursorsForTime(double timeMs) {
+    _nextJudgableIndex = RhythmBeatEngine.lowerBoundBeatTime(
+      _beats,
+      timeMs.round() - 220,
+    );
+    _painter.resetCursor();
+    _spectrumEvaluator?.resetCursor();
   }
 
   @override
@@ -168,6 +184,7 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
     final clampedDt = dt.clamp(0.0, 0.05);
     final realAudioMs = widget.player.position.inMilliseconds;
+    final previousTimeMs = _gameTimeMs;
 
     // 平滑时间轴更新：每帧累加，微调 2% 消除长时漂移
     if (widget.player.isPlaying) {
@@ -180,6 +197,10 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       }
     } else {
       _gameTimeMs = realAudioMs.toDouble();
+    }
+
+    if (_gameTimeMs < previousTimeMs) {
+      _reindexCursorsForTime(_gameTimeMs);
     }
 
     final currentMsInt = _gameTimeMs.round();
@@ -205,18 +226,31 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
         final hitLineY = MediaQuery.of(context).size.height * 0.78;
         final nodeX = MediaQuery.of(context).size.width * holdNode.xRatio;
-        _spawnParticles(Offset(nodeX, hitLineY), count: 2, isSuper: _isFeverActive);
+        _spawnParticles(
+          Offset(nodeX, hitLineY),
+          count: 2,
+          isSuper: _isFeverActive,
+        );
       } else {
         _finishHold(holdNode);
       }
     }
 
     // 3. MISS 判定检测 (只针对进入游戏后滑过的未击中音符)
-    for (final node in _beats) {
-      if (!node.hit && currentMsInt - node.timeMs > 220) {
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
+    for (var i = _nextJudgableIndex; i < _beats.length; i++) {
+      final node = _beats[i];
+      if (currentMsInt - node.timeMs <= 220) break;
+      if (!node.hit) {
         node.hit = true;
         node.judgment = '失误';
         _onMiss();
+      }
+      if (i == _nextJudgableIndex) {
+        _nextJudgableIndex++;
       }
     }
 
@@ -271,9 +305,24 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _feverTimeMs = _maxFeverTimeMs;
       _triggerShake(12.0);
 
-      final center = Offset(MediaQuery.of(context).size.width / 2, MediaQuery.of(context).size.height / 2);
-      _shockwaves.add(_ShockwaveRing(position: center, color: const Color(0xFF00FFCC), maxRadius: 400));
-      _shockwaves.add(_ShockwaveRing(position: center, color: const Color(0xFFFF007F), maxRadius: 300));
+      final center = Offset(
+        MediaQuery.of(context).size.width / 2,
+        MediaQuery.of(context).size.height / 2,
+      );
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: center,
+          color: const Color(0xFF00FFCC),
+          maxRadius: 400,
+        ),
+      );
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: center,
+          color: const Color(0xFFFF007F),
+          maxRadius: 300,
+        ),
+      );
       HapticFeedback.vibrate();
     }
   }
@@ -344,7 +393,9 @@ class _RhythmGamePageState extends State<RhythmGamePage>
   }
 
   void _handleTap(PointerDownEvent details) {
-    if (_isPaused || _isGameOver || _activeHoldNode != null ||
+    if (_isPaused ||
+        _isGameOver ||
+        _activeHoldNode != null ||
         !widget.player.isPlaying) {
       return;
     }
@@ -355,7 +406,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     BeatNode? closestNode;
     int minDelta = 999999;
 
-    for (final node in _beats) {
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
+    for (var i = _nextJudgableIndex; i < _beats.length; i++) {
+      final node = _beats[i];
+      if (node.timeMs - currentMs > 220) break;
       if (!node.hit) {
         final delta = (node.timeMs - currentMs).abs();
         if (delta < minDelta) {
@@ -366,12 +423,18 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
 
     if (closestNode == null || minDelta > 220) {
-      _shockwaves.add(_ShockwaveRing(position: tapPos, color: Colors.white24, maxRadius: 30));
+      _shockwaves.add(
+        _ShockwaveRing(position: tapPos, color: Colors.white24, maxRadius: 30),
+      );
       HapticFeedback.selectionClick();
       return;
     }
 
     closestNode.hit = true;
+    while (_nextJudgableIndex < _beats.length &&
+        _beats[_nextJudgableIndex].hit) {
+      _nextJudgableIndex++;
+    }
     _totalHits++;
 
     final nodeX = MediaQuery.of(context).size.width * closestNode.xRatio;
@@ -392,7 +455,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _judgmentScale = 1.5;
       _triggerShake(7.0);
 
-      _shockwaves.add(_ShockwaveRing(position: hitPoint, color: const Color(0xFFFFD700), maxRadius: 100));
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: hitPoint,
+          color: const Color(0xFFFFD700),
+          maxRadius: 100,
+        ),
+      );
       _spawnParticles(hitPoint, count: 28, isSuper: true);
       HapticFeedback.heavyImpact();
       return;
@@ -410,7 +479,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _lastJudgmentColor = const Color(0xFF00FFCC);
       _judgmentScale = 1.35;
 
-      _shockwaves.add(_ShockwaveRing(position: hitPoint, color: const Color(0xFF00FFCC), maxRadius: 75));
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: hitPoint,
+          color: const Color(0xFF00FFCC),
+          maxRadius: 75,
+        ),
+      );
       _spawnParticles(hitPoint, count: 18, isSuper: _isFeverActive);
       HapticFeedback.mediumImpact();
       return;
@@ -428,7 +503,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _judgmentScale = 1.45;
       _triggerShake(8.0);
 
-      _shockwaves.add(_ShockwaveRing(position: hitPoint, color: const Color(0xFF00FFCC), maxRadius: 90));
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: hitPoint,
+          color: const Color(0xFF00FFCC),
+          maxRadius: 90,
+        ),
+      );
       _spawnParticles(hitPoint, count: 22, isSuper: _isFeverActive);
       HapticFeedback.heavyImpact();
     } else if (minDelta <= 130) {
@@ -443,7 +524,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _judgmentScale = 1.25;
       _triggerShake(4.0);
 
-      _shockwaves.add(_ShockwaveRing(position: hitPoint, color: const Color(0xFFFFD700), maxRadius: 65));
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: hitPoint,
+          color: const Color(0xFFFFD700),
+          maxRadius: 65,
+        ),
+      );
       _spawnParticles(hitPoint, count: 15, isSuper: false);
       HapticFeedback.mediumImpact();
     } else if (minDelta <= 200) {
@@ -457,7 +544,13 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       _lastJudgmentColor = const Color(0xFF4DEEEA);
       _judgmentScale = 1.15;
 
-      _shockwaves.add(_ShockwaveRing(position: hitPoint, color: const Color(0xFF4DEEEA), maxRadius: 45));
+      _shockwaves.add(
+        _ShockwaveRing(
+          position: hitPoint,
+          color: const Color(0xFF4DEEEA),
+          maxRadius: 45,
+        ),
+      );
       _spawnParticles(hitPoint, count: 10, isSuper: false);
       HapticFeedback.lightImpact();
     } else {
@@ -466,7 +559,11 @@ class _RhythmGamePageState extends State<RhythmGamePage>
     }
   }
 
-  void _spawnParticles(Offset position, {required int count, required bool isSuper}) {
+  void _spawnParticles(
+    Offset position, {
+    required int count,
+    required bool isSuper,
+  }) {
     for (int i = 0; i < count; i++) {
       final angle = _random.nextDouble() * 2 * math.pi;
       final speed = (isSuper ? 3.5 : 2.0) + _random.nextDouble() * 6.0;
@@ -476,12 +573,14 @@ class _RhythmGamePageState extends State<RhythmGamePage>
         const Color(0xFFFFD700),
         const Color(0xFF7000FF),
       ];
-      _particles.add(_Particle(
-        position: position,
-        velocity: Offset(math.cos(angle) * speed, math.sin(angle) * speed),
-        color: colors[i % colors.length],
-        size: isSuper ? 4.5 : 3.0,
-      ));
+      _particles.add(
+        _Particle(
+          position: position,
+          velocity: Offset(math.cos(angle) * speed, math.sin(angle) * speed),
+          color: colors[i % colors.length],
+          size: isSuper ? 4.5 : 3.0,
+        ),
+      );
     }
   }
 
@@ -509,7 +608,9 @@ class _RhythmGamePageState extends State<RhythmGamePage>
 
   double get _accuracy {
     if (_totalHits == 0) return 100.0;
-    final weighted = (_perfectCount * 1.0 + _greatCount * 0.75 + _goodCount * 0.4) / _totalHits;
+    final weighted =
+        (_perfectCount * 1.0 + _greatCount * 0.75 + _goodCount * 0.4) /
+        _totalHits;
     return (weighted * 100).clamp(0.0, 100.0);
   }
 
@@ -531,417 +632,503 @@ class _RhythmGamePageState extends State<RhythmGamePage>
       body: Transform.translate(
         offset: _shakeOffset,
         child: Stack(
-            children: [
-              // 画布接收按下、松开与取消，顶栏按钮不参与击打判定。
-              Positioned.fill(
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: _handleTap,
-                  onPointerUp: _releaseHold,
-                  onPointerCancel: _releaseHold,
-                  child: RepaintBoundary(
-                    child: CustomPaint(painter: _painter),
-                  ),
-                ),
+          children: [
+            // 画布接收按下、松开与取消，顶栏按钮不参与击打判定。
+            Positioned.fill(
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _handleTap,
+                onPointerUp: _releaseHold,
+                onPointerCancel: _releaseHold,
+                child: RepaintBoundary(child: CustomPaint(painter: _painter)),
               ),
+            ),
 
-              // 2. 顶栏：返回、歌曲信息、暂停
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 8,
-                left: 16,
-                right: 16,
-                child: Row(
-                  children: [
-                    IconButton(
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black45,
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xFF00FFCC), width: 0.8),
+            // 2. 顶栏：返回、歌曲信息、暂停
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 8,
+              left: 16,
+              right: 16,
+              child: Row(
+                children: [
+                  IconButton(
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black45,
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(
+                        color: Color(0xFF00FFCC),
+                        width: 0.8,
                       ),
-                      icon: const Icon(Icons.arrow_back_rounded),
-                      onPressed: () => Navigator.of(context).pop(),
                     ),
-                    const SizedBox(width: 12),
-                    if (song != null) ...[
-                      Artwork(url: song.coverUrl, size: 40, borderRadius: 8),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              song.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                shadows: [Shadow(color: Color(0xFF00FFCC), blurRadius: 8)],
-                              ),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 12),
+                  if (song != null) ...[
+                    Artwork(url: song.coverUrl, size: 40, borderRadius: 8),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              shadows: [
+                                Shadow(color: Color(0xFF00FFCC), blurRadius: 8),
+                              ],
                             ),
-                            Text(
-                              song.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.7),
-                                fontSize: 12,
-                              ),
+                          ),
+                          Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.7),
+                              fontSize: 12,
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  IconButton(
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black45,
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(
+                        color: Color(0xFFFF007F),
+                        width: 0.8,
+                      ),
+                    ),
+                    icon: Icon(
+                      _isPaused
+                          ? Icons.play_arrow_rounded
+                          : Icons.pause_rounded,
+                    ),
+                    onPressed: _togglePause,
+                  ),
+                ],
+              ),
+            ),
+
+            // 3. 霓虹仪表盘（得分 & 准确率 & 暴走能量条）
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 64,
+              left: 20,
+              right: 20,
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                '得分',
+                                style: TextStyle(
+                                  color: Color(0xFF00FFCC),
+                                  fontSize: 12,
+                                  letterSpacing: 2.0,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (_isFeverActive) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFF007F),
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.xs,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0xFFFF007F),
+                                        blurRadius: 8,
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Text(
+                                    '暴走 2X',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text(
+                            _score.toString().padLeft(6, '0'),
+                            style: TextStyle(
+                              color: _isFeverActive
+                                  ? const Color(0xFFFFD700)
+                                  : Colors.white,
+                              fontSize: 28,
+                              fontWeight: FontWeight.w900,
+                              fontFamily: 'monospace',
+                              shadows: [
+                                Shadow(
+                                  color: _isFeverActive
+                                      ? const Color(0xFFFFD700)
+                                      : const Color(0xFF00FFCC),
+                                  blurRadius: 12,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          const Text(
+                            '准确率',
+                            style: TextStyle(
+                              color: Color(0xFFFF007F),
+                              fontSize: 12,
+                              letterSpacing: 2.0,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            '${_accuracy.toStringAsFixed(1)}%',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                              shadows: [
+                                Shadow(
+                                  color: Color(0xFFFF007F),
+                                  blurRadius: 12,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                    IconButton(
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black45,
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xFFFF007F), width: 0.8),
+                  ),
+                  const SizedBox(height: 8),
+                  // 暴走能量条
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadius.xs),
+                    child: Container(
+                      height: 8,
+                      color: Colors.white12,
+                      child: Stack(
+                        children: [
+                          FractionallySizedBox(
+                            widthFactor: _feverEnergy,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: _isFeverActive
+                                      ? [
+                                          const Color(0xFFFF007F),
+                                          const Color(0xFFFFD700),
+                                          const Color(0xFF00FFCC),
+                                        ]
+                                      : [
+                                          const Color(0xFF00FFCC),
+                                          const Color(0xFFFF007F),
+                                        ],
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: _isFeverActive
+                                        ? const Color(0xFFFF007F)
+                                        : const Color(0xFF00FFCC),
+                                    blurRadius: 10,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      icon: Icon(_isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded),
-                      onPressed: _togglePause,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // 4. 连击数 Combo 霓虹爆发
+            if (_combo > 1)
+              Positioned(
+                top: MediaQuery.of(context).size.height * 0.26,
+                left: 0,
+                right: 0,
+                child: Column(
+                  children: [
+                    Text(
+                      '$_combo',
+                      style: TextStyle(
+                        fontSize: 52,
+                        fontWeight: FontWeight.w900,
+                        fontStyle: FontStyle.italic,
+                        color: _isFeverActive
+                            ? const Color(0xFFFFD700)
+                            : const Color(0xFF00FFCC),
+                        shadows: [
+                          Shadow(
+                            color: _isFeverActive
+                                ? const Color(0xFFFF007F)
+                                : const Color(0xFF00FFCC),
+                            blurRadius: 20,
+                          ),
+                          const Shadow(
+                            color: Color(0xFFFF007F),
+                            blurRadius: 40,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Text(
+                      '连 击',
+                      style: TextStyle(
+                        fontSize: 15,
+                        letterSpacing: 4,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                        shadows: [
+                          Shadow(color: Color(0xFF00FFCC), blurRadius: 10),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
 
-              // 3. 霓虹仪表盘（得分 & 准确率 & 暴走能量条）
+            // 5. 击打判定浮动提示 (完美 / 优秀 / 奖励! / 失误)
+            if (_lastJudgment != null)
               Positioned(
-                top: MediaQuery.of(context).padding.top + 64,
-                left: 20,
-                right: 20,
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                top: MediaQuery.of(context).size.height * 0.54,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: AnimatedScale(
+                    scale: _judgmentScale,
+                    duration: const Duration(milliseconds: 90),
+                    onEnd: () => setState(() => _judgmentScale = 1.0),
+                    child: Text(
+                      _lastJudgment!,
+                      style: TextStyle(
+                        fontSize: 34,
+                        fontWeight: FontWeight.w900,
+                        color: _lastJudgmentColor,
+                        shadows: [
+                          Shadow(color: _lastJudgmentColor, blurRadius: 24),
+                          const Shadow(color: Colors.black, blurRadius: 6),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // 6. 底部触控提示
+            Positioned(
+              bottom: MediaQuery.of(context).padding.bottom + 20,
+              left: 0,
+              right: 0,
+              child: const Text(
+                '— 点击屏幕任意位置击打 —',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white38,
+                  fontSize: 13,
+                  letterSpacing: 2.0,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+
+            // 7. 结算/暂停 Overlay
+            if (_isPaused || _isGameOver)
+              Container(
+                color: Colors.black87,
+                child: Center(
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 32),
+                    padding: const EdgeInsets.all(26),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF101422),
+                      borderRadius: BorderRadius.circular(AppRadius.xxl),
+                      border: Border.all(
+                        color: const Color(0xFF00FFCC),
+                        width: 1.2,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0xFF00FFCC),
+                          blurRadius: 24,
+                          spreadRadius: -4,
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Text(
-                                  '得分',
-                                  style: TextStyle(
-                                    color: Color(0xFF00FFCC),
-                                    fontSize: 12,
-                                    letterSpacing: 2.0,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                        Text(
+                          _isGameOver ? '关卡完成' : '游戏暂停',
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w900,
+                            color: _isGameOver
+                                ? const Color(0xFF00FFCC)
+                                : Colors.white,
+                            letterSpacing: 3,
+                            shadows: [
+                              Shadow(
+                                color: _isGameOver
+                                    ? const Color(0xFF00FFCC)
+                                    : Colors.cyanAccent,
+                                blurRadius: 16,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        if (_isGameOver) ...[
+                          Text(
+                            _grade,
+                            style: TextStyle(
+                              fontSize: 80,
+                              fontWeight: FontWeight.w900,
+                              color: _grade == 'S'
+                                  ? const Color(0xFFFFD700)
+                                  : const Color(0xFF00FFCC),
+                              shadows: [
+                                Shadow(
+                                  color: _grade == 'S'
+                                      ? const Color(0xFFFFD700)
+                                      : const Color(0xFF00FFCC),
+                                  blurRadius: 30,
                                 ),
-                                if (_isFeverActive) ...[
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFF007F),
-                                      borderRadius: BorderRadius.circular(AppRadius.xs),
-                                      boxShadow: const [BoxShadow(color: Color(0xFFFF007F), blurRadius: 8)],
-                                    ),
-                                    child: const Text(
-                                      '暴走 2X',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w900,
-                                      ),
-                                    ),
-                                  ),
-                                ],
                               ],
                             ),
-                            Text(
-                              _score.toString().padLeft(6, '0'),
-                              style: TextStyle(
-                                color: _isFeverActive ? const Color(0xFFFFD700) : Colors.white,
-                                fontSize: 28,
-                                fontWeight: FontWeight.w900,
-                                fontFamily: 'monospace',
-                                shadows: [
-                                  Shadow(
-                                    color: _isFeverActive ? const Color(0xFFFFD700) : const Color(0xFF00FFCC),
-                                    blurRadius: 12,
-                                  )
-                                ],
-                              ),
+                          ),
+                          Text(
+                            '最终得分: $_score',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
                             ),
-                          ],
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '最高连击: $_maxCombo',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 14,
+                            ),
+                          ),
+                          Text(
+                            '准确率: ${_accuracy.toStringAsFixed(1)}%',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 14,
+                            ),
+                          ),
+                          Text(
+                            '完美: $_perfectCount | 优秀: $_greatCount | 良好: $_goodCount | 失误: $_missCount',
+                            style: const TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                        ],
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
-                            const Text(
-                              '准确率',
-                              style: TextStyle(
-                                color: Color(0xFFFF007F),
-                                fontSize: 12,
-                                letterSpacing: 2.0,
-                                fontWeight: FontWeight.w700,
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.white12,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.lg,
+                                  ),
+                                ),
                               ),
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const Icon(Icons.exit_to_app_rounded),
+                              label: const Text('退出'),
                             ),
-                            Text(
-                              '${_accuracy.toStringAsFixed(1)}%',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
-                                shadows: [Shadow(color: Color(0xFFFF007F), blurRadius: 12)],
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF00FFCC),
+                                foregroundColor: Colors.black,
+                                elevation: 8,
+                                shadowColor: const Color(0xFF00FFCC),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.lg,
+                                  ),
+                                ),
                               ),
+                              onPressed: () {
+                                final initialMs =
+                                    widget.player.position.inMilliseconds;
+                                setState(() {
+                                  _score = 0;
+                                  _combo = 0;
+                                  _maxCombo = 0;
+                                  _totalHits = 0;
+                                  _perfectCount = 0;
+                                  _greatCount = 0;
+                                  _goodCount = 0;
+                                  _missCount = 0;
+                                  _feverEnergy = 0.0;
+                                  _isFeverActive = false;
+                                  _feverTimeMs = 0.0;
+                                  _activeHoldNode = null;
+                                  _holdPointer = null;
+                                  _isPaused = false;
+                                  _isGameOver = false;
+                                  _gameTimeMs = initialMs.toDouble();
+                                  _lastJudgment = null;
+                                  _nextJudgableIndex = 0;
+                                  _painter.resetCursor();
+                                  _spectrumEvaluator?.resetCursor();
+                                  for (final b in _beats) {
+                                    b.hit = false;
+                                    b.holdFinished = false;
+                                    b.judgment = null;
+                                  }
+                                });
+                                _syncTicker();
+                                widget.player.seek(Duration.zero);
+                                widget.player.play();
+                              },
+                              icon: const Icon(Icons.replay_rounded),
+                              label: Text(_isGameOver ? '再玩一次' : '重新开始'),
                             ),
                           ],
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    // 暴走能量条
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(AppRadius.xs),
-                      child: Container(
-                        height: 8,
-                        color: Colors.white12,
-                        child: Stack(
-                          children: [
-                            FractionallySizedBox(
-                              widthFactor: _feverEnergy,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: _isFeverActive
-                                        ? [const Color(0xFFFF007F), const Color(0xFFFFD700), const Color(0xFF00FFCC)]
-                                        : [const Color(0xFF00FFCC), const Color(0xFFFF007F)],
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: _isFeverActive ? const Color(0xFFFF007F) : const Color(0xFF00FFCC),
-                                      blurRadius: 10,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // 4. 连击数 Combo 霓虹爆发
-              if (_combo > 1)
-                Positioned(
-                  top: MediaQuery.of(context).size.height * 0.26,
-                  left: 0,
-                  right: 0,
-                  child: Column(
-                    children: [
-                      Text(
-                        '$_combo',
-                        style: TextStyle(
-                          fontSize: 52,
-                          fontWeight: FontWeight.w900,
-                          fontStyle: FontStyle.italic,
-                          color: _isFeverActive ? const Color(0xFFFFD700) : const Color(0xFF00FFCC),
-                          shadows: [
-                            Shadow(
-                              color: _isFeverActive ? const Color(0xFFFF007F) : const Color(0xFF00FFCC),
-                              blurRadius: 20,
-                            ),
-                            const Shadow(color: Color(0xFFFF007F), blurRadius: 40),
-                          ],
-                        ),
-                      ),
-                      const Text(
-                        '连 击',
-                        style: TextStyle(
-                          fontSize: 15,
-                          letterSpacing: 4,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                          shadows: [Shadow(color: Color(0xFF00FFCC), blurRadius: 10)],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-              // 5. 击打判定浮动提示 (完美 / 优秀 / 奖励! / 失误)
-              if (_lastJudgment != null)
-                Positioned(
-                  top: MediaQuery.of(context).size.height * 0.54,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: AnimatedScale(
-                      scale: _judgmentScale,
-                      duration: const Duration(milliseconds: 90),
-                      onEnd: () => setState(() => _judgmentScale = 1.0),
-                      child: Text(
-                        _lastJudgment!,
-                        style: TextStyle(
-                          fontSize: 34,
-                          fontWeight: FontWeight.w900,
-                          color: _lastJudgmentColor,
-                          shadows: [
-                            Shadow(color: _lastJudgmentColor, blurRadius: 24),
-                            const Shadow(color: Colors.black, blurRadius: 6),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-              // 6. 底部触控提示
-              Positioned(
-                bottom: MediaQuery.of(context).padding.bottom + 20,
-                left: 0,
-                right: 0,
-                child: const Text(
-                  '— 点击屏幕任意位置击打 —',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white38,
-                    fontSize: 13,
-                    letterSpacing: 2.0,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-
-              // 7. 结算/暂停 Overlay
-              if (_isPaused || _isGameOver)
-                Container(
-                  color: Colors.black87,
-                  child: Center(
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 32),
-                      padding: const EdgeInsets.all(26),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF101422),
-                        borderRadius: BorderRadius.circular(AppRadius.xxl),
-                        border: Border.all(color: const Color(0xFF00FFCC), width: 1.2),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0xFF00FFCC), blurRadius: 24, spreadRadius: -4),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _isGameOver ? '关卡完成' : '游戏暂停',
-                            style: TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w900,
-                              color: _isGameOver ? const Color(0xFF00FFCC) : Colors.white,
-                              letterSpacing: 3,
-                              shadows: [
-                                Shadow(
-                                  color: _isGameOver ? const Color(0xFF00FFCC) : Colors.cyanAccent,
-                                  blurRadius: 16,
-                                )
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          if (_isGameOver) ...[
-                            Text(
-                              _grade,
-                              style: TextStyle(
-                                fontSize: 80,
-                                fontWeight: FontWeight.w900,
-                                color: _grade == 'S'
-                                    ? const Color(0xFFFFD700)
-                                    : const Color(0xFF00FFCC),
-                                shadows: [
-                                  Shadow(
-                                    color: _grade == 'S'
-                                        ? const Color(0xFFFFD700)
-                                        : const Color(0xFF00FFCC),
-                                    blurRadius: 30,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Text('最终得分: $_score',
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 4),
-                            Text('最高连击: $_maxCombo',
-                                style: const TextStyle(color: Colors.white70, fontSize: 14)),
-                            Text('准确率: ${_accuracy.toStringAsFixed(1)}%',
-                                style: const TextStyle(color: Colors.white70, fontSize: 14)),
-                            Text('完美: $_perfectCount | 优秀: $_greatCount | 良好: $_goodCount | 失误: $_missCount',
-                                style: const TextStyle(color: Colors.white38, fontSize: 11)),
-                            const SizedBox(height: 22),
-                          ],
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                            children: [
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.white12,
-                                  foregroundColor: Colors.white,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(AppRadius.lg)),
-                                ),
-                                onPressed: () => Navigator.of(context).pop(),
-                                icon: const Icon(Icons.exit_to_app_rounded),
-                                label: const Text('退出'),
-                              ),
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF00FFCC),
-                                  foregroundColor: Colors.black,
-                                  elevation: 8,
-                                  shadowColor: const Color(0xFF00FFCC),
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(AppRadius.lg)),
-                                ),
-                                onPressed: () {
-                                  final initialMs = widget.player.position.inMilliseconds;
-                                  setState(() {
-                                    _score = 0;
-                                    _combo = 0;
-                                    _maxCombo = 0;
-                                    _totalHits = 0;
-                                    _perfectCount = 0;
-                                    _greatCount = 0;
-                                    _goodCount = 0;
-                                    _missCount = 0;
-                                    _feverEnergy = 0.0;
-                                    _isFeverActive = false;
-                                    _feverTimeMs = 0.0;
-                                    _activeHoldNode = null;
-                                    _holdPointer = null;
-                                    _isPaused = false;
-                                    _isGameOver = false;
-                                    _gameTimeMs = initialMs.toDouble();
-                                    _lastJudgment = null;
-                                    for (final b in _beats) {
-                                      b.hit = false;
-                                      b.holdFinished = false;
-                                      b.judgment = null;
-                                    }
-                                  });
-                                  _syncTicker();
-                                  widget.player.seek(Duration.zero);
-                                  widget.player.play();
-                                },
-                                icon: const Icon(Icons.replay_rounded),
-                                label: Text(_isGameOver ? '再玩一次' : '重新开始'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+          ],
         ),
       ),
     );
@@ -953,7 +1140,7 @@ class _RhythmGamePainter extends CustomPainter {
   _RhythmGamePainter({
     required super.repaint,
     required this.beats,
-    required this.spectrumFrames,
+    required this.spectrumEvaluator,
     required double Function() gameTimeMs,
     required this.speedPxPerMs,
     required this.stars,
@@ -964,13 +1151,43 @@ class _RhythmGamePainter extends CustomPainter {
        _isFeverActive = isFeverActive;
 
   final List<BeatNode> beats;
-  final List<Float32List> spectrumFrames;
+  final RhythmSpectrumEvaluator? spectrumEvaluator;
   final double Function() _gameTimeMs;
   final double speedPxPerMs;
   final List<_Star> stars;
   final List<_ShockwaveRing> shockwaves;
   final List<_Particle> particles;
   final bool Function() _isFeverActive;
+
+  static const List<double> _laneRatios = [0.12, 0.30, 0.50, 0.70, 0.88];
+
+  int _visibleStartIndex = 0;
+  double _lastPaintTimeMs = double.negativeInfinity;
+  double? _cachedHoldShaderHeight;
+  Shader? _cachedHoldShader;
+
+  void resetCursor() {
+    _visibleStartIndex = 0;
+    _lastPaintTimeMs = double.negativeInfinity;
+  }
+
+  Shader _holdShaderForHeight(double height) {
+    final cached = _cachedHoldShader;
+    if (cached != null && _cachedHoldShaderHeight == height) {
+      return cached;
+    }
+    _cachedHoldShaderHeight = height;
+    final shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        const Color(0xFF00FFCC).withValues(alpha: 0.8),
+        const Color(0xFF7000FF).withValues(alpha: 0.5),
+      ],
+    ).createShader(Rect.fromLTWH(0, 0, 1, height));
+    _cachedHoldShader = shader;
+    return shader;
+  }
 
   static final Paint _starPaint = Paint()..style = PaintingStyle.fill;
   static final Paint _gridPaint = Paint()
@@ -1026,15 +1243,20 @@ class _RhythmGamePainter extends CustomPainter {
       _starPaint.color = isFeverActive
           ? const Color(0xFFFF007F).withValues(alpha: 0.4 + star.size * 0.2)
           : Colors.white.withValues(alpha: 0.2 + star.size * 0.15);
-      canvas.drawCircle(Offset(star.x * size.width, star.y * size.height), star.size, _starPaint);
+      canvas.drawCircle(
+        Offset(star.x * size.width, star.y * size.height),
+        star.size,
+        _starPaint,
+      );
     }
 
     // 2. 3D 赛博网格跑道
-    final gridColor = isFeverActive ? const Color(0xFFFF007F) : const Color(0xFF00FFCC);
+    final gridColor = isFeverActive
+        ? const Color(0xFFFF007F)
+        : const Color(0xFF00FFCC);
     _gridPaint.color = gridColor.withValues(alpha: 0.12);
 
-    final laneRatios = [0.12, 0.30, 0.50, 0.70, 0.88];
-    for (final r in laneRatios) {
+    for (final r in _laneRatios) {
       final bottomX = size.width * r;
       canvas.drawLine(vanishingPoint, Offset(bottomX, size.height), _gridPaint);
     }
@@ -1044,12 +1266,8 @@ class _RhythmGamePainter extends CustomPainter {
     final barWidth = size.width / barCount;
 
     final frameIndex = (gameTimeMs / 20).floor();
-    final Float32List currentSpectrum;
-    if (frameIndex >= 0 && frameIndex < spectrumFrames.length) {
-      currentSpectrum = spectrumFrames[frameIndex];
-    } else {
-      currentSpectrum = _defaultSpectrum;
-    }
+    final Float32List currentSpectrum =
+        spectrumEvaluator?.frameAt(frameIndex) ?? _defaultSpectrum;
 
     for (int i = 0; i < barCount; i++) {
       final amplitude = currentSpectrum[i];
@@ -1059,7 +1277,12 @@ class _RhythmGamePainter extends CustomPainter {
 
       final Color color;
       if (isFeverActive) {
-        color = HSVColor.fromAHSV(1.0, (i * 15 + gameTimeMs * 0.4) % 360, 0.9, 1.0).toColor();
+        color = HSVColor.fromAHSV(
+          1.0,
+          (i * 15 + gameTimeMs * 0.4) % 360,
+          0.9,
+          1.0,
+        ).toColor();
       } else {
         color = Color.lerp(
           const Color(0xFF00FFCC),
@@ -1068,27 +1291,76 @@ class _RhythmGamePainter extends CustomPainter {
         )!;
       }
 
-      _spectrumBarPaint.color = color.withValues(alpha: isFeverActive ? 0.55 : 0.30);
-      canvas.drawRect(Rect.fromLTWH(x + 2, y, barWidth - 4, height), _spectrumBarPaint);
+      _spectrumBarPaint.color = color.withValues(
+        alpha: isFeverActive ? 0.55 : 0.30,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(x + 2, y, barWidth - 4, height),
+        _spectrumBarPaint,
+      );
     }
 
     // 4. 激光判定线 (Neon Laser Line)
-    _laserLinePaint.color = isFeverActive ? const Color(0xFFFFD700) : const Color(0xFF00FFCC);
-    _laserGlowPaint.color = (isFeverActive ? const Color(0xFFFF007F) : const Color(0xFF00FFCC)).withValues(alpha: 0.5);
+    _laserLinePaint.color = isFeverActive
+        ? const Color(0xFFFFD700)
+        : const Color(0xFF00FFCC);
+    _laserGlowPaint.color =
+        (isFeverActive ? const Color(0xFFFF007F) : const Color(0xFF00FFCC))
+            .withValues(alpha: 0.5);
 
-    canvas.drawLine(Offset(0, hitLineY), Offset(size.width, hitLineY), _laserGlowPaint);
-    canvas.drawLine(Offset(0, hitLineY), Offset(size.width, hitLineY), _laserLinePaint);
+    canvas.drawLine(
+      Offset(0, hitLineY),
+      Offset(size.width, hitLineY),
+      _laserGlowPaint,
+    );
+    canvas.drawLine(
+      Offset(0, hitLineY),
+      Offset(size.width, hitLineY),
+      _laserLinePaint,
+    );
 
     // 5. 音符/平台节点 (包含 Hold 长键光束与 Bonus 金币星芒)
     const platformWidth = 82.0;
     const platformHeight = 18.0;
 
-    for (final node in beats) {
-      if (node.hit && node.judgment == '失误' && node.noteType != NoteType.hold) continue;
+    if (gameTimeMs < _lastPaintTimeMs) {
+      final minVisibleEndMs =
+          (gameTimeMs - (size.height + 60 - hitLineY) / speedPxPerMs).floor();
+      _visibleStartIndex = RhythmBeatEngine.lowerBoundBeatEndTime(
+        beats,
+        minVisibleEndMs,
+      );
+    }
+    _lastPaintTimeMs = gameTimeMs;
+
+    while (_visibleStartIndex < beats.length) {
+      final node = beats[_visibleStartIndex];
+      if (node.holdFinished ||
+          (node.hit &&
+              node.judgment == '失误' &&
+              node.noteType != NoteType.hold)) {
+        _visibleStartIndex++;
+        continue;
+      }
+      final tailMs = node.noteType == NoteType.hold ? node.endMs : node.timeMs;
+      final tailY = hitLineY - (tailMs - gameTimeMs) * speedPxPerMs;
+      if (tailY > size.height + 60) {
+        _visibleStartIndex++;
+        continue;
+      }
+      break;
+    }
+
+    for (var i = _visibleStartIndex; i < beats.length; i++) {
+      final node = beats[i];
+      if (node.hit && node.judgment == '失误' && node.noteType != NoteType.hold) {
+        continue;
+      }
       if (node.holdFinished) continue;
 
       final startDeltaMs = node.timeMs - gameTimeMs;
       final startY = hitLineY - (startDeltaMs * speedPxPerMs);
+      if (startY < -60) break;
 
       final nodeX = size.width * node.xRatio;
 
@@ -1107,16 +1379,15 @@ class _RhythmGamePainter extends CustomPainter {
             height: beamHeight,
           );
 
-          _holdBeamPaint.shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              const Color(0xFF00FFCC).withValues(alpha: 0.8),
-              const Color(0xFF7000FF).withValues(alpha: 0.5),
-            ],
-          ).createShader(beamRect);
+          _holdBeamPaint.shader = _holdShaderForHeight(size.height);
 
-          canvas.drawRRect(RRect.fromRectAndRadius(beamRect, const Radius.circular(AppRadius.xs)), _holdBeamPaint);
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              beamRect,
+              const Radius.circular(AppRadius.xs),
+            ),
+            _holdBeamPaint,
+          );
         }
       }
 
@@ -1135,23 +1406,36 @@ class _RhythmGamePainter extends CustomPainter {
 
       if (node.noteType == NoteType.bonus && !node.hit) {
         final starRadius = platformHeight * 0.9;
-        canvas.drawCircle(Offset(nodeX, startY), starRadius + 4, _bonusHaloPaint);
+        canvas.drawCircle(
+          Offset(nodeX, startY),
+          starRadius + 4,
+          _bonusHaloPaint,
+        );
         canvas.drawCircle(Offset(nodeX, startY), starRadius, mainPaint);
       } else {
         final rect = RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(nodeX, startY), width: platformWidth, height: platformHeight),
+          Rect.fromCenter(
+            center: Offset(nodeX, startY),
+            width: platformWidth,
+            height: platformHeight,
+          ),
           const Radius.circular(9),
         );
 
         if (!node.hit) {
           final haloRect = RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(nodeX, startY), width: platformWidth + 8, height: platformHeight + 8),
+            Rect.fromCenter(
+              center: Offset(nodeX, startY),
+              width: platformWidth + 8,
+              height: platformHeight + 8,
+            ),
             const Radius.circular(AppRadius.md),
           );
-          _glowHaloPaint.color = (node.noteType == NoteType.highPitch
-                  ? const Color(0xFFFF007F)
-                  : const Color(0xFF00FFCC))
-              .withValues(alpha: 0.35);
+          _glowHaloPaint.color =
+              (node.noteType == NoteType.highPitch
+                      ? const Color(0xFFFF007F)
+                      : const Color(0xFF00FFCC))
+                  .withValues(alpha: 0.35);
           canvas.drawRRect(haloRect, _glowHaloPaint);
         }
 
@@ -1178,7 +1462,12 @@ class _RhythmGamePainter extends CustomPainter {
 
 /// 星空粒子
 class _Star {
-  _Star({required this.x, required this.y, required this.speed, required this.size});
+  _Star({
+    required this.x,
+    required this.y,
+    required this.speed,
+    required this.size,
+  });
   double x;
   double y;
   double speed;
@@ -1187,7 +1476,11 @@ class _Star {
 
 /// 冲击波环实体
 class _ShockwaveRing {
-  _ShockwaveRing({required this.position, required this.color, required this.maxRadius});
+  _ShockwaveRing({
+    required this.position,
+    required this.color,
+    required this.maxRadius,
+  });
 
   final Offset position;
   final Color color;
@@ -1206,7 +1499,12 @@ class _ShockwaveRing {
 
 /// 爆炸粒子实体
 class _Particle {
-  _Particle({required this.position, required this.velocity, required this.color, this.size = 3.5});
+  _Particle({
+    required this.position,
+    required this.velocity,
+    required this.color,
+    this.size = 3.5,
+  });
 
   Offset position;
   Offset velocity;

@@ -87,16 +87,16 @@ class PlaybackGuard extends ChangeNotifier {
   AudioRouteSnapshot? _routeAtPause;
   bool _resumeAfterInterruption = false;
 
-  /// 上次输出 [PlayDecision.allow] 日志的状态键，用于去重连续相同的放行日志，
-  /// 避免在状态未变化时高频刷屏冲掉关键诊断记录。
-  String? _lastAllowLogKey;
-
   /// 最近一次暂停归因的记录时间。
   ///
   /// 用于区分「真实的用户暂停」与「系统转发的 pause 命令」（真机实测
   /// MIUI 在蓝牙断开时给 MediaSession 补发 pause，两者到达顺序不定）：
   /// 5 秒内的 user 记录视为系统转发链，断连事件允许覆盖。
   DateTime? _lastPauseRecordedAt;
+
+  /// 最近一次 [decide] 日志的去重键，仅用于折叠连续完全相同的 allow 日志。
+  (PlayOrigin, String, bool, PlayDecision, InterruptionPhase, PauseCause?)?
+  _lastDecisionLogKey;
 
   /// 当前焦点占用阶段。
   InterruptionPhase get focus => _focus;
@@ -121,6 +121,7 @@ class PlaybackGuard extends ChangeNotifier {
     required AudioRouteSnapshot currentRoute,
   }) {
     final previous = _focus;
+    final previousPause = _lastPause;
     _focus = phase;
     // 打断前已在播放：记录「因打断而暂停」，并保存此刻的路由，
     // 供恢复时做 I1 一致性检查。
@@ -129,15 +130,13 @@ class PlaybackGuard extends ChangeNotifier {
         _lastPause = PauseCause.interruption;
         _routeAtPause = currentRoute;
       }
-      _resumeAfterInterruption = wasPlaying && _lastPause == PauseCause.interruption;
+      _resumeAfterInterruption =
+          wasPlaying && _lastPause == PauseCause.interruption;
     }
-    if (previous != _focus) {
-      _lastAllowLogKey = null;
-      notifyListeners();
-    } else if (phase != InterruptionPhase.ducked &&
-        phase != InterruptionPhase.none) {
-      _lastAllowLogKey = null;
+    if (previous != _focus || previousPause != _lastPause) {
+      _lastDecisionLogKey = null;
     }
+    if (previous != _focus) notifyListeners();
   }
 
   /// 记录音频焦点归还/打断结束。
@@ -155,7 +154,7 @@ class PlaybackGuard extends ChangeNotifier {
       }
     }
     if (previous != InterruptionPhase.none) {
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -178,7 +177,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.user || _lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -187,7 +186,7 @@ class PlaybackGuard extends ChangeNotifier {
   void clearFocus() {
     if (_focus != InterruptionPhase.none) {
       _focus = InterruptionPhase.none;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -214,7 +213,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
       return;
     }
@@ -228,12 +227,9 @@ class PlaybackGuard extends ChangeNotifier {
       final recentUserPause =
           _lastPause == PauseCause.user &&
           _lastPauseRecordedAt != null &&
-          now.difference(_lastPauseRecordedAt!) <
-              const Duration(seconds: 5);
+          now.difference(_lastPauseRecordedAt!) < const Duration(seconds: 5);
       if (_lastPause == PauseCause.user && !recentUserPause) {
-        debugPrint(
-          '[KA Music][gate] disconnect ignored (real user pause)',
-        );
+        debugPrint('[KA Music][gate] disconnect ignored (real user pause)');
         return;
       }
       final previousPause = _lastPause;
@@ -251,7 +247,7 @@ class PlaybackGuard extends ChangeNotifier {
         _routeAtPause = currentRoute;
       }
       debugPrint('[KA Music][gate] pause recorded: disconnect');
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
       return;
     }
@@ -261,7 +257,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = cause;
       _lastPauseRecordedAt = now;
       _routeAtPause = currentRoute;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       debugPrint('[KA Music][gate] pause recorded: $cause');
       notifyListeners();
     }
@@ -275,7 +271,7 @@ class PlaybackGuard extends ChangeNotifier {
     if (_lastPause == PauseCause.disconnect) {
       _lastPause = null;
       _routeAtPause = null;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -296,7 +292,7 @@ class PlaybackGuard extends ChangeNotifier {
       _lastPause = null;
       _routeAtPause = null;
       _resumeAfterInterruption = false;
-      _lastAllowLogKey = null;
+      _lastDecisionLogKey = null;
       notifyListeners();
     }
   }
@@ -318,7 +314,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput == snapshot.hasExternalOutput ||
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
-          _lastAllowLogKey = null;
+          _lastDecisionLogKey = null;
           // 只给「可恢复」信号，不在这里清除归因：真正续播可能因焦点
           // 占用/起播失败而未发生，提前清会让内存与磁盘标记不一致。
           // 归因由 _startPlayback 在确认起播成功后统一清除。
@@ -334,7 +330,7 @@ class PlaybackGuard extends ChangeNotifier {
             atPause.hasExternalOutput &&
             snapshot.hasExternalOutput) {
           _resumeAfterInterruption = true;
-          _lastAllowLogKey = null;
+          _lastDecisionLogKey = null;
           return true;
         }
         return false;
@@ -357,20 +353,21 @@ class PlaybackGuard extends ChangeNotifier {
     bool activeSession = false,
   }) {
     final decision = _decide(origin, route, activeSession: activeSession);
-    if (decision == PlayDecision.allow) {
-      final logKey =
-          '${origin.name}|${route.short}|$activeSession|$_focus|$_lastPause';
-      if (logKey != _lastAllowLogKey) {
-        _lastAllowLogKey = logKey;
-        debugPrint(
-          '[KA Music][gate] decide(${origin.name}, ${route.short}) '
-          '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
-        );
-      }
-    } else {
-      _lastAllowLogKey = null;
+    final routeShort = route.short;
+    final logKey = (
+      origin,
+      routeShort,
+      activeSession,
+      decision,
+      _focus,
+      _lastPause,
+    );
+    final shouldLog =
+        decision != PlayDecision.allow || logKey != _lastDecisionLogKey;
+    _lastDecisionLogKey = logKey;
+    if (shouldLog) {
       debugPrint(
-        '[KA Music][gate] decide(${origin.name}, ${route.short}) '
+        '[KA Music][gate] decide(${origin.name}, $routeShort) '
         '-> ${decision.name} (focus=$_focus, lastPause=$_lastPause)',
       );
     }
@@ -447,9 +444,7 @@ class PlaybackGuard extends ChangeNotifier {
       // （或暂停前就没有外部输出，即用户本来就在外放听歌）。
       if (isAutomatic && !route.hasExternalOutput) {
         final atPause = _routeAtPause;
-        if (atPause != null &&
-            atPause.known &&
-            atPause.hasExternalOutput) {
+        if (atPause != null && atPause.known && atPause.hasExternalOutput) {
           return PlayDecision.defer;
         }
       }

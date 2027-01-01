@@ -1,8 +1,7 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/json_codec_offload.dart';
 import 'file_cache_store.dart';
 
 /// 缓存读取结果。
@@ -32,8 +31,7 @@ class CacheResult<T> {
 /// 迁移策略：首次访问某 key 且文件不存在时，回退读取 SharedPreferences 中的
 /// 旧值并顺手迁移到文件，之后该 key 便不再出现在首选项里。
 class CacheService {
-  CacheService({FileCacheStore? store})
-    : _store = store ?? FileCacheStore();
+  CacheService({FileCacheStore? store}) : _store = store ?? FileCacheStore();
 
   final FileCacheStore _store;
 
@@ -67,7 +65,7 @@ class CacheService {
 
   // ===== key 命名规范 =====
   // 首页（匿名可访问，登出不清理）：cache_home
-  // 歌单详情：cache_playlist_{playlistId}
+  // 歌单详情：cache_playlist_{userId}_{playlistId}，无有效 UID 时仅公开歌单省略账号段
   // 专辑详情：cache_album_{albumId}
   // 歌手详情：cache_artist_{artistId}
   // 用户信息：cache_user_{userId}
@@ -93,9 +91,7 @@ class CacheService {
     if (raw == null) return null;
     try {
       // 只把大块 JSON 交给后台，业务解码闭包可能捕获页面或平台对象。
-      final decoded = raw.length >= 128 * 1024
-          ? await compute(jsonDecode, raw)
-          : jsonDecode(raw);
+      final decoded = await JsonCodecOffload.decodeJson(raw);
       if (decoded is! Map<String, dynamic>) return null;
       final payload = decoded[_payloadKey];
       if (payload is! Map<String, dynamic>) return null;
@@ -103,7 +99,9 @@ class CacheService {
       final timestamp = savedAt is num
           ? DateTime.fromMillisecondsSinceEpoch(savedAt.toInt())
           : null;
-      final age = timestamp == null ? null : DateTime.now().difference(timestamp);
+      final age = timestamp == null
+          ? null
+          : DateTime.now().difference(timestamp);
       return CacheResult<T>(
         data: decode(payload),
         savedAt: timestamp,
@@ -149,7 +147,7 @@ class CacheService {
   ///
   /// 优先写文件；文件不可用时退回 SharedPreferences，避免缓存彻底不可用。
   Future<void> write(String key, Map<String, dynamic> payload) async {
-    final wrapper = jsonEncode({
+    final wrapper = await JsonCodecOffload.encodeJson({
       _savedAtKey: DateTime.now().millisecondsSinceEpoch,
       _payloadKey: payload,
     });

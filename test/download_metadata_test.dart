@@ -89,10 +89,14 @@ void main() {
         expect(path, endsWith('.$extension'));
         expect(await File(path).readAsBytes(), bytes);
         if (extension == 'mp3') {
-          await expectLater(service.cacheForPlayback(
-            song: song, quality: AudioQuality.lossless,
-            url: 'http://127.0.0.1:${server.port}/audio',
-          ), throwsFormatException);
+          await expectLater(
+            service.cacheForPlayback(
+              song: song,
+              quality: AudioQuality.lossless,
+              url: 'http://127.0.0.1:${server.port}/audio',
+            ),
+            throwsFormatException,
+          );
           expect(await File(path).readAsBytes(), bytes);
         }
       },
@@ -106,7 +110,9 @@ void main() {
       final originalLrc = await File(
         '${temporary.path}${Platform.pathSeparator}original.lrc',
       ).writeAsString('外部歌词');
-      final output = File('${temporary.path}${Platform.pathSeparator}tagged.$extension');
+      final output = File(
+        '${temporary.path}${Platform.pathSeparator}tagged.$extension',
+      );
       final result = await DownloadMetadataWriter.write(
         sourcePath: original.path,
         filePath: output.path,
@@ -118,7 +124,12 @@ void main() {
       expect(await original.readAsBytes(), before);
       expect(await originalLrc.readAsString(), '外部歌词');
       expect(readMetadata(output).title, song.title);
-      expect(await File('${temporary.path}${Platform.pathSeparator}tagged.lrc').readAsString(), lrc);
+      expect(
+        await File(
+          '${temporary.path}${Platform.pathSeparator}tagged.lrc',
+        ).readAsString(),
+        lrc,
+      );
     });
 
     test(
@@ -162,7 +173,9 @@ void main() {
             );
           }
         } else {
-          final beforeFile = File('${temporary.path}${Platform.pathSeparator}before.mp3');
+          final beforeFile = File(
+            '${temporary.path}${Platform.pathSeparator}before.mp3',
+          );
           await beforeFile.writeAsBytes(before);
           final beforeOffset = (await inspectAudioFile(beforeFile.path)).offset;
           final afterOffset = (await inspectAudioFile(audio.path)).offset;
@@ -198,7 +211,12 @@ void main() {
       expect(tags.album, song.albumName);
       expect(tags.lyrics, lrc);
       expect(tags.pictures.single.bytes, cover);
-      expect(await File('${temporary.path}${Platform.pathSeparator}offline.lrc').readAsString(), lrc);
+      expect(
+        await File(
+          '${temporary.path}${Platform.pathSeparator}offline.lrc',
+        ).readAsString(),
+        lrc,
+      );
     },
   );
 
@@ -323,14 +341,21 @@ void main() {
       expect(result.lyricsEmbedded, isFalse);
       expect(result.sidecarWritten, isTrue);
       expect(await audio.readAsBytes(), original);
-      expect(await File('${temporary.path}${Platform.pathSeparator}song.lrc').readAsString(), lrc);
+      expect(
+        await File(
+          '${temporary.path}${Platform.pathSeparator}song.lrc',
+        ).readAsString(),
+        lrc,
+      );
     },
   );
 
   test(
     'malformed FLAC is left unchanged while embedding failure saves LRC',
     () async {
-      final audio = File('${temporary.path}${Platform.pathSeparator}broken.flac');
+      final audio = File(
+        '${temporary.path}${Platform.pathSeparator}broken.flac',
+      );
       final original = [...ascii.encode('fLaC'), 0x80, 0, 0, 34, 1, 2];
       await audio.writeAsBytes(original);
       final result = await DownloadMetadataWriter.write(
@@ -341,7 +366,12 @@ void main() {
       expect(result.tagsWritten, isFalse);
       expect(result.sidecarWritten, isTrue);
       expect(await audio.readAsBytes(), original);
-      expect(await File('${temporary.path}${Platform.pathSeparator}broken.lrc').readAsString(), lrc);
+      expect(
+        await File(
+          '${temporary.path}${Platform.pathSeparator}broken.lrc',
+        ).readAsString(),
+        lrc,
+      );
     },
   );
 
@@ -357,7 +387,12 @@ void main() {
     );
     expect(result.lyricsEmbedded, isTrue);
     expect(result.sidecarWritten, isTrue);
-    expect(await File('${temporary.path}${Platform.pathSeparator}song.lrc').readAsString(), lrc);
+    expect(
+      await File(
+        '${temporary.path}${Platform.pathSeparator}song.lrc',
+      ).readAsString(),
+      lrc,
+    );
   });
 
   test('lyric export retains long-track timestamps and translation lines', () {

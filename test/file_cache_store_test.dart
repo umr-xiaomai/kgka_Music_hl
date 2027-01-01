@@ -82,11 +82,10 @@ void main() {
 
     test('写入是原子的：不留下 .tmp 残留', () async {
       await store.writeString('k', 'value');
-      final files = namespaceDir(tempRoot, FileCacheStore.defaultNamespace)
-          .listSync()
-          .whereType<File>()
-          .map((f) => f.path)
-          .toList();
+      final files = namespaceDir(
+        tempRoot,
+        FileCacheStore.defaultNamespace,
+      ).listSync().whereType<File>().map((f) => f.path).toList();
       expect(files, isNotEmpty);
       expect(files.any((p) => p.endsWith('.tmp')), isFalse);
     });
@@ -100,10 +99,10 @@ void main() {
 
     test('损坏（空）的文件返回 null 而不是抛异常', () async {
       await store.writeString('k', 'ok');
-      final files = namespaceDir(tempRoot, FileCacheStore.defaultNamespace)
-          .listSync()
-          .whereType<File>()
-          .toList();
+      final files = namespaceDir(
+        tempRoot,
+        FileCacheStore.defaultNamespace,
+      ).listSync().whereType<File>().toList();
       expect(files, isNotEmpty);
       files.first.writeAsStringSync('');
       expect(await store.readString('k'), isNull);
@@ -119,10 +118,9 @@ void main() {
       expect(await store.writeString('k', 'v2'), isTrue);
       expect(await store.readString('k'), 'v2');
       expect(
-        cacheDir
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.tmp')),
+        cacheDir.listSync().whereType<File>().where(
+          (f) => f.path.endsWith('.tmp'),
+        ),
         isEmpty,
       );
     });
@@ -242,11 +240,7 @@ void main() {
     test('await remove 后立即读取不会命中旧文件', () async {
       await store.writeString('k', 'old');
       await store.remove('k');
-      expect(
-        await store.readString('k'),
-        isNull,
-        reason: 'remove 返回时删除必须已经生效',
-      );
+      expect(await store.readString('k'), isNull, reason: 'remove 返回时删除必须已经生效');
     });
 
     test('remove 后立即重写能读到新值', () async {
@@ -277,11 +271,7 @@ void main() {
       ]);
       final result = await store.readString('k');
       expect(result, isNotNull);
-      expect(
-        result!.length,
-        big.length,
-        reason: '并发写入不应产生截断或拼接的损坏内容',
-      );
+      expect(result!.length, big.length, reason: '并发写入不应产生截断或拼接的损坏内容');
     });
 
     test('并发写入最终值是其中之一，且写入顺序被保留', () async {
@@ -332,8 +322,9 @@ void main() {
       final base = Directory(
         '${tempRoot.path}${Platform.pathSeparator}blocked_base',
       )..createSync(recursive: true);
-      File('${base.path}${Platform.pathSeparator}kv_cache')
-          .writeAsStringSync('x');
+      File(
+        '${base.path}${Platform.pathSeparator}kv_cache',
+      ).writeAsStringSync('x');
 
       final broken = FileCacheStore(directory: base);
       expect(await broken.ensureReady(), isFalse);
@@ -397,10 +388,7 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('cache_old'), isNull);
       expect(
-        await cache.read<Map<String, dynamic>>(
-          'cache_old',
-          decode: (j) => j,
-        ),
+        await cache.read<Map<String, dynamic>>('cache_old', decode: (j) => j),
         isNotNull,
       );
     });
@@ -409,10 +397,7 @@ void main() {
       await cache.write('cache_x', {'a': 1});
       await cache.remove('cache_x');
       expect(
-        await cache.read<Map<String, dynamic>>(
-          'cache_x',
-          decode: (j) => j,
-        ),
+        await cache.read<Map<String, dynamic>>('cache_x', decode: (j) => j),
         isNull,
         reason: '收藏/歌单编辑依赖 await remove 后立刻读不到旧值',
       );
@@ -476,10 +461,7 @@ void main() {
         );
       }
       expect(
-        await cache.read<Map<String, dynamic>>(
-          'cache_home',
-          decode: (j) => j,
-        ),
+        await cache.read<Map<String, dynamic>>('cache_home', decode: (j) => j),
         isNotNull,
         reason: '首页缓存匿名可访问，登出不应清理',
       );

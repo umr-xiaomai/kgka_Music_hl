@@ -137,7 +137,10 @@ void main() {
       await load(address);
       expect(player.lastSource, isA<ProgressiveAudioSource>());
       final source = player.lastSource! as ProgressiveAudioSource;
-      expect(source.uri, address == remote ? Uri.parse(remote) : Uri.file(local));
+      expect(
+        source.uri,
+        address == remote ? Uri.parse(remote) : Uri.file(local),
+      );
       expect(
         source.options?.darwinAssetOptions?.preferPreciseDurationAndTiming,
         isTrue,

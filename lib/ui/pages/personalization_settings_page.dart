@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
 import '../widgets/app_section.dart';
+import '../widgets/state_selector.dart';
 
 import '../../controllers/theme_controller.dart';
 import '../widgets/toast.dart';
@@ -31,9 +32,8 @@ class _PersonalizationSettingsPageState
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
       ),
-      body: AnimatedBuilder(
-        animation: widget.themeController,
-        builder: (context, _) {
+      body: Builder(
+        builder: (context) {
           final tc = widget.themeController;
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
@@ -41,110 +41,142 @@ class _PersonalizationSettingsPageState
               // ===== 外观模式 =====
               _SectionHeader(title: '外观模式'),
               const SizedBox(height: 8),
-              _SettingsCard(
-                children: [
-                  _ThemeModeSelector(
-                    currentMode: tc.themeMode,
-                    onChanged: (mode) => tc.setThemeMode(mode),
-                  ),
-                ],
+              ListenableSelector<ThemeMode>(
+                listenable: tc,
+                selector: () => tc.themeMode,
+                builder: (context, themeMode, _) {
+                  return _SettingsCard(
+                    children: [
+                      _ThemeModeSelector(
+                        currentMode: themeMode,
+                        onChanged: (mode) => tc.setThemeMode(mode),
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 24),
               // ===== 配色方案 =====
               _SectionHeader(title: '配色方案'),
               const SizedBox(height: 8),
-              _SettingsCard(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                    child: Wrap(
-                      spacing: 14,
-                      runSpacing: 14,
-                      children: ThemeController.presetColors.map((preset) {
-                        final selected = tc.seedColor == preset.color;
-                        return _ColorDot(
-                          color: preset.color,
-                          label: preset.name,
-                          selected: selected,
-                          onTap: () => tc.setSeedColor(preset.color),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                  if (tc.hasCustomSeedColor) ...[
-                    const _SettingsDivider(),
-                    _SettingsTile(
-                      icon: Icons.refresh_rounded,
-                      iconColor: colorScheme.primary,
-                      title: '恢复默认配色',
-                      onTap: () => tc.setSeedColor(const Color(0xFF1478FF)),
-                    ),
-                  ],
-                ],
+              ListenableSelector<({Color seedColor, bool hasCustom})>(
+                listenable: tc,
+                selector: () =>
+                    (seedColor: tc.seedColor, hasCustom: tc.hasCustomSeedColor),
+                builder: (context, colorState, _) {
+                  return _SettingsCard(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                        child: Wrap(
+                          spacing: 14,
+                          runSpacing: 14,
+                          children: ThemeController.presetColors.map((preset) {
+                            final selected =
+                                colorState.seedColor == preset.color;
+                            return _ColorDot(
+                              color: preset.color,
+                              label: preset.name,
+                              selected: selected,
+                              onTap: () => tc.setSeedColor(preset.color),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      if (colorState.hasCustom) ...[
+                        const _SettingsDivider(),
+                        _SettingsTile(
+                          icon: Icons.refresh_rounded,
+                          iconColor: colorScheme.primary,
+                          title: '恢复默认配色',
+                          onTap: () => tc.setSeedColor(const Color(0xFF1478FF)),
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
               if (!kIsWeb) ...[
                 const SizedBox(height: 24),
                 // ===== 自定义背景图 =====
                 _SectionHeader(title: '全局背景图'),
                 const SizedBox(height: 8),
-                _SettingsCard(
-                  children: [
-                    _SettingsSwitchTile(
-                      icon: Icons.image_rounded,
-                      iconColor: colorScheme.primary,
-                      title: '启用自定义背景',
-                      subtitle: '在所有页面上方显示自定义背景图',
-                      value: tc.backgroundEnabled,
-                      onChanged: tc.backgroundImagePath == null
-                          ? null
-                          : (value) => tc.setBackgroundEnabled(value),
-                    ),
-                    const _SettingsDivider(),
-                    _SettingsTile(
-                      icon: Icons.photo_library_rounded,
-                      iconColor: colorScheme.primary,
-                      title: '选择背景图',
-                      subtitle: tc.backgroundImagePath == null
-                          ? '点击从相册选择图片'
-                          : '已选择背景图',
-                      onTap: () => _pickImage(),
-                    ),
-                    if (tc.backgroundImagePath != null) ...[
-                      const _SettingsDivider(),
-                      _SettingsTile(
-                        icon: Icons.visibility_rounded,
-                        iconColor: colorScheme.primary,
-                        title: '背景预览',
-                        subtitle: '点击查看当前背景效果',
-                        onTap: () =>
-                            _showPreview(context, tc.backgroundImagePath!),
-                      ),
-                      const _SettingsDivider(),
-                      _BackgroundOpacitySlider(
-                        value: tc.backgroundOpacity,
-                        onChanged: (v) => tc.setBackgroundOpacity(v),
-                      ),
-                      const _SettingsDivider(),
-                      _SettingsTile(
-                        icon: Icons.delete_outline_rounded,
-                        iconColor: colorScheme.error,
-                        title: '移除背景图',
-                        titleColor: colorScheme.error,
-                        onTap: () => _confirmRemove(context),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 24),
-                // ===== 背景预览区域 =====
-                if (tc.backgroundImagePath != null) ...[
-                  _SectionHeader(title: '当前背景预览'),
-                  const SizedBox(height: 8),
-                  _BackgroundPreviewCard(
-                    imagePath: tc.backgroundImagePath!,
+                ListenableSelector<
+                  ({bool enabled, String? imagePath, double opacity})
+                >(
+                  listenable: tc,
+                  selector: () => (
+                    enabled: tc.backgroundEnabled,
+                    imagePath: tc.backgroundImagePath,
                     opacity: tc.backgroundOpacity,
                   ),
-                ],
+                  builder: (context, bg, _) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _SettingsCard(
+                          children: [
+                            _SettingsSwitchTile(
+                              icon: Icons.image_rounded,
+                              iconColor: colorScheme.primary,
+                              title: '启用自定义背景',
+                              subtitle: '在所有页面上方显示自定义背景图',
+                              value: bg.enabled,
+                              onChanged: bg.imagePath == null
+                                  ? null
+                                  : (value) => tc.setBackgroundEnabled(value),
+                            ),
+                            const _SettingsDivider(),
+                            _SettingsTile(
+                              icon: Icons.photo_library_rounded,
+                              iconColor: colorScheme.primary,
+                              title: '选择背景图',
+                              subtitle: bg.imagePath == null
+                                  ? '点击从相册选择图片'
+                                  : '已选择背景图',
+                              onTap: () => _pickImage(),
+                            ),
+                            if (bg.imagePath != null) ...[
+                              const _SettingsDivider(),
+                              _SettingsTile(
+                                icon: Icons.visibility_rounded,
+                                iconColor: colorScheme.primary,
+                                title: '背景预览',
+                                subtitle: '点击查看当前背景效果',
+                                onTap: () =>
+                                    _showPreview(context, bg.imagePath!),
+                              ),
+                              const _SettingsDivider(),
+                              _BackgroundOpacitySlider(
+                                value: bg.opacity,
+                                onChanged: (v) => tc.setBackgroundOpacity(v),
+                              ),
+                              const _SettingsDivider(),
+                              _SettingsTile(
+                                icon: Icons.delete_outline_rounded,
+                                iconColor: colorScheme.error,
+                                title: '移除背景图',
+                                titleColor: colorScheme.error,
+                                onTap: () => _confirmRemove(context),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+                        // ===== 背景预览区域 =====
+                        if (bg.imagePath != null) ...[
+                          _SectionHeader(title: '当前背景预览'),
+                          const SizedBox(height: 8),
+                          _BackgroundPreviewCard(
+                            imagePath: bg.imagePath!,
+                            opacity: bg.opacity,
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
               ],
             ],
           );

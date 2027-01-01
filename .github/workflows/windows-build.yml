@@ -1,9 +1,10 @@
 name: Build Windows x64 ZIP
 
-# 触发条件（与 ios-build.yml 保持一致）：
+# 触发条件：
 #   1. 推送到 master 或 main 分支时自动构建
 #   2. 推送 v* 标签时构建并自动发布 GitHub Release
-#   3. 也可在 Actions 页面手动触发 (workflow_dispatch)
+#   3. PR 验证 x64 Release 构建，不发布或清理历史记录
+#   4. 也可在 Actions 页面手动触发 (workflow_dispatch)
 #
 # 目标平台说明：Flutter 3.47+ 的 Windows 桌面只保留 x64 与 arm64，
 # 已不再提供 32 位 win32 目标，因此本工作流只产出 x64 包。
@@ -15,12 +16,11 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
-# 创建 Release 需要 contents 写权限；清理旧的 workflow run 需要 actions 写权限
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 # 同一分支有新提交时取消上一次运行，省 Actions 额度
 concurrency:
@@ -32,6 +32,8 @@ jobs:
     name: Build Windows x64
     runs-on: windows-latest
     timeout-minutes: 40
+    outputs:
+      zip: ${{ steps.pack.outputs.zip }}
 
     steps:
       - name: Checkout repository
@@ -105,7 +107,7 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-infos
 
       - name: Test playback and download interactions
-        run: flutter test --no-pub test/player_interaction_test.dart test/playlist_download_lifecycle_test.dart test/toast_lifecycle_test.dart
+        run: flutter test --no-pub test/player_interaction_test.dart test/playlist_download_lifecycle_test.dart test/toast_lifecycle_test.dart test/desktop_local_music_parity_test.dart
 
       # ⚠️ 关键修复：新版 MSVC（VS 2022 17.14+ / STL 14.44+）把
       # <experimental/coroutine> 的弃用从警告升级为 STL1011 硬错误，
@@ -123,7 +125,7 @@ jobs:
         shell: pwsh
         run: flutter build windows --release --no-pub
 
-      - name: Package release folder into ZIP
+      - name: Package release folder into ZIP and generate SHA-256 checksum
         id: pack
         shell: pwsh
         run: |
@@ -138,19 +140,36 @@ jobs:
                   Select-Object -First 1).Matches[0].Groups[1].Value
           $zip = "kgmusic_windows_x64_v$ver.zip"
           Compress-Archive -Path "$src/*" -DestinationPath $zip -Force
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zip.sha256" -Value "$digest  $zip`n" -Encoding ascii -NoNewline
           Write-Host "✅ ZIP created: $zip ($([math]::Round((Get-Item $zip).Length/1MB,1)) MB)"
           "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       # 方式一：通过工作流产物 (Artifacts) 提供下载（每次分支推送都会生成）
-      - name: Upload ZIP as Artifact
+      - name: Upload ZIP and checksum as Artifact
         uses: actions/upload-artifact@v4
         with:
           name: kgka-music-windows-x64
-          path: ${{ steps.pack.outputs.zip }}
+          path: |
+            ${{ steps.pack.outputs.zip }}
+            ${{ steps.pack.outputs.zip }}.sha256
           if-no-files-found: error
           retention-days: 30
 
-      # 方式二：推送 v* 标签时，自动创建 GitHub Release 并附上 ZIP
+  publish-and-cleanup:
+    needs: build-windows
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: kgka-music-windows-x64
+
+      # 方式二：推送 v* 标签时，自动创建 GitHub Release 并附上 ZIP 和校验文件
       # 命名沿用现有 Release 资产风格（kgmusic_android_vX.Y.Z.apk / kgka_music.ipa）
       - name: Create GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -158,7 +177,10 @@ jobs:
         with:
           name: KA Music ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          files: ${{ steps.pack.outputs.zip }}
+          files: |
+            ${{ needs.build-windows.outputs.zip }}
+            ${{ needs.build-windows.outputs.zip }}.sha256
+          fail_on_unmatched_files: true
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

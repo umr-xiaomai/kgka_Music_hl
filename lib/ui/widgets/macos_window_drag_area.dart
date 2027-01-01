@@ -10,34 +10,51 @@ import '../../services/macos_system_service.dart';
 class MacosWindowFrame extends StatelessWidget {
   const MacosWindowFrame({super.key, required this.child});
 
+  static const double _titleBarHeight = 32.0;
+
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     if (!MacosSystemService.isMacOS) return child;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _MacosTopInsetMediaQuery(minTopInset: _titleBarHeight, child: child),
+        const Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: _titleBarHeight,
+          child: MacosWindowDragArea(),
+        ),
+      ],
+    );
+  }
+}
+
+class _MacosTopInsetMediaQuery extends StatelessWidget {
+  const _MacosTopInsetMediaQuery({
+    required this.minTopInset,
+    required this.child,
+  });
+
+  final double minTopInset;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    const height = 32.0;
-    final top = media.padding.top < height ? height : media.padding.top;
+    final top = media.padding.top < minTopInset
+        ? minTopInset
+        : media.padding.top;
+    final viewTop = media.viewPadding.top < top ? top : media.viewPadding.top;
     return MediaQuery(
       data: media.copyWith(
         padding: media.padding.copyWith(top: top),
-        viewPadding: media.viewPadding.copyWith(
-          top: media.viewPadding.top < top ? top : media.viewPadding.top,
-        ),
+        viewPadding: media.viewPadding.copyWith(top: viewTop),
       ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          child,
-          const Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: height,
-            child: MacosWindowDragArea(),
-          ),
-        ],
-      ),
+      child: child,
     );
   }
 }

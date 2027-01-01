@@ -18,6 +18,7 @@ import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
 import '../../services/playlist_export.dart';
 import '../widgets/artwork.dart';
+import '../widgets/clickable_artist_text.dart';
 import '../widgets/cover_palette.dart';
 import '../widgets/expandable_intro.dart';
 import '../widgets/favorite_button.dart';
@@ -27,12 +28,12 @@ import '../widgets/mini_player.dart';
 import '../widgets/now_playing_badge.dart';
 import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
+import '../widgets/playlist_feedback.dart';
 import '../widgets/marquee_text.dart';
 import '../adaptive_layout.dart';
 import '../widgets/scroll_to_list_row.dart';
 import '../widgets/scroll_to_top_button.dart';
 import '../widgets/state_selector.dart';
-import 'artist_detail_page.dart';
 import 'comment_page.dart';
 
 /// 缓存中完整歌单歌曲列表的 key 后缀。
@@ -72,6 +73,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   // 已确认删除的歌单曲目，不能被本次进页时发出的旧请求重新加入。
   final _removedSongIds = <String>{};
   CacheService get _cache => widget.auth.playlistCache;
+  late final int _entryAccount;
+
+  // 同一歌单 ID 可在切号后重新使用。曲目与详情分开返回，都要核对归属。
+  bool get _canApplyRead =>
+      mounted && (_isAlbum || widget.auth.accountGeneration == _entryAccount);
 
   PlaylistSummary? _info;
   AlbumDetail? _albumDetail;
@@ -202,6 +208,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   @override
   void initState() {
     super.initState();
+    _entryAccount = widget.auth.accountGeneration;
     _scrollController.addListener(_onScrollChanged);
     _loadInitial();
   }
@@ -311,9 +318,27 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       ? songs
       : songs.where((song) => !_removedSongIds.contains(song.id)).toList();
 
-  String get _fullSongsCacheKey => _isAlbum
-      ? 'cache_album_${widget.playlist.albumId ?? widget.playlist.id}$_fullSongsCacheSuffix'
-      : 'cache_playlist_${widget.playlist.id}$_fullSongsCacheSuffix';
+  bool get _accountScopedPlaylist {
+    if (_isAlbum) return false;
+    final source = widget.playlist.sourceGlobalId;
+    return widget.playlist.isCreatedPlaylist ||
+        widget.playlist.isLikedPlaylist ||
+        source == null ||
+        source.isEmpty;
+  }
+
+  String? get _detailCacheKey => widget.auth.playlistDetailCacheKey(
+    _isAlbum
+        ? (widget.playlist.albumId ?? widget.playlist.id)
+        : widget.playlist.id,
+    album: _isAlbum,
+    accountScoped: _accountScopedPlaylist,
+  );
+
+  String? get _fullSongsCacheKey {
+    final key = _detailCacheKey;
+    return key == null ? null : '$key$_fullSongsCacheSuffix';
+  }
 
   Future<List<Song>> _requestAllSongs({
     void Function(List<Song>)? onFirstBatch,
@@ -347,10 +372,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     try {
       final songs = await _requestAllSongs(
         onFirstBatch: (batch) {
-          if (!mounted || _songs.isNotEmpty) return;
+          if (!_canApplyRead || _songs.isNotEmpty) return;
           setState(() {
             _songs.addAll(_retainedSongs(_uniqueSongs(batch)));
             _songsRevision++;
+            _errorMessage = null;
             _isInitialLoading = false;
           });
         },
@@ -367,12 +393,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       ..addAll(_retainedSongs(songs));
     _songsRevision++;
     _allSongsLoaded = true;
+    _errorMessage = null;
     _loadMoreError = null;
     _isInitialLoading = false;
   }
 
   /// 加载完整歌单（已加载/正在加载时复用同一个 Future）。
   Future<void> _loadAllSongs() {
+    if (!_canApplyRead) return Future.value();
     if (_isStaticCollection || _allSongsLoaded) return Future.value();
     if (_allSongsFuture case final loading?) return loading;
     if (_entrySongsRefreshFuture case final loading?) {
@@ -382,21 +410,30 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     return _initialLoadFuture ?? (_allSongsFuture = _fetchAllSongs());
   }
 
+  Future<void> _refreshForCache(
+    Future<void> Function(bool Function() canWrite) refresh,
+  ) => _isAlbum
+      ? refresh(() => true)
+      : widget.auth.refreshPlaylistCache(widget.playlist.id, refresh);
+
   Future<void> _fetchAllSongs() async {
     setState(() => _isLoadingAllSongs = true);
     try {
       // 优先尝试从完整歌单缓存读取（命中则跳过网络请求）
       CacheResult<Map<String, dynamic>>? fullCached;
-      try {
-        fullCached = await _cache.read<Map<String, dynamic>>(
-          _fullSongsCacheKey,
-          decode: (json) => json,
-          ttl: AppConfig.playlistDetailTtl,
-        );
-      } catch (_) {}
+      final cacheKey = _fullSongsCacheKey;
+      if (cacheKey != null) {
+        try {
+          fullCached = await _cache.read<Map<String, dynamic>>(
+            cacheKey,
+            decode: (json) => json,
+            ttl: AppConfig.playlistDetailTtl,
+          );
+        } catch (_) {}
+      }
 
-      if (!mounted) return;
-      List<Song> allSongs;
+      if (!_canApplyRead) return;
+      late List<Song> allSongs;
       final expected =
           widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
           widget.playlist.songCount ??
@@ -417,15 +454,19 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               .where((song) => song.hash.isNotEmpty),
         );
       } else {
-        allSongs = _retainedSongs(await _refreshSongsOnEntry());
-        if (!mounted) return;
-        // 写入完整歌单缓存，后续播放可直接复用
-        await _cache.write(_fullSongsCacheKey, {
-          'songs': allSongs.map((s) => s.toCache()).toList(),
+        await _refreshForCache((canWrite) async {
+          allSongs = _retainedSongs(await _refreshSongsOnEntry());
+          if (!_canApplyRead || !canWrite()) return;
+          final cacheKey = _fullSongsCacheKey;
+          if (cacheKey != null) {
+            await _cache.write(cacheKey, {
+              'songs': allSongs.map((s) => s.toCache()).toList(),
+            });
+          }
         });
       }
 
-      if (!mounted) return;
+      if (!_canApplyRead) return;
       setState(() {
         _isLoadingAllSongs = false;
         if (!_allSongsLoaded) _setCompleteSongs(allSongs);
@@ -437,13 +478,23 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
   }
 
+  // 整单操作可能在等待同一轮分页。已有页内重试时就地说明结果，避免再弹一次。
+  void _reportIncomplete(String message) {
+    if (!_canApplyRead) return;
+    if (!_isAlbum && _loadMoreError != null) {
+      setState(() => _loadMoreError = message);
+    } else {
+      Toast.error(message);
+    }
+  }
+
   /// 多选模式下，确保完整歌单已加载（全选/反选需针对整个歌单）。
   Future<void> _ensureAllSongsForSelection() async {
     if (_allSongsLoaded) return;
     await _loadAllSongs();
     if (!mounted) return;
     if (!_allSongsLoaded) {
-      Toast.error('完整歌单加载失败，仅对已加载的歌曲生效');
+      _reportIncomplete('完整歌单加载失败，仅对已加载的歌曲生效');
     }
   }
 
@@ -507,7 +558,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   /// 把选中的歌曲批量加入下载队列。
   Future<void> _downloadSelected() async {
-    if (_batchDownloading) return;
+    if (!_canApplyRead || _batchDownloading) return;
+    final account = _entryAccount;
     final selected = _songs
         .where((s) => _selectedHashes.contains(s.hash))
         .toList();
@@ -515,18 +567,28 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       Toast.info('请先选择歌曲');
       return;
     }
-    await _enqueueDownloads(selected, exitSelection: true);
+    if (!_canApplyRead || account != widget.auth.accountGeneration) return;
+    await _enqueueDownloads(
+      selected,
+      exitSelection: true,
+      expectedAccount: account,
+    );
   }
 
   Future<void> _downloadAll() async {
-    if (_batchDownloading) return;
+    if (!_canApplyRead || _batchDownloading) return;
+    final account = _entryAccount;
     final query = _searchQuery;
     final sort = _sortMode;
     if (!_allSongsLoaded) {
       await _loadAllSongs();
-      if (!mounted || _batchDownloading) return;
+      if (!_canApplyRead ||
+          account != widget.auth.accountGeneration ||
+          _batchDownloading) {
+        return;
+      }
       if (!_allSongsLoaded) {
-        Toast.error('完整歌单加载失败，请重试或选择已加载的歌曲');
+        _reportIncomplete('完整歌单加载失败，请重试或选择已加载的歌曲');
         return;
       }
     }
@@ -535,13 +597,20 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       Toast.info('歌单暂无可下载歌曲');
       return;
     }
-    await _enqueueDownloads(songs);
+    if (!_canApplyRead || account != widget.auth.accountGeneration) return;
+    await _enqueueDownloads(songs, expectedAccount: account);
   }
 
   Future<void> _enqueueDownloads(
     List<Song> songs, {
     bool exitSelection = false,
+    int? expectedAccount,
   }) async {
+    if (!_canApplyRead ||
+        (expectedAccount != null &&
+            expectedAccount != widget.auth.accountGeneration)) {
+      return;
+    }
     final downloads = widget.player.downloadController;
     if (downloads == null) {
       Toast.error('下载功能不可用');
@@ -553,6 +622,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         songs,
         widget.player.downloadQuality,
       );
+      if (!_canApplyRead ||
+          (expectedAccount != null &&
+              expectedAccount != widget.auth.accountGeneration)) {
+        return;
+      }
       final message = [
         if (result.enqueued > 0) '已加入下载队列 ${result.enqueued} 首',
         if (result.skipped > 0) '已跳过 ${result.skipped} 首',
@@ -577,20 +651,34 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _playAll() async {
-    if (_isStartingPlayback) return;
+    if (!_canApplyRead || _isStartingPlayback) return;
+    final account = _entryAccount;
     setState(() => _isStartingPlayback = true);
     try {
       // 不等待完整歌单网络请求：先用页面上已有歌曲立即建立队列并播放，
       // 这样首曲和“下一曲”都能马上响应。
       final startedQueue = List<Song>.of(_filteredSongs);
-      if (startedQueue.isEmpty) return;
-      await _playFromVisibleQueue(startedQueue.first, startedQueue);
+      if (startedQueue.isEmpty ||
+          !_canApplyRead ||
+          account != widget.auth.accountGeneration) {
+        return;
+      }
+      await _playFromVisibleQueue(startedQueue.first, startedQueue, account);
     } finally {
-      if (mounted) setState(() => _isStartingPlayback = false);
+      if (_canApplyRead) setState(() => _isStartingPlayback = false);
     }
   }
 
-  Future<void> _playFromVisibleQueue(Song song, List<Song> startedQueue) async {
+  Future<void> _playFromVisibleQueue(
+    Song song,
+    List<Song> startedQueue, [
+    int? expectedAccount,
+  ]) async {
+    if (!_canApplyRead ||
+        (expectedAccount != null &&
+            expectedAccount != widget.auth.accountGeneration)) {
+      return;
+    }
     final pending = widget.player.playSong(
       song,
       queue: startedQueue,
@@ -606,11 +694,17 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           entryRefresh,
           _searchQuery,
           _sortMode,
+          expectedAccount,
         ),
       );
     }
     await pending;
-    if (!mounted || request != widget.player.playRequestSerial) return;
+    if (!_canApplyRead ||
+        (expectedAccount != null &&
+            expectedAccount != widget.auth.accountGeneration) ||
+        request != widget.player.playRequestSerial) {
+      return;
+    }
     _showPlaybackErrorIfNeeded();
   }
 
@@ -619,12 +713,18 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     Future<List<Song>> entryRefresh,
     String query,
     _SongSortMode sortMode,
+    int? expectedAccount,
   ) async {
     // 退出详情页后仍由播放器核对来源身份，切源、删歌或清空后拒绝旧结果。
     final player = widget.player;
+    final auth = widget.auth;
+    final account = expectedAccount ?? (_isAlbum ? null : _entryAccount);
     try {
       final refreshedSongs = await entryRefresh;
-      if (refreshedSongs.isEmpty) return;
+      if ((account != null && account != auth.accountGeneration) ||
+          refreshedSongs.isEmpty) {
+        return;
+      }
       await player.replaceQueueIfMatches(
         expectedQueue: startedQueue,
         newQueue: _filterAndSortSongs(
@@ -672,8 +772,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Widget _refreshable(Widget child) {
     if (_isStaticCollection) return child;
     return RefreshIndicator(
-      notificationPredicate: (event) => event.depth == 0 &&
-          !_isSearching && !_selectionMode && !_isMutating,
+      notificationPredicate: (event) =>
+          event.depth == 0 && !_isSearching && !_selectionMode && !_isMutating,
       onRefresh: () => _loadInitial(force: true),
       child: child,
     );
@@ -720,23 +820,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       return;
     }
 
-    final cacheKey = _isAlbum
-        ? 'cache_album_${widget.playlist.albumId ?? widget.playlist.id}'
-        : 'cache_playlist_${widget.playlist.id}';
+    final cacheKey = _detailCacheKey;
 
     // 先读缓存，命中则立即显示
     CacheResult<Map<String, dynamic>>? cached;
     if (!force) {
-      cached = await _cache.read<Map<String, dynamic>>(
-        cacheKey,
-        decode: (json) {
-          if (json['songs'] is! List) throw const FormatException('无效的歌单缓存');
-          return json;
-        },
-        ttl: AppConfig.playlistDetailTtl,
-      );
+      if (cacheKey != null) {
+        cached = await _cache.read<Map<String, dynamic>>(
+          cacheKey,
+          decode: (json) {
+            if (json['songs'] is! List) {
+              throw const FormatException('无效的歌单缓存');
+            }
+            return json;
+          },
+          ttl: AppConfig.playlistDetailTtl,
+        );
+      }
     }
-    if (!mounted) return;
+    if (!_canApplyRead) return;
     if (cached != null) {
       final cacheData = cached.data;
       final infoJson = cacheData['info'];
@@ -754,8 +856,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         _songsRevision++;
         _isInitialLoading = false;
       });
-      final expectedCount = widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
-          widget.playlist.songCount ?? _info?.songCount;
+      final expectedCount =
+          widget.auth.findUserPlaylist(widget.playlist)?.songCount ??
+          widget.playlist.songCount ??
+          _info?.songCount;
       // 旧版本也可能仅缓存第一页，只有完整、未过期的快照可以跳过全量加载。
       if (!cached.isStale &&
           cacheData['complete'] == true &&
@@ -765,7 +869,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           (expectedCount == null || expectedCount == _songs.length)) {
         _allSongsLoaded = true;
         if (_isAlbum) {
-          unawaited(_loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id));
+          unawaited(
+            _loadAlbumDetail(widget.playlist.albumId ?? widget.playlist.id),
+          );
         }
         unawaited(_loadSimilarPlaylists());
         if (widget.player.currentSong != null) {
@@ -778,6 +884,22 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }
     }
 
+    await _refreshForCache(
+      (canWrite) => _refreshDetail(
+        cacheKey,
+        canWrite,
+        force: force,
+        hasCache: cached != null,
+      ),
+    );
+  }
+
+  Future<void> _refreshDetail(
+    String? cacheKey,
+    bool Function() canWrite, {
+    required bool force,
+    required bool hasCache,
+  }) async {
     if (_loadMoreError != null) setState(() => _loadMoreError = null);
     // 详情只补全标题、封面和介绍，慢响应不阻塞点歌、搜索或整单操作。
     final info = _isAlbum ? null : _loadPlaylistInfo();
@@ -788,19 +910,21 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
     try {
       final songs = await _refreshSongsOnEntry();
-      if (!mounted) return;
+      if (!_canApplyRead) return;
       setState(() => _setCompleteSongs(songs));
     } catch (error) {
-      if (!mounted) return;
+      if (!_canApplyRead) return;
       setState(() {
         _isInitialLoading = false;
-        if (_songs.isEmpty && cached == null && !force) {
-          _errorMessage = error.toString();
-        } else if (!_allSongsLoaded) {
-          _loadMoreError = error.toString();
+        if (_songs.isEmpty && !hasCache && !force) {
+          _errorMessage = _isAlbum
+              ? error.toString()
+              : playlistReadMessage(error);
+        } else if (!_isAlbum || !_allSongsLoaded) {
+          _loadMoreError = _allSongsLoaded ? '刷新失败，已保留当前列表，点击重试' : '加载失败，点击重试';
         }
       });
-      if (force) Toast.error('刷新失败，已保留当前列表');
+      if (force && _isAlbum) Toast.error('刷新失败，已保留当前列表');
       return;
     }
     unawaited(_loadSimilarPlaylists());
@@ -808,8 +932,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       unawaited(_autoLocateCurrentSong());
     }
     final detail = await info;
-    if (!mounted || (info != null && detail == null)) return;
+    if (!_canApplyRead || (info != null && detail == null)) return;
     if (detail != null) setState(() => _info = detail);
+    if (!canWrite() || cacheKey == null || !_canApplyRead) return;
     await _cache.write(cacheKey, {
       'complete': true,
       if (detail != null) 'info': detail.toCache(),
@@ -944,11 +1069,32 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       !widget.readOnly && widget.auth.canEditPlaylist(_currentPlaylist);
 
   Future<void> _collectPlaylist() async {
-    if (_isAlbum) return;
-    await _runMutation(() => widget.auth.collectPlaylist(_currentPlaylist));
+    if (!_canApplyRead || _isAlbum || _isMutating) return;
+    final account = _entryAccount;
+    setState(() => _isMutating = true);
+    try {
+      final result = await widget.auth.collectPlaylist(
+        _currentPlaylist,
+        expectedAccountGeneration: account,
+      );
+      if (_canApplyRead && account == widget.auth.accountGeneration) {
+        showPlaylistWriteFeedback(result, '歌单已收藏');
+      }
+    } finally {
+      if (_canApplyRead) setState(() => _isMutating = false);
+    }
   }
 
   Future<void> _deleteOrUncollectPlaylist() async {
+    final auth = widget.auth;
+    final route = ModalRoute.of(context);
+    if (route == null) return;
+    bool current() =>
+        mounted &&
+        auth == widget.auth &&
+        auth.accountGeneration == _entryAccount &&
+        route.isCurrent;
+    if (!current() || _isMutating) return;
     final target = _libraryPlaylist;
     final title = target.isCollectedAlbum
         ? '取消收藏专辑'
@@ -961,45 +1107,78 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         ? '确定要删除这个歌单吗？'
         : '确定要取消收藏这个歌单吗？';
     final confirmed = await _confirm(title: title, message: message);
-    if (confirmed != true) return;
+    if (confirmed != true || !current() || _isMutating) return;
 
-    final removed = await _runMutation(
-      () => widget.auth.deleteOrUncollectPlaylist(target),
-    );
-    if (removed && mounted && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop();
+    setState(() => _isMutating = true);
+    try {
+      final result = await auth.deleteOrUncollectPlaylist(target);
+      if (!current() || result.outcome == PlaylistRemoval.sessionChanged) {
+        return;
+      }
+      if (result.outcome != PlaylistRemoval.confirmed) {
+        Toast.error(result.error ?? '请先刷新歌单核对删除结果');
+        return;
+      }
+      Toast.success('操作完成');
+      route.navigator?.pop();
+    } catch (error) {
+      if (current()) Toast.error('操作失败：$error');
+    } finally {
+      if (mounted) setState(() => _isMutating = false);
     }
   }
 
   Future<void> _removeSong(Song song) async {
+    if (!mounted || _isMutating) return;
+    final auth = widget.auth;
+    final expectedGen = auth.accountGeneration;
+    if (expectedGen != _entryAccount) return;
+    bool current() =>
+        mounted && auth == widget.auth && auth.accountGeneration == expectedGen;
+    final target = _libraryPlaylist;
     final downloads = widget.player.downloadController;
     final entry = downloads?.entryFor(song);
     final choice = await _confirmSongRemoval(
-      isDownloaded: song.source != SongSource.local &&
+      isDownloaded:
+          song.source != SongSource.local &&
           downloads?.isDownloaded(song) == true,
-      keepFile: entry?.ownership == null,
     );
-    if (choice == null) return;
+    if (choice == null || !current() || _isMutating) return;
 
-    final removed = await _runMutation(
-      () => widget.auth.removeSongFromPlaylist(_libraryPlaylist, song),
-      showSuccessToast: false,
-    );
-    if (!removed) return;
-    _removedSongIds.add(song.id);
-    if (mounted) {
+    setState(() => _isMutating = true);
+    try {
+      final receipt = await auth.removeSongFromPlaylistWithReceipt(
+        target,
+        song,
+        expectedAccountGeneration: expectedGen,
+      );
+      if (!current() ||
+          receipt.outcome == PlaylistSongRemovalOutcome.sessionChanged) {
+        return;
+      }
+      if (receipt.outcome != PlaylistSongRemovalOutcome.confirmed) {
+        Toast.error(receipt.error ?? '请先刷新歌单核对删除结果');
+        return;
+      }
       setState(() {
+        _removedSongIds.add(song.id);
         _songs.removeWhere((item) => item.id == song.id);
         _songsRevision++;
       });
+    } catch (error) {
+      if (current()) Toast.error('操作失败：$error');
+      return;
+    } finally {
+      if (mounted) setState(() => _isMutating = false);
     }
 
     if (choice == _SongRemovalChoice.playlistAndDownload) {
       try {
         final deleted = await downloads!.deleteDownload(song, expected: entry);
+        if (!current()) return;
         Toast.success(deleted ? '已从歌单删除，并删除本地文件' : '已从歌单删除，保留本地文件');
       } catch (error) {
-        Toast.error('已从歌单删除，但本地文件删除失败：$error');
+        if (current()) Toast.error('已从歌单删除，但本地文件删除失败：$error');
       }
     } else {
       Toast.success('已从歌单删除');
@@ -1008,7 +1187,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
 
   Future<_SongRemovalChoice?> _confirmSongRemoval({
     required bool isDownloaded,
-    required bool keepFile,
   }) {
     if (!isDownloaded) {
       return _confirm(title: '删除歌曲', message: '从当前歌单删除这首歌？').then(
@@ -1023,9 +1201,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
           title: const Text('删除歌曲'),
-          content: Text(keepFile
-              ? '是否同时移除下载记录？音频和歌词会保留。'
-              : '这首歌已下载到本地，是否同时删除本地文件？'),
+          content: const Text('这首歌已下载到本地，是否同时删除本地文件？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
@@ -1045,7 +1221,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               onPressed: () => Navigator.of(
                 dialogContext,
               ).pop(_SongRemovalChoice.playlistAndDownload),
-              child: Text(keepFile ? '同时移除记录' : '同时删除'),
+              child: const Text('同时删除'),
             ),
           ],
         );
@@ -1054,36 +1230,94 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _addSongToPlaylist(Song song) async {
-    await showAddToPlaylistSheet(
+    if (!_canApplyRead) return;
+    final auth = widget.auth;
+    final expectedGen = auth.accountGeneration;
+    bool current() =>
+        mounted && auth == widget.auth && auth.accountGeneration == expectedGen;
+    final playlists = auth.createdPlaylists
+        .where((playlist) => playlist.listId?.isNotEmpty == true)
+        .toList();
+    if (song.source != SongSource.kugou || playlists.isEmpty) {
+      await showAddToPlaylistSheet(context: context, auth: auth, song: song);
+      return;
+    }
+
+    final target = await _pickSongPlaylist(playlists);
+    if (target == null || !current()) return;
+    try {
+      final result = await auth.addSongToPlaylist(
+        target,
+        song,
+        expectedAccountGeneration: expectedGen,
+      );
+      if (current()) showPlaylistWriteFeedback(result, '已添加到 ${target.title}');
+    } catch (error) {
+      if (current()) Toast.error('添加失败：$error');
+    }
+  }
+
+  Future<PlaylistSummary?> _pickSongPlaylist(List<PlaylistSummary> playlists) {
+    final theme = Theme.of(context);
+    return showModalBottomSheet<PlaylistSummary>(
       context: context,
-      auth: widget.auth,
-      song: song,
+      showDragHandle: true,
+      backgroundColor: theme.colorScheme.surface,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '添加到歌单',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: playlists.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
+                  itemBuilder: (context, index) {
+                    final playlist = playlists[index];
+                    return ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.lg),
+                      ),
+                      leading: Artwork(
+                        url: playlist.coverUrl,
+                        size: 46,
+                        borderRadius: 9,
+                      ),
+                      title: Text(
+                        playlist.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text('${playlist.songCount ?? 0} 首歌'),
+                      onTap: () => Navigator.of(context).pop(playlist),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
   void _openArtist(Song song) {
-    if (song.source != SongSource.kugou) {
-      Toast.info(
-        song.source == SongSource.local
-            ? '本地歌曲暂不支持查看歌手'
-            : '其他平台歌曲暂不支持查看歌手',
-      );
-      return;
-    }
-    final artist = song.artists.firstWhere(
-      (a) => a.name.isNotEmpty,
-      orElse: () => const ArtistRef(id: '', name: ''),
-    );
-    if (artist.name.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ArtistDetailPage(
-          api: widget.api,
-          auth: widget.auth,
-          artist: artist,
-          player: widget.player,
-        ),
-      ),
+    openArtistDetail(
+      context: context,
+      api: widget.api,
+      auth: widget.auth,
+      player: widget.player,
+      song: song,
     );
   }
 
@@ -1134,7 +1368,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           : _isAlbum
           ? await _requestAllSongs()
           : await widget.api.playlistSongsForExport(widget.playlist.id);
-      if (!mounted) return;
+      if (!_canApplyRead) return;
       final savedUri = await PlatformFileDialog.saveFile(
         fileName: playlistExportFileName(info.title),
         bytes: encodePlaylistExport(songs),
@@ -1146,21 +1380,24 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       }
     } catch (error) {
       debugPrint('Playlist export failed: $error');
-      if (mounted) Toast.error('歌单导出失败，请重试');
+      if (_canApplyRead) Toast.error('歌单导出失败，请重试');
     } finally {
       if (mounted) setState(() => _isExportingPlaylist = false);
     }
   }
 
   Future<void> _copyPlaylist() async {
+    if (!_canApplyRead) return;
+    final account = _entryAccount;
     if (!_allSongsLoaded) {
       await _loadAllSongs();
-      if (!mounted) return;
+      if (!_canApplyRead || account != widget.auth.accountGeneration) return;
       if (!_allSongsLoaded) {
-        Toast.error('完整歌单加载失败，请重试');
+        _reportIncomplete('完整歌单加载失败，请重试');
         return;
       }
     }
+    if (!_canApplyRead || account != widget.auth.accountGeneration) return;
     final info = _currentPlaylist;
     final songs = _songs;
     final buffer = StringBuffer();
@@ -1176,9 +1413,13 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
     try {
       await Clipboard.setData(ClipboardData(text: buffer.toString()));
-      if (mounted) Toast.success('歌单信息已复制到剪贴板');
+      if (_canApplyRead && account == widget.auth.accountGeneration) {
+        Toast.success('歌单信息已复制到剪贴板');
+      }
     } catch (_) {
-      if (mounted) Toast.error('复制歌单失败，可尝试导出 TXT');
+      if (_canApplyRead && account == widget.auth.accountGeneration) {
+        Toast.error('复制歌单失败，可尝试导出 TXT');
+      }
     }
   }
 
@@ -1310,32 +1551,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     );
   }
 
-  Future<bool> _runMutation(
-    Future<void> Function() action, {
-    bool showSuccessToast = true,
-  }) async {
-    if (_isMutating) return false;
-    setState(() => _isMutating = true);
-    try {
-      await action();
-      if (widget.auth.errorMessage case final message?) {
-        Toast.error(message);
-        return false;
-      }
-      if (showSuccessToast) {
-        Toast.success('操作完成');
-      }
-      return true;
-    } catch (error) {
-      Toast.error('操作失败：$error');
-      return false;
-    } finally {
-      if (mounted) {
-        setState(() => _isMutating = false);
-      }
-    }
-  }
-
   Future<bool?> _confirm({required String title, required String message}) {
     return showDialog<bool>(
       context: context,
@@ -1398,290 +1613,304 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 // 其余平台（含 macOS VoiceOver 与移动端）保留无障碍功能。
                 ExcludeSemantics(
                   excluding: !kIsWeb && Platform.isWindows,
-                  child: _refreshable(CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    controller: _scrollController,
-                    slivers: [
-                      SliverAppBar(
-                        pinned: true,
-                        stretch: !_isSearching,
-                        expandedHeight: _isSearching ? 0 : expandedHeight,
-                        surfaceTintColor: Colors.transparent,
-                        backgroundColor: hasCollapsedTitle
-                            ? colorScheme.surface
-                            : Colors.transparent,
-                        elevation: 0,
-                        scrolledUnderElevation: 0,
-                        title: _isSearching
-                            ? TextField(
-                                controller: _searchController,
-                                autofocus: true,
-                                onChanged: (value) =>
-                                    setState(() => _searchQuery = value),
-                                decoration: InputDecoration(
-                                  hintText: '搜索歌曲名或歌手名',
-                                  filled: false,
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 9,
-                                  ),
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  hintStyle: TextStyle(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              )
-                            : (_showCollapsedTitle
-                                  ? GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        if (_scrollController.hasClients &&
-                                            _scrollController.offset > 0) {
-                                          HapticFeedback.lightImpact();
-                                          _scrollController.animateTo(
-                                            0.0,
-                                            duration: const Duration(
-                                              milliseconds: 380,
-                                            ),
-                                            curve: Curves.easeOutCubic,
-                                          );
-                                        }
-                                      },
-                                      child: Text(
-                                        info.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    )
-                                  : null),
-                        actions: [
-                          if (_selectionMode)
-                            TextButton(
-                              onPressed: _exitSelectionMode,
-                              child: const Text('取消'),
-                            )
-                          else if (!_isSearching) ...[
-                            if (!widget.readOnly)
-                              IconButton(
-                                tooltip: '导入歌单',
-                                onPressed: () => showImportPlaylistSheet(
-                                  context: context,
-                                  api: widget.api,
-                                  auth: widget.auth,
-                                ),
-                                icon: const Icon(Icons.playlist_add_rounded),
-                              ),
-                            if (!widget.readOnly &&
-                                !_isAlbum &&
-                                (!_isInLibrary ||
-                                    (!_libraryPlaylist.isLikedPlaylist &&
-                                        !_libraryPlaylist.isCreatedPlaylist)))
-                              IconButton(
-                                tooltip: _isInLibrary ? '取消收藏歌单' : '收藏歌单',
-                                onPressed: _isMutating
-                                    ? null
-                                    : (_isInLibrary
-                                          ? _deleteOrUncollectPlaylist
-                                          : _collectPlaylist),
-                                icon: Icon(
-                                  _isInLibrary
-                                      ? Icons.bookmark_added_rounded
-                                      : Icons.bookmark_add_outlined,
-                                ),
-                              ),
-                            if (_isMutating)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 16),
-                                child: Center(
-                                  child: SizedBox.square(
-                                    dimension: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.2,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else if (!widget.readOnly &&
-                                ((!_isAlbum && !_isInLibrary) ||
-                                    (_isInLibrary &&
-                                        !_libraryPlaylist.isLikedPlaylist)))
-                              IconButton(
-                                tooltip: '更多',
-                                onPressed: _showPlaylistActionSheet,
-                                icon: const Icon(Icons.more_vert_rounded),
-                              ),
-                          ] else
-                            IconButton(
-                              tooltip: '关闭搜索',
-                              onPressed: _toggleSearch,
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                        ],
-                        flexibleSpace: _isSearching
-                            ? null
-                            : FlexibleSpaceBar(
-                                stretchModes: const [
-                                  StretchMode.zoomBackground,
-                                ],
-                                background: _HeroHeader(
-                                  info: info,
-                                  compact: compactHero,
-                                  isExporting: _isExportingPlaylist,
-                                  isDownloading: _batchDownloading,
-                                  onShare: _sharePlaylist,
-                                  onDownload: _downloadAll,
-                                ),
-                              ),
-                      ),
-                      if (_isInitialLoading)
-                        DecoratedSliver(
-                          decoration: sheetDecoration,
-                          sliver: const _PlaylistDetailSkeleton(),
-                        )
-                      else if (_errorMessage case final message?)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: AppErrorView(
-                            title: _isAlbum ? '专辑加载失败' : '歌单加载失败',
-                            message: message,
-                            onRetry: _loadInitial,
-                          ),
-                        )
-                      else
-                        DecoratedSliver(
-                          decoration: sheetDecoration,
-                          sliver: SliverMainAxisGroup(
-                            slivers: [
-                              if (_albumDetail?.intro?.trim() case final intro?
-                                  when intro.isNotEmpty)
-                                SliverToBoxAdapter(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(top: 10),
-                                    child: ExpandableIntroCard(
-                                      title: '专辑介绍',
-                                      text: intro,
-                                    ),
-                                  ),
-                                ),
-                              SliverToBoxAdapter(
-                                child: _Actions(
-                                  count: _allSongsLoaded
-                                      ? _songs.length
-                                      : _currentPlaylist.songCount ?? _songs.length,
-                                  loadedCount: _songs.length,
-                                  sortLabel: _sortModeLabel,
-                                  sortActive:
-                                      _sortMode != _SongSortMode.defaultOrder,
-                                  onSortTap: () => _showSortSheet(context),
-                                  onSearchTap: _toggleSearch,
-                                  onPlay:
-                                      visibleSongs.isEmpty ||
-                                          _isStartingPlayback
-                                      ? null
-                                      : _playAll,
-                                  searchQuery: _searchQuery,
-                                  searchResultCount: _searchQuery.isNotEmpty
-                                      ? visibleSongs.length
-                                      : null,
-                                  selectionMode: _selectionMode,
-                                  selectedCount: _selectedCount,
-                                  onSelectTap: visibleSongs.isEmpty
-                                      ? null
-                                      : _enterSelectionMode,
-                                  onCommentTap: _commentTargetId == null
-                                      ? null
-                                      : _openComments,
-                                ),
-                              ),
-                              if (_isLoadingAllSongs)
-                                const SliverToBoxAdapter(
-                                  child: Padding(
-                                    padding: EdgeInsets.symmetric(
+                  child: _refreshable(
+                    CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      controller: _scrollController,
+                      slivers: [
+                        SliverAppBar(
+                          pinned: true,
+                          stretch: !_isSearching,
+                          expandedHeight: _isSearching ? 0 : expandedHeight,
+                          surfaceTintColor: Colors.transparent,
+                          backgroundColor: hasCollapsedTitle
+                              ? colorScheme.surface
+                              : Colors.transparent,
+                          elevation: 0,
+                          scrolledUnderElevation: 0,
+                          title: _isSearching
+                              ? TextField(
+                                  controller: _searchController,
+                                  autofocus: true,
+                                  onChanged: (value) =>
+                                      setState(() => _searchQuery = value),
+                                  decoration: InputDecoration(
+                                    hintText: '搜索歌曲名或歌手名',
+                                    filled: false,
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 16,
+                                      vertical: 9,
                                     ),
-                                    child: LinearProgressIndicator(
-                                      minHeight: 2,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    hintStyle: TextStyle(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                )
+                              : (_showCollapsedTitle
+                                    ? GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          if (_scrollController.hasClients &&
+                                              _scrollController.offset > 0) {
+                                            HapticFeedback.lightImpact();
+                                            _scrollController.animateTo(
+                                              0.0,
+                                              duration: const Duration(
+                                                milliseconds: 380,
+                                              ),
+                                              curve: Curves.easeOutCubic,
+                                            );
+                                          }
+                                        },
+                                        child: Text(
+                                          info.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      )
+                                    : null),
+                          actions: [
+                            if (_selectionMode)
+                              TextButton(
+                                onPressed: _exitSelectionMode,
+                                child: const Text('取消'),
+                              )
+                            else if (!_isSearching) ...[
+                              if (!widget.readOnly)
+                                IconButton(
+                                  tooltip: '导入歌单',
+                                  onPressed: () => showImportPlaylistSheet(
+                                    context: context,
+                                    api: widget.api,
+                                    auth: widget.auth,
+                                  ),
+                                  icon: const Icon(Icons.playlist_add_rounded),
+                                ),
+                              if (!widget.readOnly &&
+                                  !_isAlbum &&
+                                  (!_isInLibrary ||
+                                      (!_libraryPlaylist.isLikedPlaylist &&
+                                          !_libraryPlaylist.isCreatedPlaylist)))
+                                IconButton(
+                                  tooltip: _isInLibrary ? '取消收藏歌单' : '收藏歌单',
+                                  onPressed: _isMutating
+                                      ? null
+                                      : (_isInLibrary
+                                            ? _deleteOrUncollectPlaylist
+                                            : _collectPlaylist),
+                                  icon: Icon(
+                                    _isInLibrary
+                                        ? Icons.bookmark_added_rounded
+                                        : Icons.bookmark_add_outlined,
+                                  ),
+                                ),
+                              if (_isMutating)
+                                const Padding(
+                                  padding: EdgeInsets.only(right: 16),
+                                  child: Center(
+                                    child: SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                      ),
                                     ),
                                   ),
                                 )
-                              else if (_searchQuery.isNotEmpty &&
-                                  visibleSongs.isEmpty)
-                                const SliverToBoxAdapter(child: _SearchEmpty()),
-                              if (visibleSongs.isNotEmpty) ...[
-                                SliverPadding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    8,
-                                    0,
-                                    8,
-                                    12,
-                                  ),
-                                  sliver: SliverPrototypeExtentList.builder(
-                                    key: _songListKey,
-                                    prototypeItem: const _SongRowPrototype(),
-                                    itemCount: visibleSongs.length,
-                                    itemBuilder: (context, index) {
-                                      final song = visibleSongs[index];
-                                      return _SongRow(
-                                        song: song,
-                                        player: widget.player,
-                                        auth: widget.auth,
-                                        canDelete: canEdit,
-                                        selectionMode: _selectionMode,
-                                        selected: _selectedHashes.contains(
-                                          song.hash,
-                                        ),
-                                        onToggleSelect: () =>
-                                            _toggleSongSelection(song),
-                                        onTap: () => _playFromVisibleQueue(
-                                          song,
-                                          List<Song>.of(visibleSongs),
-                                        ),
-                                        onAddToPlaylist: () =>
-                                            _addSongToPlaylist(song),
-                                        onDelete: () => _removeSong(song),
-                                        onViewArtist: () => _openArtist(song),
-                                      );
-                                    },
+                              else if (!widget.readOnly &&
+                                  ((!_isAlbum && !_isInLibrary) ||
+                                      (_isInLibrary &&
+                                          !_libraryPlaylist.isLikedPlaylist)))
+                                IconButton(
+                                  tooltip: '更多',
+                                  onPressed: _showPlaylistActionSheet,
+                                  icon: const Icon(Icons.more_vert_rounded),
+                                ),
+                            ] else
+                              IconButton(
+                                tooltip: '关闭搜索',
+                                onPressed: _toggleSearch,
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                          ],
+                          flexibleSpace: _isSearching
+                              ? null
+                              : FlexibleSpaceBar(
+                                  stretchModes: const [
+                                    StretchMode.zoomBackground,
+                                  ],
+                                  background: _HeroHeader(
+                                    info: info,
+                                    compact: compactHero,
+                                    isExporting: _isExportingPlaylist,
+                                    isDownloading: _batchDownloading,
+                                    onShare: _sharePlaylist,
+                                    onDownload: _downloadAll,
                                   ),
                                 ),
-                                if (_searchQuery.isEmpty)
-                                  SliverToBoxAdapter(
-                                    child: _LoadMoreFooter(
-                                      isLoading: !_allSongsLoaded,
-                                      errorMessage: _loadMoreError,
-                                      onRetry: () => _loadInitial(force: true),
-                                    ),
-                                  ),
-                                if (_searchQuery.isEmpty &&
-                                    _similarPlaylists.isNotEmpty)
-                                  SliverToBoxAdapter(
-                                    child: _SimilarPlaylistsSection(
-                                      playlists: _similarPlaylists,
-                                      onTap: _openSimilarPlaylist,
-                                    ),
-                                  ),
-                                const SliverToBoxAdapter(
-                                  child: SizedBox(
-                                    height: AppLayout.detailBottomPadding,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
                         ),
-                    ],
-                  )),
+                        if (_isInitialLoading)
+                          DecoratedSliver(
+                            decoration: sheetDecoration,
+                            sliver: const _PlaylistDetailSkeleton(),
+                          )
+                        else if (_errorMessage case final message?)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: AppErrorView(
+                              title: _isAlbum ? '专辑加载失败' : '歌单加载失败',
+                              message: message,
+                              onRetry: _loadInitial,
+                            ),
+                          )
+                        else
+                          DecoratedSliver(
+                            decoration: sheetDecoration,
+                            sliver: SliverMainAxisGroup(
+                              slivers: [
+                                if (_albumDetail?.intro?.trim()
+                                    case final intro? when intro.isNotEmpty)
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 10),
+                                      child: ExpandableIntroCard(
+                                        title: '专辑介绍',
+                                        text: intro,
+                                      ),
+                                    ),
+                                  ),
+                                SliverToBoxAdapter(
+                                  child: _Actions(
+                                    count: _allSongsLoaded
+                                        ? _songs.length
+                                        : _currentPlaylist.songCount ??
+                                              _songs.length,
+                                    loadedCount: _songs.length,
+                                    sortLabel: _sortModeLabel,
+                                    sortActive:
+                                        _sortMode != _SongSortMode.defaultOrder,
+                                    onSortTap: () => _showSortSheet(context),
+                                    onSearchTap: _toggleSearch,
+                                    onPlay:
+                                        visibleSongs.isEmpty ||
+                                            _isStartingPlayback
+                                        ? null
+                                        : _playAll,
+                                    searchQuery: _searchQuery,
+                                    searchResultCount: _searchQuery.isNotEmpty
+                                        ? visibleSongs.length
+                                        : null,
+                                    selectionMode: _selectionMode,
+                                    selectedCount: _selectedCount,
+                                    onSelectTap: visibleSongs.isEmpty
+                                        ? null
+                                        : _enterSelectionMode,
+                                    onCommentTap: _commentTargetId == null
+                                        ? null
+                                        : _openComments,
+                                  ),
+                                ),
+                                if (!_isAlbum && _loadMoreError != null)
+                                  SliverToBoxAdapter(
+                                    child: _playlistRetry(
+                                      _loadMoreError!,
+                                      () => _loadInitial(force: true),
+                                    ),
+                                  ),
+                                if (_isLoadingAllSongs)
+                                  const SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                      ),
+                                      child: LinearProgressIndicator(
+                                        minHeight: 2,
+                                      ),
+                                    ),
+                                  )
+                                else if (_searchQuery.isNotEmpty &&
+                                    visibleSongs.isEmpty)
+                                  const SliverToBoxAdapter(
+                                    child: _SearchEmpty(),
+                                  ),
+                                if (visibleSongs.isNotEmpty) ...[
+                                  SliverPadding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      8,
+                                      0,
+                                      8,
+                                      12,
+                                    ),
+                                    sliver: SliverPrototypeExtentList.builder(
+                                      key: _songListKey,
+                                      prototypeItem: const _SongRowPrototype(),
+                                      itemCount: visibleSongs.length,
+                                      itemBuilder: (context, index) {
+                                        final song = visibleSongs[index];
+                                        return _SongRow(
+                                          song: song,
+                                          player: widget.player,
+                                          auth: widget.auth,
+                                          canDelete: canEdit,
+                                          selectionMode: _selectionMode,
+                                          selected: _selectedHashes.contains(
+                                            song.hash,
+                                          ),
+                                          onToggleSelect: () =>
+                                              _toggleSongSelection(song),
+                                          onTap: () => _playFromVisibleQueue(
+                                            song,
+                                            List<Song>.of(visibleSongs),
+                                          ),
+                                          onAddToPlaylist: () =>
+                                              _addSongToPlaylist(song),
+                                          onDelete: () => _removeSong(song),
+                                          onViewArtist: () => _openArtist(song),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                  if (_searchQuery.isEmpty &&
+                                      (_isAlbum || _loadMoreError == null))
+                                    SliverToBoxAdapter(
+                                      child: _LoadMoreFooter(
+                                        isLoading: !_allSongsLoaded,
+                                        errorMessage: _loadMoreError,
+                                        onRetry: () =>
+                                            _loadInitial(force: true),
+                                      ),
+                                    ),
+                                  if (_searchQuery.isEmpty &&
+                                      _similarPlaylists.isNotEmpty)
+                                    SliverToBoxAdapter(
+                                      child: _SimilarPlaylistsSection(
+                                        playlists: _similarPlaylists,
+                                        onTap: _openSimilarPlaylist,
+                                      ),
+                                    ),
+                                  const SliverToBoxAdapter(
+                                    child: SizedBox(
+                                      height: AppLayout.detailBottomPadding,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
                 Positioned(
                   left: 0,
@@ -2422,6 +2651,14 @@ class _SearchEmpty extends StatelessWidget {
   }
 }
 
+Widget _playlistRetry(String message, VoidCallback onRetry) => Center(
+  child: TextButton.icon(
+    onPressed: onRetry,
+    icon: const Icon(Icons.refresh_rounded),
+    label: Text(message),
+  ),
+);
+
 class _LoadMoreFooter extends StatelessWidget {
   const _LoadMoreFooter({
     required this.isLoading,
@@ -2440,13 +2677,7 @@ class _LoadMoreFooter extends StatelessWidget {
     if (errorMessage != null) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(18, 10, 18, 118),
-        child: Center(
-          child: TextButton.icon(
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('加载失败，点击重试'),
-          ),
-        ),
+        child: _playlistRetry(errorMessage!, onRetry),
       );
     }
 
@@ -2588,15 +2819,11 @@ class _SongRow extends StatelessWidget {
                 onTap: onDelete,
               ),
             if (player.downloadController != null)
-              SongSheetAction(
-                icon: player.downloadController!.isDownloaded(song)
-                    ? Icons.download_done_rounded
-                    : Icons.download_rounded,
-                title: player.downloadController!.isDownloaded(song)
-                    ? '已下载'
-                    : '下载',
-                onTap: () => player.downloadController!
-                    .download(song, player.downloadQuality),
+              buildSongDownloadAction(
+                context: context,
+                song: song,
+                downloads: player.downloadController!,
+                quality: player.downloadQuality,
               ),
           ];
 
@@ -2610,118 +2837,123 @@ class _SongRow extends StatelessWidget {
                     actions: buildSongActions(),
                   ),
             child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: selectionMode ? onToggleSelect : onTap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-              decoration: BoxDecoration(
-                color: active
-                    ? activeColor.withValues(alpha: .08)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  if (selectionMode) ...[
-                    Checkbox(
-                      value: selected,
-                      onChanged: (_) => onToggleSelect?.call(),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    const SizedBox(width: 2),
-                  ],
-                  SizedBox.square(
-                    dimension: 46,
-                    child: Stack(
-                      children: [
-                        cachedArtwork!,
-                        if (active)
-                          Positioned(
-                            right: 3,
-                            bottom: 3,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: colorScheme.surface.withValues(
-                                  alpha: .92,
+              borderRadius: BorderRadius.circular(14),
+              onTap: selectionMode ? onToggleSelect : onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                decoration: BoxDecoration(
+                  color: active
+                      ? activeColor.withValues(alpha: .08)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    if (selectionMode) ...[
+                      Checkbox(
+                        value: selected,
+                        onChanged: (_) => onToggleSelect?.call(),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      const SizedBox(width: 2),
+                    ],
+                    SizedBox.square(
+                      dimension: 46,
+                      child: Stack(
+                        children: [
+                          cachedArtwork!,
+                          if (active)
+                            Positioned(
+                              right: 3,
+                              bottom: 3,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colorScheme.surface.withValues(
+                                    alpha: .92,
+                                  ),
+                                  borderRadius: BorderRadius.circular(6),
                                 ),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2.5),
-                                child: NowPlayingBadge(
-                                  active: active,
-                                  playing: trackState.playing,
-                                  color: activeColor,
-                                  size: 13,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(2.5),
+                                  child: NowPlayingBadge(
+                                    active: active,
+                                    playing: trackState.playing,
+                                    color: activeColor,
+                                    size: 13,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        active
-                            ? MarqueeText(
-                                text: song.title,
-                                style: titleStyle?.copyWith(color: activeColor),
-                              )
-                            : Text(
-                                song.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: titleStyle,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          active
+                              ? MarqueeText(
+                                  text: song.title,
+                                  style: titleStyle?.copyWith(
+                                    color: activeColor,
+                                  ),
+                                )
+                              : Text(
+                                  song.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: titleStyle,
+                                ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Flexible(
+                                fit: FlexFit.loose,
+                                child: Text(
+                                  song.artist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: artistStyle,
+                                ),
                               ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            Flexible(
-                              fit: FlexFit.loose,
-                              child: Text(
-                                song.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: artistStyle,
-                              ),
-                            ),
-                            if (!selectionMode) ...[
-                              const SizedBox(width: 6),
-                              _DownloadedIndicator(player: player, song: song),
+                              if (!selectionMode) ...[
+                                const SizedBox(width: 6),
+                                _DownloadedIndicator(
+                                  player: player,
+                                  song: song,
+                                ),
+                              ],
                             ],
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  if (!selectionMode) ...[
-                    FavoriteIconButton(
-                      song: song,
-                      auth: auth,
-                      size: 36,
-                      iconSize: 20,
-                    ),
-                    IconButton(
-                      tooltip: '更多',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        showSongActionSheet(
-                          context: context,
-                          song: song,
-                          actions: buildSongActions().skip(1).toList(),
-                        );
-                      },
-                      icon: const Icon(Icons.more_vert_rounded, size: 20),
-                    ),
+                    if (!selectionMode) ...[
+                      FavoriteIconButton(
+                        song: song,
+                        auth: auth,
+                        size: 36,
+                        iconSize: 20,
+                      ),
+                      IconButton(
+                        tooltip: '更多',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          showSongActionSheet(
+                            context: context,
+                            song: song,
+                            actions: buildSongActions().skip(1).toList(),
+                          );
+                        },
+                        icon: const Icon(Icons.more_vert_rounded, size: 20),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
           );
         },
       ),

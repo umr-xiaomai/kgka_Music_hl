@@ -255,7 +255,9 @@ class AudioRouteMonitor {
       final initialSerial = _querySerial;
       final AudioRouteSnapshot initial;
       try {
-        initial = AudioRouteSnapshot.fromDevices(await _resolveDevices(session));
+        initial = AudioRouteSnapshot.fromDevices(
+          await _resolveDevices(session),
+        );
       } catch (error) {
         debugPrint(
           '[KA Music][route] device enumeration failed, monitor disabled: '
@@ -268,18 +270,19 @@ class AudioRouteMonitor {
       _session = session;
       // 枚举期间收到断连通知时，迟到的初始快照不能恢复旧输出。
       if (initialSerial == _querySerial) _current = initial;
-      _changesController.add(AudioRouteChange(
-        snapshot: _current,
-        reason: AudioRouteChangeReason.snapshot,
-        context: 'initial',
-      ));
+      _changesController.add(
+        AudioRouteChange(
+          snapshot: _current,
+          reason: AudioRouteChangeReason.snapshot,
+          context: 'initial',
+        ),
+      );
 
       listenForDisconnect(session);
 
-      _devicesChangedSub =
-          session.devicesChangedEventStream.listen((event) {
-            _handleDevicesChanged(event);
-          });
+      _devicesChangedSub = session.devicesChangedEventStream.listen((event) {
+        _handleDevicesChanged(event);
+      });
     } catch (error) {
       // 获取失败保持 unknown：闸门对该平台不做路由拦截，
       // 行为退化为修复前的旧逻辑，不会更糟。
@@ -377,13 +380,15 @@ class AudioRouteMonitor {
       hasBluetoothOutput: remaining.isNotEmpty && _current.hasBluetoothOutput,
     );
     _current = snapshot;
-    _changesController.add(AudioRouteChange(
-      snapshot: snapshot,
-      reason: remaining.isEmpty
-          ? AudioRouteChangeReason.abandoned
-          : AudioRouteChangeReason.snapshot,
-      context: 'removed:${removedIds.join(',')}',
-    ));
+    _changesController.add(
+      AudioRouteChange(
+        snapshot: snapshot,
+        reason: remaining.isEmpty
+            ? AudioRouteChangeReason.abandoned
+            : AudioRouteChangeReason.snapshot,
+        context: 'removed:${removedIds.join(',')}',
+      ),
+    );
   }
 
   void _emitAbandoned(String context) {
@@ -391,11 +396,13 @@ class AudioRouteMonitor {
         ? AudioRouteSnapshot._devices(const {}, _current._scoIds)
         : const AudioRouteSnapshot.unknown();
     _current = snapshot;
-    _changesController.add(AudioRouteChange(
-      snapshot: snapshot,
-      reason: AudioRouteChangeReason.abandoned,
-      context: context,
-    ));
+    _changesController.add(
+      AudioRouteChange(
+        snapshot: snapshot,
+        reason: AudioRouteChangeReason.abandoned,
+        context: context,
+      ),
+    );
   }
 
   bool _isRemovedMediaOutput(AudioDevice device) =>

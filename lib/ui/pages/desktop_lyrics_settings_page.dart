@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../design_tokens.dart';
 import '../widgets/app_section.dart';
+import '../widgets/state_selector.dart';
 
 import '../../controllers/player_controller.dart';
 import '../../services/desktop_lyrics_service.dart';
@@ -74,38 +75,39 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
     final colorScheme = Theme.of(context).colorScheme;
 
     if (!widget.player.isDesktopLyricsStyleSupported) {
-      return AnimatedBuilder(
-        animation: widget.player,
-        builder: (context, _) {
-          return Scaffold(
-            appBar: AppBar(
-              title: const Text('状态栏歌词设置'),
-              backgroundColor: Colors.transparent,
-              surfaceTintColor: Colors.transparent,
-            ),
-            body: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('状态栏歌词设置'),
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+        ),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+          children: [
+            const _SectionHeader(title: '系统状态栏'),
+            const SizedBox(height: 8),
+            _SettingsCard(
               children: [
-                const _SectionHeader(title: '系统状态栏'),
-                const SizedBox(height: 8),
-                _SettingsCard(
-                  children: [
-                    _SwitchTile(
+                ListenableSelector<bool>(
+                  listenable: widget.player,
+                  selector: () => widget.player.desktopLyricsEnabled,
+                  builder: (context, enabled, _) {
+                    return _SwitchTile(
                       icon: Icons.lyrics_rounded,
                       iconColor: colorScheme.primary,
                       title: '状态栏歌词',
                       subtitle:
                           'macOS 状态栏歌词自动遵循系统顶部菜单栏外观与深浅模式，不支持悬浮窗透明度、颜色或锁定位置。',
-                      value: widget.player.desktopLyricsEnabled,
+                      value: enabled,
                       onChanged: (v) =>
                           widget.player.setDesktopLyricsEnabled(v),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ],
             ),
-          );
-        },
+          ],
+        ),
       );
     }
 
@@ -192,9 +194,8 @@ class _DesktopLyricsSettingsPageState extends State<DesktopLyricsSettingsPage> {
                     ? '在此关闭即可解锁。已允许通知时也可点「解锁悬浮窗」'
                     : '锁定后无法拖动歌词悬浮窗',
                 value: _settings.locked,
-                onChanged: (v) => _update(
-                  (s) => s.copyWith(locked: v, passthrough: v),
-                ),
+                onChanged: (v) =>
+                    _update((s) => s.copyWith(locked: v, passthrough: v)),
               ),
               _SettingsDivider(),
               _SwitchTile(

@@ -5,12 +5,12 @@ import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Song _localSong(String path) => Song(
-      id: path,
-      title: '歌曲',
-      artist: '艺人',
-      hash: path,
-      source: SongSource.local,
-    );
+  id: path,
+  title: '歌曲',
+  artist: '艺人',
+  hash: path,
+  source: SongSource.local,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -96,10 +96,9 @@ void main() {
         _localSong('/storage/emulated/0/Recordings/sub/b.m4a'),
         _localSong('/storage/emulated/0/Music/c.mp3'),
       ];
-      final filtered = FolderFilter.filterSongs(
-        songs,
-        ['/storage/emulated/0/Recordings'],
-      );
+      final filtered = FolderFilter.filterSongs(songs, [
+        '/storage/emulated/0/Recordings',
+      ]);
       expect(filtered.map((s) => s.hash), ['/storage/emulated/0/Music/c.mp3']);
     });
 
@@ -111,10 +110,9 @@ void main() {
 
     test('路径解析失败的歌曲保留（不过度过滤）', () {
       final songs = [_localSong('no-parent.mp3')];
-      final filtered = FolderFilter.filterSongs(
-        songs,
-        ['/storage/emulated/0/Recordings'],
-      );
+      final filtered = FolderFilter.filterSongs(songs, [
+        '/storage/emulated/0/Recordings',
+      ]);
       expect(filtered, hasLength(1));
     });
   });

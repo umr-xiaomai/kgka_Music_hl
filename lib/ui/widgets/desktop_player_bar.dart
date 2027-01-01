@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -53,6 +53,7 @@ class DesktopPlayerBar extends StatefulWidget {
     required this.onOpenPlayer,
     required this.onToggleQueue,
     this.queueOpen = false,
+    this.effectsFrozen,
   });
 
   final PlayerController player;
@@ -60,6 +61,7 @@ class DesktopPlayerBar extends StatefulWidget {
   final VoidCallback onOpenPlayer;
   final VoidCallback onToggleQueue;
   final bool queueOpen;
+  final ValueListenable<bool>? effectsFrozen;
 
   @override
   State<DesktopPlayerBar> createState() => _DesktopPlayerBarState();
@@ -72,83 +74,158 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
     final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
-    final isLiquid = ThemeController.instance.liquidGlassEnabled;
 
-    final content = RepaintBoundary(
-      child: TickerAwareListenableBuilder(
-        listenable: widget.player,
-        builder: (context, _) {
-          final song = widget.player.currentSong;
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              final compactWidth = constraints.maxWidth < 960;
-              return Container(
-                height: 84,
-                decoration: BoxDecoration(
-                  color: colorScheme.surface.withValues(
-                    alpha: isLiquid ? .82 : .98,
-                  ),
-                  border: Border(
-                    top: BorderSide(color: colorScheme.outlineVariant),
+    final innerContent = RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compactWidth = constraints.maxWidth < 960;
+          return Padding(
+            padding: EdgeInsets.symmetric(horizontal: compactWidth ? 12 : 18),
+            child: Row(
+              children: [
+                // 左区：封面 + 歌曲信息 + 喜欢
+                Expanded(
+                  flex: 3,
+                  child: ListenableSelector<Song?>(
+                    listenable: widget.player,
+                    selector: () => widget.player.currentSong,
+                    builder: (context, song, _) =>
+                        _buildTrackInfo(context, song, colorScheme),
                   ),
                 ),
-                padding: EdgeInsets.symmetric(horizontal: compactWidth ? 12 : 18),
-                child: Row(
-                  children: [
-                    // 左区：封面 + 歌曲信息 + 喜欢
-                    Expanded(
-                      flex: 3,
-                      child: _buildTrackInfo(context, song, colorScheme),
-                    ),
-                    SizedBox(width: compactWidth ? 8 : 12),
-                    // 中区：播控按钮 + 进度条
-                    Expanded(
-                      flex: 4,
-                      child: _buildCenterControls(
-                        context,
-                        song,
-                        colorScheme,
-                        inverseFill,
-                        inverseInk,
+                SizedBox(width: compactWidth ? 8 : 12),
+                // 中区：播控按钮 + 进度条
+                Expanded(
+                  flex: 4,
+                  child:
+                      ListenableSelector<
+                        ({
+                          bool hasSong,
+                          bool isPlaying,
+                          bool isPreparing,
+                          bool isBuffering,
+                        })
+                      >(
+                        listenable: widget.player,
+                        selector: () => (
+                          hasSong: widget.player.currentSong != null,
+                          isPlaying: widget.player.isPlaying,
+                          isPreparing: widget.player.isPreparing,
+                          isBuffering: widget.player.isBuffering,
+                        ),
+                        builder: (context, state, _) => _buildCenterControls(
+                          context,
+                          hasSong: state.hasSong,
+                          isPlaying: state.isPlaying,
+                          isPreparing: state.isPreparing,
+                          isBuffering: state.isBuffering,
+                          colorScheme: colorScheme,
+                          inverseFill: inverseFill,
+                          inverseInk: inverseInk,
+                        ),
                       ),
-                    ),
-                    SizedBox(width: compactWidth ? 8 : 12),
-                    // 右区：音质 + 状态栏歌词 + 独立音量（窄窗自动折叠为浮层按钮）+ 播放队列
-                    Expanded(
-                      flex: compactWidth ? 2 : 3,
-                      child: _buildRightUtilities(
-                        context,
-                        colorScheme,
-                        compactWidth: compactWidth,
-                      ),
-                    ),
-                  ],
                 ),
-              );
-            },
+                SizedBox(width: compactWidth ? 8 : 12),
+                // 右区：音质 + 状态栏歌词 + 独立音量（窄窗自动折叠为浮层按钮）+ 播放队列
+                Expanded(
+                  flex: compactWidth ? 2 : 3,
+                  child:
+                      ListenableSelector<
+                        ({
+                          bool isLocalPlaybackFile,
+                          String playbackQualityLabel,
+                          String playbackQualityBadge,
+                          bool isDesktopLyricsSupported,
+                          bool desktopLyricsEnabled,
+                        })
+                      >(
+                        listenable: widget.player,
+                        selector: () => (
+                          isLocalPlaybackFile:
+                              widget.player.isLocalPlaybackFile,
+                          playbackQualityLabel:
+                              widget.player.playbackQualityLabel,
+                          playbackQualityBadge:
+                              widget.player.playbackQualityBadge,
+                          isDesktopLyricsSupported:
+                              widget.player.isDesktopLyricsSupported,
+                          desktopLyricsEnabled:
+                              widget.player.desktopLyricsEnabled,
+                        ),
+                        builder: (context, _, _) => _buildRightUtilities(
+                          context,
+                          colorScheme,
+                          compactWidth: compactWidth,
+                        ),
+                      ),
+                ),
+              ],
+            ),
           );
         },
       ),
     );
 
-    if (isLiquid) {
-      return ClipRect(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                  child: const SizedBox.expand(),
-                ),
+    return ListenableSelector<({bool isLiquid, bool backgroundEnabled})>(
+      listenable: ThemeController.instance,
+      selector: () => (
+        isLiquid: ThemeController.instance.liquidGlassEnabled,
+        backgroundEnabled: ThemeController.instance.backgroundEnabled,
+      ),
+      child: innerContent,
+      builder: (context, themeFlags, child) {
+        final isLiquid = themeFlags.isLiquid;
+        final useBlur = isLiquid && themeFlags.backgroundEnabled;
+
+        Widget buildSurface({
+          required bool freezeEffects,
+          required Widget surfaceChild,
+        }) {
+          final activeBlur = useBlur && !freezeEffects;
+          final surfaceAlpha = activeBlur ? .82 : (isLiquid ? .94 : .98);
+          final surface = Container(
+            height: 84,
+            decoration: BoxDecoration(
+              color: colorScheme.surface.withValues(alpha: surfaceAlpha),
+              border: Border(
+                top: BorderSide(color: colorScheme.outlineVariant),
               ),
             ),
-            content,
-          ],
-        ),
-      );
-    }
-    return content;
+            child: surfaceChild,
+          );
+          if (activeBlur) {
+            return ClipRect(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ),
+                  surface,
+                ],
+              ),
+            );
+          }
+          return surface;
+        }
+
+        if (useBlur && widget.effectsFrozen != null) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: widget.effectsFrozen!,
+            child: child,
+            builder: (context, freezeEffects, frozenChild) => buildSurface(
+              freezeEffects: freezeEffects,
+              surfaceChild: frozenChild!,
+            ),
+          );
+        }
+        return buildSurface(freezeEffects: false, surfaceChild: child!);
+      },
+    );
   }
 
   Widget _buildTrackInfo(
@@ -235,13 +312,15 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
   }
 
   Widget _buildCenterControls(
-    BuildContext context,
-    Song? song,
-    ColorScheme colorScheme,
-    Color inverseFill,
-    Color inverseInk,
-  ) {
-    final hasSong = song != null;
+    BuildContext context, {
+    required bool hasSong,
+    required bool isPlaying,
+    required bool isPreparing,
+    required bool isBuffering,
+    required ColorScheme colorScheme,
+    required Color inverseFill,
+    required Color inverseInk,
+  }) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -269,7 +348,7 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
             SizedBox.square(
               dimension: 36,
               child: IconButton(
-                tooltip: widget.player.isPlaying ? '暂停 (空格)' : '播放 (空格)',
+                tooltip: isPlaying ? '暂停 (空格)' : '播放 (空格)',
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(
                   width: 36,
@@ -280,12 +359,10 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
                   foregroundColor: inverseInk,
                   disabledBackgroundColor: colorScheme.surfaceContainerHighest,
                 ),
-                onPressed:
-                    (!hasSong ||
-                        (widget.player.isPreparing && !widget.player.isPlaying))
+                onPressed: (!hasSong || (isPreparing && !isPlaying))
                     ? null
                     : () => unawaited(widget.player.togglePlay()),
-                icon: widget.player.isBuffering
+                icon: isBuffering
                     ? SizedBox.square(
                         dimension: 15,
                         child: CircularProgressIndicator(
@@ -294,7 +371,7 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar> {
                         ),
                       )
                     : Icon(
-                        widget.player.isPlaying
+                        isPlaying
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
                         size: 22,

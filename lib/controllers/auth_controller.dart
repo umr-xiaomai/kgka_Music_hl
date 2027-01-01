@@ -9,7 +9,31 @@ import '../core/api_client.dart';
 import '../models/music_models.dart';
 import '../services/cache_service.dart';
 import '../services/music_api.dart';
+import '../services/playlist_import_service.dart';
 import '../services/vip_background_task.dart';
+
+enum LibraryRefreshIssue { playlists, likes }
+
+enum PlaylistRemoval { confirmed, rejected, unconfirmed, sessionChanged }
+
+enum PlaylistSongRemovalOutcome {
+  confirmed,
+  rejected,
+  unconfirmed,
+  sessionChanged,
+}
+
+typedef PlaylistSongRemovalReceipt = ({
+  PlaylistSongRemovalOutcome outcome,
+  String? error,
+});
+
+/// 写请求的回执与随后的摘要读取分别记录，避免并发操作借用彼此的错误。
+typedef PlaylistWriteResult = ({
+  String? createdId,
+  String? error,
+  bool refreshFailed,
+});
 
 class AuthController extends ChangeNotifier {
   AuthController(this._api, this._cacheService) {
@@ -33,6 +57,23 @@ class AuthController extends ChangeNotifier {
   // 歌单页和写操作共用同一个文件存储，确保失效与落盘顺序一致。
   CacheService get playlistCache => _cacheService;
 
+  // 详情和完整曲目分两个键保存，同一歌单只能由最近发起的读取发布。
+  // 只记录在途请求。较新读取即使失败，也不让旧请求补写缓存。
+  final _playlistCacheReads = <String, Object>{};
+
+  Future<void> refreshPlaylistCache(
+    String id,
+    Future<void> Function(bool Function() canWrite) refresh,
+  ) async {
+    final request = _playlistCacheReads[id] = Object();
+    bool current() => _playlistCacheReads[id] == request;
+    try {
+      await refresh(current);
+    } finally {
+      if (current()) _playlistCacheReads.remove(id);
+    }
+  }
+
   bool isRestoring = true;
   Future<void>? _sessionCheck;
   final Completer<void> _localCredentialsReady = Completer<void>();
@@ -55,10 +96,11 @@ class AuthController extends ChangeNotifier {
     }
   }
 
-  Future<void> _runForAccount(Future<void> Function() action) => _run(() async {
-    if (_sessionCheck != null) await waitForSession();
-    await action();
-  });
+  Future<String?> _runForAccount(Future<void> Function() action) =>
+      _run(() async {
+        if (_sessionCheck != null) await waitForSession();
+        await action();
+      });
 
   bool isLoading = false;
   String? errorMessage;
@@ -74,6 +116,11 @@ class AuthController extends ChangeNotifier {
   int get accountGeneration => _likeSessionGeneration;
   int _likedStateRevision = 0;
   int _playlistRevision = 0;
+  // 文件存储按键串行写入，但读取需等同账号最新写入，避免恢复刚删除的歌单。
+  final _playlistCacheWrites = <String, Future<void>>{};
+  // 无 UID 时只保留本代已采纳的摘要，补齐 UID 后再落盘。
+  List<PlaylistSummary>? _sessionPlaylists;
+  int _sessionPlaylistEmptyCount = 0;
   int _authAttemptSerial = 0;
   int? _pendingLoginAttempt;
   int _runSerial = 0;
@@ -133,6 +180,7 @@ class AuthController extends ChangeNotifier {
     Song song, {
     required bool liked,
     Song? playlistTrack,
+    int? expectedAccountGeneration,
   }) async {
     final targetListId = _playlistListId(playlist);
     final currentPlaylist = likedPlaylist;
@@ -146,7 +194,8 @@ class AuthController extends ChangeNotifier {
     if (_pendingLikes.containsKey(hash)) {
       throw StateError('这首歌的收藏状态正在更新，请稍后重试');
     }
-    final generation = _likeSessionGeneration;
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
+    if (generation != _likeSessionGeneration) return;
     _pendingLikes[hash] = liked;
     notifyListeners();
     try {
@@ -185,7 +234,10 @@ class AuthController extends ChangeNotifier {
       }
       try {
         await Future.wait([
-          _invalidatePlaylistDetailCache(playlist),
+          _invalidatePlaylistDetailCache(
+            playlist,
+            expectedAccountGeneration: generation,
+          ),
           _persistLikedHashes(generation),
         ]);
       } catch (error) {
@@ -210,10 +262,12 @@ class AuthController extends ChangeNotifier {
     String targetListId,
     String hash,
   ) async {
+    final generation = _likeSessionGeneration;
     final ids = <String>{playlist.id, targetListId}
       ..removeWhere((id) => id.isEmpty);
 
     for (final id in ids) {
+      if (generation != _likeSessionGeneration) break;
       try {
         final songs = await _api.playlistSongs(id, fetchAll: true);
         for (final song in songs) {
@@ -232,12 +286,21 @@ class AuthController extends ChangeNotifier {
   bool _hasPlaylistFileId(Song song) =>
       song.id.isNotEmpty && song.id.toLowerCase() != _likedHash(song);
 
-  Future<void> _invalidatePlaylistDetailCache(PlaylistSummary playlist) async {
+  Future<void> _invalidatePlaylistDetailCache(
+    PlaylistSummary playlist, {
+    int? expectedAccountGeneration,
+  }) async {
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
     final ids = <String>{playlist.id, playlist.listId ?? ''}
       ..removeWhere((id) => id.isEmpty);
     for (final id in ids) {
-      await _cacheService.remove('cache_playlist_$id');
-      await _cacheService.remove('cache_playlist_${id}_full');
+      if (generation != _likeSessionGeneration) return;
+      _playlistCacheReads.remove(id);
+      final cacheKey = playlistDetailCacheKey(id);
+      if (cacheKey == null) continue;
+      await _cacheService.remove(cacheKey);
+      if (generation != _likeSessionGeneration) return;
+      await _cacheService.remove('${cacheKey}_full');
     }
   }
 
@@ -319,55 +382,98 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<String?> createPlaylist(String name, {bool private = false}) async {
+    return (await createPlaylistWithResult(name, private: private)).createdId;
+  }
+
+  Future<PlaylistWriteResult> createPlaylistWithResult(
+    String name, {
+    bool private = false,
+  }) async {
     final trimmed = name.trim();
-    if (trimmed.isEmpty) return null;
-    final generation = _likeSessionGeneration;
+    if (trimmed.isEmpty) {
+      return (createdId: null, error: '请输入歌单名称', refreshFailed: false);
+    }
+    return _writeAndRefresh(
+      () => _api.createPlaylist(trimmed, private: private),
+    );
+  }
+
+  Future<PlaylistWriteResult> collectPlaylist(
+    PlaylistSummary playlist, {
+    int? expectedAccountGeneration,
+  }) => _writeAndRefresh(() async {
+    await _api.collectPlaylist(
+      name: playlist.title,
+      globalCollectionId: playlist.id,
+    );
+    return null;
+  }, expectedAccountGeneration: expectedAccountGeneration);
+
+  Future<PlaylistWriteResult> _writeAndRefresh(
+    Future<String?> Function() write, {
+    int? expectedAccountGeneration,
+  }) async {
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
+    const changed = (createdId: null, error: null, refreshFailed: false);
+    if (generation != _likeSessionGeneration) return changed;
     String? createdId;
-    await _runForAccount(() async {
-      createdId = await _api.createPlaylist(trimmed, private: private);
+    var refreshFailed = false;
+    var applied = false;
+    final operation = _runForAccount(() async {
+      if (generation != _likeSessionGeneration) return;
       try {
-        await _refreshPlaylistSummaries(generation);
-      } catch (error) {
-        debugPrint('歌单已创建，列表刷新失败：$error');
+        createdId = await write();
+      } catch (_) {
+        if (generation != _likeSessionGeneration) return;
+        rethrow;
+      }
+      if (generation != _likeSessionGeneration) return;
+      try {
+        applied = await _refreshPlaylistSummaries(generation);
+      } catch (_) {
+        refreshFailed = true;
       }
     });
-    return createdId;
+    final runId = _runSerial;
+    final error = await operation;
+    if (generation != _likeSessionGeneration) return changed;
+    // 后发的下拉刷新接管了 _run 的结束通知，写入后才采纳的摘要仍要展示。
+    if (applied && runId != _runSerial) notifyListeners();
+    return (createdId: createdId, error: error, refreshFailed: refreshFailed);
   }
 
-  Future<void> collectPlaylist(PlaylistSummary playlist) async {
-    final generation = _likeSessionGeneration;
-    await _runForAccount(() async {
-      await _api.collectPlaylist(
-        name: playlist.title,
-        globalCollectionId: playlist.id,
-      );
-      try {
-        await _refreshPlaylistSummaries(generation);
-      } catch (error) {
-        debugPrint('歌单已收藏，列表刷新失败：$error');
-      }
-    });
+  final _importWrites = PlaylistImportWrites();
+
+  /// 进程重启后无法用会话代数识别用户。创建目标前先按现有资料流程补齐 ID。
+  Future<void> preparePlaylistImport() async {
+    await waitForSession();
+    if (_api.userId.value != null) return;
+    await refreshVipInfo();
+    if (_api.userId.value == null) {
+      throw StateError('暂时无法确认账号，请重试或重新登录后再导入');
+    }
   }
 
-  Future<void> refreshImportedPlaylist(PlaylistSummary playlist) async {
+  PlaylistImportService beginPlaylistImport() =>
+      _importWrites.begin(_api, accountGeneration);
+
+  Future<LibraryRefreshIssue?> refreshImportedPlaylist(
+    PlaylistSummary playlist,
+  ) async {
     final generation = _likeSessionGeneration;
     await _invalidatePlaylistDetailCache(playlist);
-    await _run(() async {
-      await _refreshPlaylistSummaries(generation);
-      final currentLiked = likedPlaylist;
-      final isLikedTarget =
-          playlist.isLikedPlaylist ||
-          (currentLiked != null &&
-              (currentLiked.id == playlist.id ||
-                  (playlist.listId != null &&
-                      currentLiked.listId == playlist.listId)));
-      if (generation == _likeSessionGeneration && isLikedTarget) {
-        await _syncLikedSongs();
-      }
-    }, silent: true);
+    try {
+      return await _refreshLibrary(generation, imported: playlist);
+    } catch (_) {
+      return LibraryRefreshIssue.playlists;
+    } finally {
+      if (generation == _likeSessionGeneration) notifyListeners();
+    }
   }
 
-  Future<void> deleteOrUncollectPlaylist(PlaylistSummary playlist) async {
+  Future<({PlaylistRemoval outcome, String? error})> deleteOrUncollectPlaylist(
+    PlaylistSummary playlist,
+  ) async {
     final target = findUserPlaylist(playlist) ?? playlist;
     if (target.isLikedPlaylist) {
       throw ApiException('「我喜欢」歌单不支持删除');
@@ -375,77 +481,154 @@ class AuthController extends ChangeNotifier {
     final listId = _playlistListId(target);
     if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
     final generation = _likeSessionGeneration;
-    await _runForAccount(() async {
-      await _api.deletePlaylist(listId);
+    // 并行刷新可以接管全局错误提示，不能改变这次删除的回执。
+    var outcome = PlaylistRemoval.unconfirmed;
+    final deletion = _runForAccount(() async {
+      try {
+        await _api.deletePlaylist(listId);
+      } on ApiException catch (e) {
+        if (e is! PlaylistWriteUnconfirmed) outcome = PlaylistRemoval.rejected;
+        rethrow;
+      }
       if (generation != _likeSessionGeneration) return;
+      outcome = PlaylistRemoval.confirmed;
       _playlistRevision++;
       // 已确认删除，即使删掉最后一项也不能用空列表保护逻辑恢复旧缓存。
       playlists = playlists.where((p) => _playlistListId(p) != listId).toList();
       try {
-        await _saveCachedPlaylists(playlists);
+        await _saveCachedPlaylists(
+          playlists,
+          expectedAccountGeneration: generation,
+        );
         if (generation != _likeSessionGeneration) return;
         await _invalidatePlaylistDetailCache(target);
       } catch (error) {
         debugPrint('歌单已删除，本地缓存更新失败：$error');
       }
     });
+    // _run 在启动时分配序号。只有后续操作接管了结束通知时才补发列表变更，
+    // 否则用户先退回「我的」再下拉刷新，会一直看到已确认删除的歌单。
+    final runId = _runSerial;
+    final error = await deletion;
+    if (generation != _likeSessionGeneration) {
+      return (outcome: PlaylistRemoval.sessionChanged, error: null);
+    }
+    if (outcome == PlaylistRemoval.confirmed && runId != _runSerial) {
+      notifyListeners();
+    }
+    return (outcome: outcome, error: error);
   }
 
-  Future<void> addSongToPlaylist(PlaylistSummary playlist, Song song) async {
+  Future<PlaylistWriteResult> addSongToPlaylist(
+    PlaylistSummary playlist,
+    Song song, {
+    int? expectedAccountGeneration,
+  }) async {
     if (song.source != SongSource.kugou) {
       throw ApiException(
-        song.source == SongSource.local
-            ? '本地歌曲暂不支持添加到歌单'
-            : '其他平台歌曲暂不支持添加到歌单',
+        song.source == SongSource.local ? '本地歌曲暂不支持添加到歌单' : '其他平台歌曲暂不支持添加到歌单',
       );
     }
     final listId = _playlistListId(playlist);
     if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
-    final generation = _likeSessionGeneration;
-    await _runForAccount(() async {
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
+    return _writeAndRefresh(() async {
       if (playlist.isLikedPlaylist) {
-        await _setLiked(playlist, song, liked: true);
+        await _setLiked(
+          playlist,
+          song,
+          liked: true,
+          expectedAccountGeneration: generation,
+        );
       } else {
         await _api.addToPlaylist(listId, song);
+        if (generation != _likeSessionGeneration) return null;
         try {
-          await _invalidatePlaylistDetailCache(playlist);
+          await _invalidatePlaylistDetailCache(
+            playlist,
+            expectedAccountGeneration: generation,
+          );
         } catch (error) {
           debugPrint('歌曲已添加，歌单缓存清理失败：$error');
         }
       }
-      try {
-        await _refreshPlaylistSummaries(generation);
-      } catch (error) {
-        debugPrint('歌曲已添加，歌单列表刷新失败：$error');
-      }
-    });
+      return null;
+    }, expectedAccountGeneration: generation);
   }
 
   Future<void> removeSongFromPlaylist(
     PlaylistSummary playlist,
-    Song song,
-  ) async {
+    Song song, {
+    int? expectedAccountGeneration,
+  }) async {
+    await removeSongFromPlaylistWithReceipt(
+      playlist,
+      song,
+      expectedAccountGeneration: expectedAccountGeneration,
+    );
+  }
+
+  /// 只按本次写入回执判断能否移除曲目。后续摘要刷新失败不撤销已确认的删除。
+  Future<PlaylistSongRemovalReceipt> removeSongFromPlaylistWithReceipt(
+    PlaylistSummary playlist,
+    Song song, {
+    int? expectedAccountGeneration,
+  }) async {
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
+    const changed = (
+      outcome: PlaylistSongRemovalOutcome.sessionChanged,
+      error: null,
+    );
+    if (generation != _likeSessionGeneration) return changed;
     final target = findUserPlaylist(playlist) ?? playlist;
     final listId = _playlistListId(target);
-    if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
-    final generation = _likeSessionGeneration;
-    await _runForAccount(() async {
-      if (target.isLikedPlaylist) {
-        await _setLiked(target, song, liked: false, playlistTrack: song);
-      } else {
-        await _api.removeFromPlaylist(listId, song);
-        try {
-          await _invalidatePlaylistDetailCache(target);
-        } catch (error) {
-          debugPrint('歌曲已移除，歌单缓存清理失败：$error');
-        }
-      }
+    var outcome = PlaylistSongRemovalOutcome.unconfirmed;
+    var applied = false;
+    final removal = _runForAccount(() async {
+      if (generation != _likeSessionGeneration) return;
       try {
-        await _refreshPlaylistSummaries(generation);
+        if (listId == null) throw ApiException('缺少歌单标识，请刷新歌单');
+        if (target.isLikedPlaylist) {
+          await _setLiked(
+            target,
+            song,
+            liked: false,
+            playlistTrack: song,
+            expectedAccountGeneration: generation,
+          );
+        } else {
+          await _api.removeFromPlaylist(listId, song);
+          if (generation != _likeSessionGeneration) return;
+          try {
+            await _invalidatePlaylistDetailCache(
+              target,
+              expectedAccountGeneration: generation,
+            );
+          } catch (error) {
+            debugPrint('歌曲已移除，歌单缓存清理失败：$error');
+          }
+        }
+      } catch (error) {
+        if (generation != _likeSessionGeneration) return;
+        if (error is StateError ||
+            (error is ApiException && error is! PlaylistWriteUnconfirmed)) {
+          outcome = PlaylistSongRemovalOutcome.rejected;
+        }
+        rethrow;
+      }
+      if (generation != _likeSessionGeneration) return;
+      outcome = PlaylistSongRemovalOutcome.confirmed;
+      try {
+        applied = await _refreshPlaylistSummaries(generation);
       } catch (error) {
         debugPrint('歌曲已移除，歌单列表刷新失败：$error');
       }
     });
+    final runId = _runSerial;
+    final error = await removal;
+    if (generation != _likeSessionGeneration) return changed;
+    if (applied && runId != _runSerial) notifyListeners();
+    return (outcome: outcome, error: error);
   }
 
   Future<void> restore() async {
@@ -475,21 +658,20 @@ class AuthController extends ChangeNotifier {
       var needVip = true;
       var needLists = true;
       var needLikes = true;
-      if (storedUserId != null &&
-          storedUserId.isNotEmpty &&
-          storedUserId != '0') {
+      final userId = _cacheUserId;
+      if (userId != null) {
         final (user, vip, lists) = await (
           _cacheService.read<UserProfile>(
-            _userCacheKey,
+            'cache_user_$userId',
             decode: UserProfile.fromCache,
             ttl: AppConfig.userProfileTtl,
           ),
           _cacheService.read<UserVipInfo>(
-            _vipCacheKey,
+            'cache_vip_$userId',
             decode: UserVipInfo.fromJson,
             ttl: AppConfig.userProfileTtl,
           ),
-          _loadCachedPlaylists(),
+          _loadCachedPlaylists(userId, prefs),
         ).wait;
         if (generation != _likeSessionGeneration) return;
         profile = user?.data;
@@ -585,19 +767,16 @@ class AuthController extends ChangeNotifier {
       }
       session = refreshed;
       _api.setSession(refreshed, isRenewal: true);
-      await prefs.setString(_tokenKey, refreshed.token ?? '');
+      await Future.wait([
+        prefs.setString(_tokenKey, refreshed.token ?? ''),
+        _saveRenewedUserId(prefs, generation),
+      ]);
       if (generation != _likeSessionGeneration) return;
       await prefs.setString(_t1Key, refreshed.t1 ?? '');
       if (generation != _likeSessionGeneration) return;
       final effectiveSessionId = refreshed.sessionId;
       if (effectiveSessionId != null && effectiveSessionId.isNotEmpty) {
         await prefs.setString(_sessionIdKey, effectiveSessionId);
-        if (generation != _likeSessionGeneration) return;
-      }
-      if (refreshed.userId != null &&
-          refreshed.userId!.isNotEmpty &&
-          refreshed.userId != '0') {
-        await prefs.setString(_userIdKey, refreshed.userId!);
       }
     } catch (_) {
       // Refresh failed, continue with existing session
@@ -763,9 +942,11 @@ class AuthController extends ChangeNotifier {
       if (latestVip.userId != null &&
           latestVip.userId!.isNotEmpty &&
           latestVip.userId != '0' &&
-          (session?.userId == null ||
-              session!.userId!.isEmpty ||
-              session!.userId == '0')) {
+          _cacheUserId == null) {
+        final prefs = await SharedPreferences.getInstance();
+        if (generation != _likeSessionGeneration || _cacheUserId != null) {
+          return;
+        }
         session = LoginSession(
           userId: latestVip.userId,
           token: session?.token,
@@ -775,12 +956,13 @@ class AuthController extends ChangeNotifier {
           avatarUrl: session?.avatarUrl,
         );
         _api.setSession(session, isRenewal: true);
-        final prefs = await SharedPreferences.getInstance();
-        if (generation != _likeSessionGeneration) return;
-        await prefs.setString(_userIdKey, latestVip.userId!);
+        await _saveRenewedUserId(prefs, generation);
       }
       if (generation != _likeSessionGeneration) return;
-      await _cacheService.write(_vipCacheKey, latestVip.toCache());
+      final userId = _cacheUserId;
+      if (userId != null) {
+        await _cacheService.write('cache_vip_$userId', latestVip.toCache());
+      }
       if (generation == _likeSessionGeneration) notifyListeners();
     } catch (_) {
       // 静默忽略 VIP 查询异常，不影响主资料加载
@@ -794,15 +976,42 @@ class AuthController extends ChangeNotifier {
     final latestProfile = await _api.userDetail();
     if (generation != _likeSessionGeneration) return;
     profile = latestProfile;
-    await _cacheService.write(_userCacheKey, latestProfile.toCache());
+    final userId = _cacheUserId;
+    if (userId != null) {
+      await _cacheService.write('cache_user_$userId', latestProfile.toCache());
+    }
   }
 
-  Future<void> refreshLibrary() =>
-      _runForAccount(() => _refreshLibrary(_likeSessionGeneration));
+  Future<LibraryRefreshIssue?> refreshLibrary() async {
+    LibraryRefreshIssue? issue;
+    final error = await _runForAccount(() async {
+      issue = await _refreshLibrary(_likeSessionGeneration);
+    });
+    return error == null ? issue : LibraryRefreshIssue.playlists;
+  }
 
-  Future<void> _refreshLibrary(int generation) async {
-    await _refreshPlaylistSummaries(generation);
-    if (generation == _likeSessionGeneration) await _syncLikedSongs();
+  Future<LibraryRefreshIssue?> _refreshLibrary(
+    int generation, {
+    PlaylistSummary? imported,
+  }) async {
+    if (generation != _likeSessionGeneration) return null;
+    bool includesLikes() =>
+        imported == null ||
+        imported.isLikedPlaylist ||
+        imported.id == likedPlaylist?.id ||
+        (imported.listId != null && imported.listId == likedPlaylist?.listId);
+
+    // 从摘要请求起就标记本轮喜欢同步。仅刷新其他歌单的摘要不打断它。
+    final syncLikes = includesLikes();
+    final likes = syncLikes ? ++_likedStateRevision : _likedStateRevision;
+    final applied = await _refreshPlaylistSummaries(
+      generation,
+      syncingLikes: syncLikes,
+    );
+    if (!applied || likes != _likedStateRevision || !includesLikes()) {
+      return null;
+    }
+    return _syncLikedSongs();
   }
 
   /// 保留完整同步入口供首次登录使用。日常资料与歌单刷新各自独立。
@@ -817,11 +1026,48 @@ class AuthController extends ChangeNotifier {
     }, silent: silent);
   }
 
-  Future<void> _refreshPlaylistSummaries(int generation) async {
-    if (generation != _likeSessionGeneration) return;
+  // 只有当前轮已采用的摘要才能继续同步喜欢。旧响应连错误也不能发布。
+  Future<bool> _refreshPlaylistSummaries(
+    int generation, {
+    bool syncingLikes = false,
+  }) async {
+    if (generation != _likeSessionGeneration) return false;
     final revision = ++_playlistRevision;
-    final fetched = await _loadUserPlaylistsWithCache(revision);
-    if (revision == _playlistRevision) playlists = fetched;
+    final likes = _likedStateRevision;
+    bool current() =>
+        revision == _playlistRevision &&
+        (!syncingLikes || likes == _likedStateRevision);
+
+    try {
+      final loaded = await _loadUserPlaylistsWithCache(current);
+      if (!current()) return false;
+      final fetched = loaded.playlists;
+      // 独立创建、收藏等仍要展示新歌单。若读摘要期间确认了红心操作，
+      // 按原规则保留该歌单更新后的内存曲数，缓存仍对应服务端摘要。
+      final previous = likes == _likedStateRevision ? null : likedPlaylist;
+      playlists = fetched;
+      if (previous != null &&
+          previous.id == likedPlaylist?.id &&
+          previous.listId == likedPlaylist?.listId) {
+        _syncLikedPlaylistCount(exactCount: previous.songCount);
+      }
+      if (loaded.shouldPersist) {
+        await _saveCachedPlaylists(
+          fetched,
+          expectedAccountGeneration: generation,
+        );
+      }
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      // 分页读取也会独立核对 API 会话，可能早于控制器发现切换。
+      if (error is ApiException &&
+          error.statusCode == null &&
+          error.message == '会话已切换') {
+        return false;
+      }
+      rethrow;
+    }
   }
 
   Future<void> logout() async {
@@ -834,20 +1080,25 @@ class AuthController extends ChangeNotifier {
     });
   }
 
-  Future<void> _syncLikedSongs() async {
+  Future<LibraryRefreshIssue?> _syncLikedSongs() async {
     final playlist = likedPlaylist;
-    if (playlist == null) return;
+    if (playlist == null) return null;
     final revision = _likedStateRevision;
     final generation = _likeSessionGeneration;
+    bool current() =>
+        revision == _likedStateRevision &&
+        playlist.songCount == likedPlaylist?.songCount &&
+        playlist.id == likedPlaylist?.id &&
+        playlist.listId == likedPlaylist?.listId;
 
+    final List<Song> songs;
     try {
-      final songs = await _api.playlistSongs(playlist.id, fetchAll: true);
-      // 较早开始的刷新不能覆盖之后已确认的操作或切换账号后的状态。
-      if (revision != _likedStateRevision ||
-          playlist.id != likedPlaylist?.id ||
-          playlist.listId != likedPlaylist?.listId) {
-        return;
-      }
+      songs = await _api.playlistSongs(playlist.id, fetchAll: true);
+    } catch (_) {
+      return current() ? LibraryRefreshIssue.likes : null;
+    }
+    if (!current()) return null;
+    try {
       final previous = Set.of(_likedHashes);
       _likedHashes.clear();
       _likedPlaylistTracks.clear();
@@ -866,9 +1117,10 @@ class AuthController extends ChangeNotifier {
       if (generation == _likeSessionGeneration) {
         notifyListeners();
       }
-    } catch (_) {
-      // 已恢复的缓存或当前内存中的收藏状态仍可用。
+    } catch (error) {
+      debugPrint('收藏缓存写入失败：$error');
     }
+    return null;
   }
 
   void _resetAccountState() {
@@ -878,6 +1130,9 @@ class AuthController extends ChangeNotifier {
     _pendingLoginAttempt = null;
     _authAttemptSerial++;
     _likeSessionGeneration++;
+    _playlistCacheReads.clear();
+    _sessionPlaylists = null;
+    _sessionPlaylistEmptyCount = 0;
     _likedStateRevision++;
     _playlistRevision++;
     _likedHashes.clear();
@@ -910,111 +1165,166 @@ class AuthController extends ChangeNotifier {
     return false;
   }
 
-  Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache(int revision) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (revision != _playlistRevision) return const [];
+  Future<({List<PlaylistSummary> playlists, bool shouldPersist})>
+  _loadUserPlaylistsWithCache(bool Function() current) async {
+    const empty = (playlists: <PlaylistSummary>[], shouldPersist: false);
     // 歌单可能超过单页上限（默认页大小 100）：必须翻页拉全，否则自建/收藏
     // 较多的账号只会同步到第一页（issue #209）。
     final fetched = await _api.userPlaylistsAll();
-    if (revision != _playlistRevision) return const [];
+    if (!current()) return empty;
 
-    if (fetched.isNotEmpty) {
-      await prefs.setInt(_playlistEmptyCountKey, 0);
-      if (revision != _playlistRevision) return const [];
-      await _saveCachedPlaylists(fetched);
-      return fetched;
+    final userId = _cacheUserId;
+    if (userId == null) {
+      _sessionPlaylistEmptyCount = fetched.isEmpty
+          ? _sessionPlaylistEmptyCount + 1
+          : 0;
+      if (_sessionPlaylistEmptyCount == 1) {
+        return (
+          playlists: _sessionPlaylists ?? const <PlaylistSummary>[],
+          shouldPersist: false,
+        );
+      }
+      return (playlists: fetched, shouldPersist: true);
     }
 
-    final emptyCount = (prefs.getInt(_playlistEmptyCountKey) ?? 0) + 1;
-    await prefs.setInt(_playlistEmptyCountKey, emptyCount);
-    if (revision != _playlistRevision) return const [];
+    final prefs = await SharedPreferences.getInstance();
+    if (!current()) return empty;
+    final countKey = _playlistEmptyCountKey(userId);
+    final emptyCount = fetched.isEmpty ? (prefs.getInt(countKey) ?? 0) + 1 : 0;
+    await prefs.setInt(countKey, emptyCount);
+    if (!current()) return empty;
+    if (fetched.isNotEmpty) return (playlists: fetched, shouldPersist: true);
 
-    final cached = (await _loadCachedPlaylists()).data;
-    if (revision != _playlistRevision) return const [];
+    final cached = (await _loadCachedPlaylists(userId, prefs)).data;
+    if (!current()) return empty;
     if (cached.isNotEmpty && emptyCount < 2) {
-      return cached;
+      return (playlists: cached, shouldPersist: false);
     }
 
-    // 清理旧 key 与 CacheService 索引
-    final cacheKey = _playlistCacheKeyV2;
-    await prefs.remove(_playlistCacheKey);
-    if (revision != _playlistRevision) return const [];
-    await _cacheService.remove(cacheKey);
-    return const [];
+    await _cacheService.remove(_playlistCacheKey(userId));
+    return empty;
   }
 
-  Future<CacheResult<List<PlaylistSummary>>> _loadCachedPlaylists() async {
+  Future<CacheResult<List<PlaylistSummary>>> _loadCachedPlaylists(
+    String userId,
+    SharedPreferences prefs,
+  ) async {
     const missing = CacheResult<List<PlaylistSummary>>(data: [], isStale: true);
-    final legacyKey = _playlistCacheKey;
-    // 优先读 CacheService（统一管理），回退旧 key（兼容旧版本）
-    final cached = await _cacheService.read<List<PlaylistSummary>>(
-      _playlistCacheKeyV2,
-      decode: (json) => (json['playlists'] as List? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(PlaylistSummary.fromCache)
-          .where((playlist) => playlist.id.isNotEmpty)
-          .toList(),
+    List<PlaylistSummary> decode(List<dynamic> items) => items
+        .whereType<Map<String, dynamic>>()
+        .map(PlaylistSummary.fromCache)
+        .where((playlist) => playlist.id.isNotEmpty)
+        .toList();
+
+    final revision = _playlistRevision;
+    final generation = _likeSessionGeneration;
+    final cacheKey = _playlistCacheKey(userId);
+    final pending = _playlistCacheWrites[cacheKey];
+    if (pending != null) await pending;
+    var cached = await _cacheService.read<List<PlaylistSummary>>(
+      cacheKey,
+      decode: (json) => decode(json['playlists'] as List? ?? const []),
       ttl: AppConfig.libraryTtl,
     );
-    if (cached != null) {
-      return cached;
+    // 升级时仅新缓存缺失才导入旧摘要。已有新缓存也要移除残留，避免清空后复活。
+    final legacyKey = '${_playlistCachePrefix}_$userId';
+    if (revision != _playlistRevision || !prefs.containsKey(legacyKey)) {
+      return cached ?? missing;
     }
-    // 回退旧 key
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(legacyKey);
-    if (raw == null || raw.isEmpty) {
-      return missing;
-    }
-    try {
-      final json = jsonDecode(raw);
-      if (json is! List) {
+    if (cached == null) {
+      try {
+        final items = decode(jsonDecode(prefs.getString(legacyKey)!) as List);
+        cached = CacheResult(data: items, isStale: true);
+      } catch (_) {
         return missing;
       }
-      final playlists = json
-          .whereType<Map>()
-          .map((item) => PlaylistSummary.fromCache(asMap(item)))
-          .where((playlist) => playlist.id.isNotEmpty)
-          .toList();
-      return CacheResult(data: playlists, isStale: true);
-    } catch (_) {
-      return missing;
+      await _saveCachedPlaylists(
+        cached.data,
+        expectedAccountGeneration: generation,
+      );
+    }
+    if (revision == _playlistRevision) await prefs.remove(legacyKey);
+    return cached;
+  }
+
+  Future<void> _saveCachedPlaylists(
+    List<PlaylistSummary> playlists, {
+    int? expectedAccountGeneration,
+  }) async {
+    final generation = expectedAccountGeneration ?? _likeSessionGeneration;
+    if (generation != _likeSessionGeneration) return;
+    final userId = _cacheUserId;
+    if (userId == null) {
+      _sessionPlaylists = playlists;
+      return;
+    }
+    final key = _playlistCacheKey(userId);
+    final previous = _playlistCacheWrites[key] ?? Future<void>.value();
+    final payload = {'playlists': playlists.map((p) => p.toCache()).toList()};
+    Future<void> writePayload() async {
+      if (generation != _likeSessionGeneration || userId != _cacheUserId) {
+        return;
+      }
+      await _cacheService.write(key, payload);
+    }
+
+    final write = previous.catchError((_) {}).then((_) => writePayload());
+    _playlistCacheWrites[key] = write;
+    try {
+      await write;
+    } finally {
+      if (identical(_playlistCacheWrites[key], write)) {
+        _playlistCacheWrites.remove(key);
+      }
     }
   }
 
-  Future<void> _saveCachedPlaylists(List<PlaylistSummary> playlists) async {
-    // 双写：CacheService（统一管理）+ 旧 key（兼容）
-    final revision = _playlistRevision;
-    final legacyKey = _playlistCacheKey;
-    await _cacheService.write(_playlistCacheKeyV2, {
-      'playlists': playlists.map((p) => p.toCache()).toList(),
-    });
-    final prefs = await SharedPreferences.getInstance();
-    if (revision != _playlistRevision) return;
-    await prefs.setString(
-      legacyKey,
-      jsonEncode(playlists.map((playlist) => playlist.toCache()).toList()),
-    );
-  }
-
-  String get _cacheUserSegment {
+  String? get _cacheUserId {
     final id = session?.userId?.trim();
-    if (id == null || id.isEmpty || id == '0') return 'default';
+    if (id == null || id.isEmpty || id == '0' || id == 'default') return null;
     return id;
   }
 
-  String get _playlistCacheKey {
-    return '${_playlistCachePrefix}_$_cacheUserSegment';
+  /// 当前账号的歌单详情缓存键。无有效 UID 时不产生私有歌单缓存键。
+  String? get cacheUserId => _cacheUserId;
+
+  String? playlistDetailCacheKey(
+    String id, {
+    bool album = false,
+    bool accountScoped = true,
+  }) {
+    if (album) return 'cache_album_$id';
+    final userId = _cacheUserId;
+    if (userId == null) {
+      return accountScoped ? null : 'cache_playlist_$id';
+    }
+    return 'cache_playlist_${userId}_$id';
   }
 
-  String get _playlistEmptyCountKey {
-    return '${_playlistEmptyCountPrefix}_$_cacheUserSegment';
+  // 补齐 UID 后立即把本代快照排在后续同账号写入之前。
+  Future<void> _saveRenewedUserId(
+    SharedPreferences prefs,
+    int generation,
+  ) async {
+    final userId = _cacheUserId;
+    if (userId == null || generation != _likeSessionGeneration) return;
+    final pending = _sessionPlaylists;
+    final emptyCount = _sessionPlaylistEmptyCount;
+    _sessionPlaylists = null;
+    _sessionPlaylistEmptyCount = 0;
+    await Future.wait([
+      prefs.setString(_userIdKey, userId),
+      if (pending != null || emptyCount != 0)
+        prefs.setInt(_playlistEmptyCountKey(userId), emptyCount),
+      if (pending != null)
+        _saveCachedPlaylists(pending, expectedAccountGeneration: generation),
+    ]);
   }
 
-  String get _userCacheKey => 'cache_user_$_cacheUserSegment';
+  String _playlistCacheKey(String userId) => 'cache_user_playlists_$userId';
 
-  String get _vipCacheKey => 'cache_vip_$_cacheUserSegment';
-
-  String get _playlistCacheKeyV2 => 'cache_user_playlists_$_cacheUserSegment';
+  String _playlistEmptyCountKey(String userId) =>
+      '${_playlistEmptyCountPrefix}_$userId';
 
   Future<void> _clearSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1024,13 +1334,21 @@ class AuthController extends ChangeNotifier {
     playlists = const [];
     _resetAccountState();
     _api.setSession(null);
+    final pendingWrites = _playlistCacheWrites.values.toList();
+    if (pendingWrites.isNotEmpty) {
+      try {
+        await Future.wait(pendingWrites);
+      } catch (_) {
+        // 缓存写入失败不应阻止凭据和用户缓存清理。
+      }
+    }
     await prefs.remove(_tokenKey);
     await prefs.remove(_t1Key);
     await prefs.remove(_sessionIdKey);
     await prefs.remove(_userIdKey);
     await prefs.remove(_likedHashesKey);
-    // 按前缀清理全部歌单缓存与空列表计数键（含旧版空 UID / '0' 键）。
-    for (final key in prefs.getKeys().toList()) {
+    // 退出时同时清理尚未迁移的旧账号（含空 UID / '0'）与空列表计数。
+    for (final key in prefs.getKeys()) {
       if (key == _playlistCachePrefix ||
           key.startsWith('${_playlistCachePrefix}_') ||
           key == _playlistEmptyCountPrefix ||
@@ -1042,11 +1360,12 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _run(
+  Future<String?> _run(
     Future<void> Function() action, {
     bool silent = false,
   }) async {
-    final runId = silent ? null : ++_runSerial;
+    // 静默登录同步沿用发起时的序号，不能清除后来主动刷新留下的错误。
+    final runId = silent ? _runSerial : ++_runSerial;
     if (!silent) {
       isLoading = true;
       errorMessage = null;
@@ -1055,13 +1374,16 @@ class AuthController extends ChangeNotifier {
 
     try {
       await action();
-      if (silent || runId == _runSerial) {
+      if (runId == _runSerial) {
         errorMessage = null;
       }
+      return null;
     } catch (error) {
-      if (silent || runId == _runSerial) {
-        errorMessage = _errorText(error);
+      final message = _errorText(error);
+      if (runId == _runSerial) {
+        errorMessage = message;
       }
+      return message;
     } finally {
       if (!silent && runId == _runSerial) {
         isLoading = false;

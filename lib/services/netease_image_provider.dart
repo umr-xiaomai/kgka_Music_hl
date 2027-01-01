@@ -82,12 +82,7 @@ class NeteaseImageProvider extends ImageProvider<NeteaseImageProvider> {
     } on TimeoutException {
       // getUrl 可能正排队等待 maxConnectionsPerHost 槽位；超时后必须把延迟
       // 返回的请求中止掉，否则该连接槽会永久悬空并最终导致同域名死锁。
-      unawaited(
-        requestFuture.then(
-          (req) => req.abort(),
-          onError: (_) {},
-        ),
-      );
+      unawaited(requestFuture.then((req) => req.abort(), onError: (_) {}));
       rethrow;
     }
     // 关键：用 set 覆盖，不能用 add，否则会出现两个 User-Agent

@@ -192,7 +192,7 @@ class _StatsContent extends StatelessWidget {
                   if (i > 0) const _StatsDivider(),
                   _RankRow(
                     rank: i + 1,
-                    title: topArtists[i].key,
+                    title: stats.artistLabelFor(topArtists[i].key),
                     count: topArtists[i].value,
                   ),
                 ],
@@ -213,7 +213,7 @@ class _StatsContent extends StatelessWidget {
                   if (i > 0) const _StatsDivider(),
                   _RankRow(
                     rank: i + 1,
-                    title: topSongs[i].key,
+                    title: stats.songLabelFor(topSongs[i].key),
                     count: topSongs[i].value,
                   ),
                 ],

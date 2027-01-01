@@ -1,4 +1,3 @@
-import '../services/download_ownership.dart';
 import 'music_models.dart';
 
 /// 下载状态枚举。
@@ -13,16 +12,9 @@ class BatchDownloadResult {
     this.cancelled = 0,
   });
 
-  /// 成功加入下载队列的歌曲数。
   final int enqueued;
-
-  /// 跳过的歌曲数（已下载或已在下载中）。
   final int skipped;
-
-  /// 加入队列失败（无播放地址/网络错误）的歌曲数。
   final int failed;
-
-  /// 已开始解析，但在提交传输前被取消的歌曲数。
   final int cancelled;
 
   int get total => enqueued + skipped + failed + cancelled;
@@ -39,8 +31,6 @@ class DownloadEntry {
     this.error,
     this.downloadedAt,
     this.discovered = false,
-    this.ownership,
-    this.playbackSha256,
   });
 
   final Song song;
@@ -51,10 +41,6 @@ class DownloadEntry {
   final String? error;
   final DateTime? downloadedAt;
   final bool discovered;
-  final DownloadOwnership? ownership;
-
-  /// 恢复关联时的播放校验值，不能用于删除文件。
-  final String? playbackSha256;
 
   DownloadEntry copyWith({
     DownloadStatus? status,
@@ -62,7 +48,6 @@ class DownloadEntry {
     String? filePath,
     String? error,
     DateTime? downloadedAt,
-    String? playbackSha256,
   }) {
     return DownloadEntry(
       song: song,
@@ -73,10 +58,16 @@ class DownloadEntry {
       error: error,
       downloadedAt: downloadedAt ?? this.downloadedAt,
       discovered: discovered,
-      ownership: ownership,
-      playbackSha256: playbackSha256 ?? this.playbackSha256,
     );
   }
+}
+
+/// 只统计当前索引对应的实际播放缓存文件。
+class PlayCacheUsage {
+  const PlayCacheUsage(this.totalBytes, {required this.complete});
+
+  final int totalBytes;
+  final bool complete;
 }
 
 /// 播放缓存条目。

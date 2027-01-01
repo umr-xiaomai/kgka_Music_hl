@@ -49,10 +49,13 @@ class FakeMusicApi extends MusicApi {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('双语 LRC 同时刻原文与翻译顺序在长歌中保持稳定', () {
-    final lines = parseLyrics(List.generate(66, (i) {
-      final time = '[0${i ~/ 20}:${(i * 3 % 60).toString().padLeft(2, '0')}.00]';
-      return '${time}Verse $i\n$time翻译 $i';
-    }).join('\n'));
+    final lines = parseLyrics(
+      List.generate(66, (i) {
+        final time =
+            '[0${i ~/ 20}:${(i * 3 % 60).toString().padLeft(2, '0')}.00]';
+        return '${time}Verse $i\n$time翻译 $i';
+      }).join('\n'),
+    );
     expect(lines, hasLength(66));
     for (var i = 0; i < lines.length; i++) {
       expect(lines[i].text, 'Verse $i');
@@ -79,7 +82,9 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     temp = await Directory.systemTemp.createTemp('local_lyrics_test_');
-    audio = await File('${temp.path}${Platform.pathSeparator}Test Song.mp3').writeAsBytes([1, 2, 3]);
+    audio = await File(
+      '${temp.path}${Platform.pathSeparator}Test Song.mp3',
+    ).writeAsBytes([1, 2, 3]);
     sidecar = File('${temp.path}${Platform.pathSeparator}Test Song.lrc');
     local = Song(
       id: audio.path,
@@ -331,5 +336,123 @@ void main() {
     final identity = LocalSongIdentity.fromSong(song);
     expect(identity.artist, '周杰伦');
     expect(identity.title, '晴天');
+  });
+
+  test('file.stat() 抛异常时回退到元数据签名并正常匹配歌词', () async {
+    final svc = LocalLyricsService(
+      api: api,
+      cache: CacheService(),
+      embeddedLyricsReader: (_) async => null,
+      fileStatReader: (_) async =>
+          throw const FileSystemException('stat denied'),
+    );
+    final lines = await svc.load(local);
+    expect(lines, hasLength(2));
+    expect(api.queries, hasLength(1));
+
+    // 二次读取命中同一元数据签名缓存，不再发起网络请求。
+    api.queries.clear();
+    final cached = await svc.load(local);
+    expect(cached, hasLength(2));
+    expect(api.queries, isEmpty);
+  });
+
+  test('无歌词结果写入 TTL 负缓存，未过期不重复请求，过期或文件变更后重试', () async {
+    api.results = const [];
+    final svc = LocalLyricsService(
+      api: api,
+      cache: CacheService(),
+      embeddedLyricsReader: (_) async => null,
+      negativeCacheTtl: const Duration(hours: 24),
+    );
+    expect(await svc.load(local), isEmpty);
+    expect(api.queries, hasLength(1));
+
+    // TTL 未过期时不重复发起网络搜索。
+    expect(await svc.load(local), isEmpty);
+    expect(api.queries, hasLength(1));
+
+    // 音频文件变更立即使负缓存失效并重新查询。
+    await audio.writeAsBytes([1, 2, 3, 4, 5, 6]);
+    api.results = [matchedSong];
+    expect(await svc.load(local), hasLength(2));
+    expect(api.queries, hasLength(2));
+
+    // 负缓存过期（TTL 为负/零）后重新查询。
+    await audio.writeAsBytes([9, 8, 7]);
+    api.results = const [];
+    final shortTtlSvc = LocalLyricsService(
+      api: api,
+      cache: CacheService(),
+      embeddedLyricsReader: (_) async => null,
+      negativeCacheTtl: Duration.zero,
+    );
+    expect(await shortTtlSvc.load(local), isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(await shortTtlSvc.load(local), isEmpty);
+    expect(api.queries, hasLength(4));
+  });
+
+  test('候选歌词请求出现网络异常时不写入负缓存，下次播放可重试', () async {
+    api.results = [
+      const Song(
+        id: 'err',
+        title: 'Test Song',
+        artist: 'Test Artist',
+        hash: 'ERROR',
+        duration: Duration(seconds: 180),
+      ),
+    ];
+    expect(await service().load(local), isEmpty);
+    expect(api.queries, hasLength(1));
+
+    api.results = [matchedSong];
+    expect(await service().load(local), hasLength(2));
+    expect(api.queries, hasLength(2));
+  });
+
+  test('LocalSongIdentity 支持中英文逗号拆分歌手、忽略大小写去重 hash 及自定义来源过滤', () {
+    const identity = LocalSongIdentity(
+      '珊瑚海',
+      '周杰伦, 梁心颐',
+      Duration(seconds: 256),
+    );
+    const kugouUpper = Song(
+      id: '1',
+      title: '珊瑚海',
+      artist: '周杰伦，梁心颐',
+      hash: 'ABCD1234',
+      duration: Duration(seconds: 256),
+    );
+    const kugouLowerDup = Song(
+      id: '2',
+      title: '珊瑚海',
+      artist: '周杰伦 / 梁心颐',
+      hash: 'abcd1234',
+      duration: Duration(seconds: 256),
+    );
+    const neteaseSong = Song(
+      id: 'ne-1',
+      title: '珊瑚海',
+      artist: '周杰伦, 梁心颐',
+      hash: 'NE_HASH',
+      source: SongSource.netease,
+      duration: Duration(seconds: 256),
+    );
+
+    // 默认仅允许酷狗，且大小写不同的同一 hash 只保留一次。
+    final defaultMatches = identity.matchCandidates([
+      kugouUpper,
+      kugouLowerDup,
+      neteaseSong,
+    ]);
+    expect(defaultMatches, [kugouUpper]);
+
+    // 显式传入包含网易云的 allowedSources 时可匹配非酷狗候选。
+    final multiSourceMatches = identity.matchCandidates(
+      [kugouUpper, kugouLowerDup, neteaseSong],
+      allowedSources: const {SongSource.kugou, SongSource.netease},
+    );
+    expect(multiSourceMatches, [kugouUpper, neteaseSong]);
   });
 }

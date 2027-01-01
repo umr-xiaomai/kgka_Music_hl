@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +19,7 @@ import 'support/no_disk_store.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  test('删除最后一个歌单后，较早的刷新不能恢复内存或任一份缓存', () async {
+  test('删除最后一个歌单后，较早的刷新不能恢复内存或缓存', () async {
     final entered = Completer<void>();
     final release = Completer<void>();
     final client = ApiClient(
@@ -58,10 +57,7 @@ void main() {
     await refresh;
     expect(auth.playlists, isEmpty);
     final prefs = await SharedPreferences.getInstance();
-    expect(
-      jsonDecode(prefs.getString('ka_music_cached_playlists_7')!),
-      isEmpty,
-    );
+    expect(prefs.containsKey('ka_music_cached_playlists_7'), isFalse);
     final saved = await cache.read<List>(
       'cache_user_playlists_7',
       decode: (data) => data['playlists'] as List,

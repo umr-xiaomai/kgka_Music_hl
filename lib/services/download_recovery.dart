@@ -35,7 +35,8 @@ Future<DownloadScan> _readDirectories(
   // 只用物理目录做比较，继续用原路径展示、播放和记录文件。
   final caseInsensitive =
       Platform.isWindows || Platform.isMacOS || Platform.isAndroid;
-  String foldCase(String value) => caseInsensitive ? value.toLowerCase() : value;
+  String foldCase(String value) =>
+      caseInsensitive ? value.toLowerCase() : value;
   final knownKeys = known.map(foldCase).toSet();
   final resolved = <String, String?>{};
   Future<String> directoryKey(Directory dir) async {

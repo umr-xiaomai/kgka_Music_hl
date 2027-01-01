@@ -16,10 +16,10 @@ class SuperLyricWordData {
   final Duration endTime;
 
   Map<String, dynamic> toMap() => {
-        'word': word,
-        'startTime': startTime.inMilliseconds,
-        'endTime': endTime.inMilliseconds,
-      };
+    'word': word,
+    'startTime': startTime.inMilliseconds,
+    'endTime': endTime.inMilliseconds,
+  };
 }
 
 /// SuperLyric 系统级歌词发布服务。
@@ -43,6 +43,8 @@ class SuperLyricService {
   int _failedRegisterAttempts = 0;
   DateTime? _nextRegisterAttemptAt;
   Future<bool>? _registering;
+  // 等待注册时可能已换句、切歌或暂停，注册完成只发送仍有效的最新一句。
+  int _outputSerial = 0;
 
   /// 是否为支持的平台（仅 Android）。
   static bool get isSupportedPlatform {
@@ -151,11 +153,13 @@ class SuperLyricService {
     Duration? lineEndTime,
   }) async {
     if (!isSupportedPlatform) return;
+    final serial = ++_outputSerial;
     if (!_registered) {
       // 冷却期内直接短路，避免未安装 SuperLyric 的设备每句歌词都构造逐字表并发起 IPC。
       if (!_canAttemptRegister()) return;
       // 自愈：启动时注册可能因系统服务未就绪而失败，冷却到期后补注册一次。
       final ok = await registerPublisher();
+      if (serial != _outputSerial) return;
       if (!ok) {
         debugPrint('[SuperLyric] sendLyric skipped: not registered');
         return;
@@ -176,14 +180,18 @@ class SuperLyricService {
       // 见 music_api.dart 的 yrc 解析与 LyricLine.activeWordIndex 的用法），
       // 不能再叠加 line.time，否则逐字时间约翻倍，接收端整句演唱期间
       // 判定无激活字（全灰），直到行结束才兜底高亮。
-      words = line.words.map((w) {
-        final start = w.time.inMilliseconds;
-        return SuperLyricWordData(
-          word: w.text,
-          startTime: Duration(milliseconds: start),
-          endTime: Duration(milliseconds: start + w.duration.inMilliseconds),
-        ).toMap();
-      }).toList(growable: false);
+      words = line.words
+          .map((w) {
+            final start = w.time.inMilliseconds;
+            return SuperLyricWordData(
+              word: w.text,
+              startTime: Duration(milliseconds: start),
+              endTime: Duration(
+                milliseconds: start + w.duration.inMilliseconds,
+              ),
+            ).toMap();
+          })
+          .toList(growable: false);
     } else {
       words = const [];
     }
@@ -211,6 +219,7 @@ class SuperLyricService {
 
   /// 发送播放停止/暂停事件。
   Future<void> sendStop() async {
+    _outputSerial++;
     // 从未成功注册为发布者时没有需要清除的状态栏歌词，不触发补注册 IPC。
     if (!isSupportedPlatform || !_registered) return;
     try {
@@ -229,8 +238,9 @@ class SuperLyricService {
   Future<Map<String, dynamic>?> debugState() async {
     if (!isSupportedPlatform) return null;
     try {
-      final result =
-          await _channel.invokeMethod<Map<dynamic, dynamic>>('debugState');
+      final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'debugState',
+      );
       return result?.cast<String, dynamic>();
     } catch (e) {
       debugPrint('[SuperLyric] debugState failed: $e');

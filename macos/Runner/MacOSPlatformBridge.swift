@@ -1,3 +1,4 @@
+import AVFoundation
 import Cocoa
 import FlutterMacOS
 import IOKit.pwr_mgt
@@ -7,6 +8,7 @@ import IOKit.pwr_mgt
 /// 2. `kgka_music_hl/screen` — `IOPMAssertion` 播放页阻止显示器休眠
 /// 3. `kgka_music_hl/desktop_lyrics` — 系统顶部菜单栏实时歌词与快捷播控 (`NSStatusItem`)
 /// 4. `kgka_music_hl/macos_system` — 访达定位、透明顶栏拖拽/缩放及主菜单指令转发
+/// 5. `com.hoilai.mm.music/song_recognition` — 听歌识曲的麦克风控制和 PCM 事件流
 final class MacOSPlatformBridge: NSObject {
   static let shared = MacOSPlatformBridge()
 
@@ -15,6 +17,10 @@ final class MacOSPlatformBridge: NSObject {
   private var screenChannel: FlutterMethodChannel?
   private var desktopLyricsChannel: FlutterMethodChannel?
   private var macosSystemChannel: FlutterMethodChannel?
+  private var songRecognitionChannel: FlutterMethodChannel?
+  private var songRecognitionStreamChannel: FlutterEventChannel?
+  // 录音器由当前 Flutter 引擎的通道处理器持有，引擎卸载时一并释放。
+  private weak var songRecognitionRecorder: SongRecognitionRecorder?
 
   private var pendingInitialLink: String?
   private var deepLinkReady = false
@@ -25,6 +31,13 @@ final class MacOSPlatformBridge: NSObject {
   private var mouseMonitor: Any?
   private var lastLeftMouseDownEvent: NSEvent?
   private var isFilePanelPresented = false
+
+  // Window live-resize / zoom blur-freeze coordination
+  private var isWindowLiveResizing = false
+  private var isWindowZooming = false
+  private var lastEmittedWindowResizing = false
+  private var zoomSettleWorkItem: DispatchWorkItem?
+  private var zoomFallbackWorkItem: DispatchWorkItem?
 
   // Display sleep prevention (IOKit)
   private var displaySleepAssertionID: IOPMAssertionID = 0
@@ -112,6 +125,22 @@ final class MacOSPlatformBridge: NSObject {
     }
     self.macosSystemChannel = macosSystem
 
+    detachSongRecognition()
+    let recorder = SongRecognitionRecorder(window: window)
+    let recognition = FlutterMethodChannel(
+      name: "com.hoilai.mm.music/song_recognition",
+      binaryMessenger: messenger
+    )
+    recognition.setMethodCallHandler(recorder.handle)
+    songRecognitionChannel = recognition
+    let stream = FlutterEventChannel(
+      name: "com.hoilai.mm.music/song_recognition_stream",
+      binaryMessenger: messenger
+    )
+    stream.setStreamHandler(recorder)
+    songRecognitionStreamChannel = stream
+    songRecognitionRecorder = recorder
+
     if mouseMonitor == nil {
       mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
         if event.type == .leftMouseDown {
@@ -124,7 +153,22 @@ final class MacOSPlatformBridge: NSObject {
     }
   }
 
+  func stopSongRecognition() {
+    songRecognitionRecorder?.cancelFromWindow()
+  }
+
+  private func detachSongRecognition() {
+    stopSongRecognition()
+    songRecognitionStreamChannel?.setStreamHandler(nil)
+    songRecognitionStreamChannel = nil
+    songRecognitionChannel?.setMethodCallHandler(nil)
+    songRecognitionChannel = nil
+    songRecognitionRecorder = nil
+  }
+
   func cleanup() {
+    detachSongRecognition()
+    resetWindowResizeState(notifyFlutter: false)
     if let monitor = mouseMonitor {
       NSEvent.removeMonitor(monitor)
       mouseMonitor = nil
@@ -461,6 +505,87 @@ final class MacOSPlatformBridge: NSObject {
     NSApp.terminate(nil)
   }
 
+  // MARK: - Window Resize & Zoom State (`kgka_music_hl/macos_system`)
+
+  func handleWindowWillStartLiveResize() {
+    isWindowLiveResizing = true
+    emitWindowResizeStateIfNeeded()
+  }
+
+  func handleWindowDidEndLiveResize() {
+    isWindowLiveResizing = false
+    isWindowZooming = false
+    cancelWindowZoomTimers()
+    emitWindowResizeStateIfNeeded()
+  }
+
+  func beginWindowZoom() {
+    isWindowZooming = true
+    emitWindowResizeStateIfNeeded()
+    zoomFallbackWorkItem?.cancel()
+    let fallback = DispatchWorkItem { [weak self] in
+      self?.finishWindowZoomIfSettled()
+    }
+    zoomFallbackWorkItem = fallback
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: fallback)
+  }
+
+  func handleWindowDidResize() {
+    guard isWindowZooming else { return }
+    if isWindowLiveResizing || window?.inLiveResize == true {
+      return
+    }
+    zoomFallbackWorkItem?.cancel()
+    zoomFallbackWorkItem = nil
+    zoomSettleWorkItem?.cancel()
+    let settle = DispatchWorkItem { [weak self] in
+      self?.finishWindowZoomIfSettled()
+    }
+    zoomSettleWorkItem = settle
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: settle)
+  }
+
+  func resetWindowResizeState(notifyFlutter: Bool) {
+    cancelWindowZoomTimers()
+    isWindowLiveResizing = false
+    isWindowZooming = false
+    if notifyFlutter {
+      emitWindowResizeStateIfNeeded()
+    } else {
+      lastEmittedWindowResizing = false
+    }
+  }
+
+  private func cancelWindowZoomTimers() {
+    zoomSettleWorkItem?.cancel()
+    zoomSettleWorkItem = nil
+    zoomFallbackWorkItem?.cancel()
+    zoomFallbackWorkItem = nil
+  }
+
+  private func finishWindowZoomIfSettled() {
+    if isWindowLiveResizing || window?.inLiveResize == true {
+      return
+    }
+    cancelWindowZoomTimers()
+    isWindowZooming = false
+    emitWindowResizeStateIfNeeded()
+  }
+
+  private func emitWindowResizeStateIfNeeded() {
+    let active = isWindowLiveResizing || isWindowZooming
+    guard active != lastEmittedWindowResizing else { return }
+    lastEmittedWindowResizing = active
+    let send: () -> Void = { [weak self] in
+      self?.macosSystemChannel?.invokeMethod("onWindowResizeStateChanged", arguments: active)
+    }
+    if Thread.isMainThread {
+      send()
+    } else {
+      DispatchQueue.main.async(execute: send)
+    }
+  }
+
   // MARK: - macOS System Actions (`kgka_music_hl/macos_system`)
 
   func dispatchMenuCommand(_ command: String) {
@@ -537,6 +662,7 @@ final class MacOSPlatformBridge: NSObject {
       }
       result(nil)
     case "toggleWindowZoom":
+      beginWindowZoom()
       window?.zoom(nil)
       result(nil)
     case "showMainWindow":
@@ -677,5 +803,247 @@ final class MacOSPlatformBridge: NSObject {
 
   static func writeFileAtomically(_ data: Data, to url: URL) throws {
     try data.write(to: url, options: .atomic)
+  }
+}
+
+// MARK: - Song Recognition
+
+private final class SongRecognitionRecorder: NSObject, FlutterStreamHandler {
+  private enum Event {
+    case chunk(Data, Double)
+    case error(String)
+  }
+
+  private weak var window: NSWindow?
+  private var eventSink: FlutterEventSink?
+  private var engine: AVAudioEngine?
+  private var configurationObserver: NSObjectProtocol?
+  private var activeSessionId: String?
+
+  init(window: NSWindow) {
+    self.window = window
+    super.init()
+  }
+
+  deinit {
+    stop()
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    eventSink = events
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    stop(sessionId: (arguments as? [String: Any])?["sessionId"] as? String)
+    eventSink = nil
+    return nil
+  }
+
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "isSupported":
+      result(true)
+    case "checkPermission":
+      switch AVCaptureDevice.authorizationStatus(for: .audio) {
+      case .authorized: result("granted")
+      case .notDetermined: result("denied")
+      case .denied: result("permanentlyDenied")
+      case .restricted: result("restricted")
+      @unknown default: result("restricted")
+      }
+    case "requestPermission":
+      AVCaptureDevice.requestAccess(for: .audio) { granted in
+        DispatchQueue.main.async {
+          if AVCaptureDevice.authorizationStatus(for: .audio) == .restricted {
+            result("restricted")
+          } else {
+            result(granted ? "granted" : "permanentlyDenied")
+          }
+        }
+      }
+    case "start":
+      start(call.arguments as? [String: Any], result: result)
+    case "stop":
+      stop(sessionId: (call.arguments as? [String: Any])?["sessionId"] as? String)
+      result(true)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func start(_ arguments: [String: Any]?, result: @escaping FlutterResult) {
+    stop()
+    let sessionId = arguments?["sessionId"] as? String
+    guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+      result(FlutterError(code: "PERMISSION_DENIED", message: "未获得麦克风权限", details: nil))
+      return
+    }
+    // 授权弹窗期间可能已关闭主窗口，避免在后台重新开启麦克风。
+    guard window?.isVisible == true else {
+      result(FlutterError(code: "INIT_FAILED", message: "听歌识曲窗口已关闭", details: nil))
+      return
+    }
+    let sampleRate = arguments?["sampleRate"] as? Int ?? 8000
+    let channels = arguments?["channels"] as? Int ?? 1
+    guard sampleRate == 8000, channels == 1,
+          let output = AVAudioFormat(
+            commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate),
+            channels: AVAudioChannelCount(channels), interleaved: true
+          ) else {
+      result(FlutterError(code: "INIT_FAILED", message: "听歌识曲仅支持 8000 Hz 单声道", details: nil))
+      return
+    }
+
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let hardware = input.inputFormat(forBus: 0)
+    let source = input.outputFormat(forBus: 0)
+    guard hardware.sampleRate > 0, hardware.channelCount > 0,
+          source.sampleRate > 0, source.channelCount > 0,
+          let converter = AVAudioConverter(from: source, to: output) else {
+      result(FlutterError(code: "INIT_FAILED", message: "无法初始化麦克风输入", details: nil))
+      return
+    }
+    converter.downmix = true
+    converter.dither = false
+    converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+
+    // 一次录音对应一个引擎。停止或重启后丢弃旧会话排队中的事件。
+    let emit: (Event) -> Void = { [weak self, weak engine] event in
+      DispatchQueue.main.async { [weak self, weak engine] in
+        guard let self, let engine,
+              self.engine === engine,
+              self.activeSessionId == sessionId else { return }
+        switch event {
+        case let .chunk(data, rms):
+          var payload: [String: Any] = [
+            "type": "chunk",
+            "pcm": FlutterStandardTypedData(bytes: data),
+            "rms": rms,
+          ]
+          if let sessionId { payload["sessionId"] = sessionId }
+          self.eventSink?(payload)
+        case let .error(message):
+          self.stop(sessionId: sessionId)
+          var payload: [String: Any] = [
+            "type": "error",
+            "code": "READ_FAILED",
+            "message": message,
+          ]
+          if let sessionId { payload["sessionId"] = sessionId }
+          self.eventSink?(payload)
+        }
+      }
+    }
+
+    do {
+      // 让 tap 沿用输入节点原生格式，转换器仅由本次 tap 持有。
+      try Self.installTap(on: input, bufferSize: AVAudioFrameCount(source.sampleRate / 10)) { buffer in
+        if let event = Self.convert(buffer, using: converter) {
+          emit(event)
+        }
+      }
+      self.engine = engine
+      self.activeSessionId = sessionId
+      configurationObserver = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+      ) { _ in
+        emit(.error("音频设备配置发生变化，录音已中断"))
+      }
+      try engine.start()
+      result(true)
+    } catch {
+      stop()
+      result(FlutterError(code: "INIT_FAILED", message: error.localizedDescription, details: nil))
+    }
+  }
+
+  private static func installTap(
+    on input: AVAudioInputNode, bufferSize: AVAudioFrameCount,
+    process: @escaping (AVAudioPCMBuffer) -> Void
+  ) throws {
+    #if compiler(>=6.4)
+    // macOS 27 起可以捕获安装 tap 时发生的设备错误。
+    if #available(macOS 27.0, *) {
+      try input.installAudioTap(onBus: 0, bufferSize: bufferSize, format: nil) { buffer, _ in
+        process(AVAudioPCMBuffer(copying: buffer))
+      }
+      return
+    }
+    #endif
+    input.installTap(onBus: 0, bufferSize: bufferSize, format: nil) { buffer, _ in
+      process(buffer)
+    }
+  }
+
+  func stop(sessionId: String? = nil) {
+    if let sessionId, activeSessionId != sessionId { return }
+    if let configurationObserver {
+      NotificationCenter.default.removeObserver(configurationObserver)
+      self.configurationObserver = nil
+    }
+    engine?.inputNode.removeTap(onBus: 0)
+    engine?.stop()
+    engine = nil
+    activeSessionId = nil
+  }
+
+  func cancelFromWindow() {
+    guard let sessionId = activeSessionId else {
+      stop()
+      return
+    }
+    eventSink?([
+      "type": "cancelled",
+      "code": "WINDOW_CLOSED",
+      "message": "识曲窗口已关闭",
+      "sessionId": sessionId,
+    ])
+    stop(sessionId: sessionId)
+  }
+
+  private static func convert(_ input: AVAudioPCMBuffer, using converter: AVAudioConverter) -> Event? {
+    guard input.frameLength > 0 else { return nil }
+    guard input.format == converter.inputFormat else { return .error("麦克风输入格式已改变") }
+    let format = converter.outputFormat
+    let frames = ceil(Double(input.frameLength) * format.sampleRate / input.format.sampleRate)
+    guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
+      return .error("无法分配音频转换缓冲区")
+    }
+
+    var data = Data()
+    var sumSquares = 0.0
+    var consumed = false
+    // 短帧可能先读到转换器缓存的上一批输出。每个输入缓冲区只提交一次。
+    repeat {
+      var error: NSError?
+      let status = converter.convert(to: output, error: &error) { _, inputStatus in
+        if consumed {
+          inputStatus.pointee = .noDataNow
+          return nil
+        }
+        consumed = true
+        inputStatus.pointee = .haveData
+        return input
+      }
+      guard status == .haveData || status == .inputRanDry,
+            consumed || output.frameLength > 0,
+            let samples = output.int16ChannelData?.pointee else {
+        return .error(error?.localizedDescription ?? "麦克风音频转换失败")
+      }
+      let pcm = UnsafeBufferPointer(start: samples, count: Int(output.frameLength))
+      // macOS 的原生 Int16 为有符号小端序，直接复制有效帧，不附加文件头。
+      data.append(pcm)
+      for sample in pcm {
+        let value = Double(sample)
+        sumSquares += value * value
+      }
+    } while !consumed
+
+    let count = data.count / MemoryLayout<Int16>.size
+    guard count > 0 else { return nil }
+    let rms = sqrt(sumSquares / Double(count)) / 32768.0
+    return .chunk(data, min(1.0, rms * 4.0))
   }
 }

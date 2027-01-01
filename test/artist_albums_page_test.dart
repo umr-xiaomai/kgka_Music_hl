@@ -49,21 +49,15 @@ class _Api extends Fake implements MusicApi {
       return ArtistAlbumPage(
         albums: List.generate(
           firstPageSize,
-          (i) => ArtistAlbum(
-            id: 'a$i',
-            name: '专辑A$i',
-            publishDate: '2020-01-01',
-          ),
+          (i) =>
+              ArtistAlbum(id: 'a$i', name: '专辑A$i', publishDate: '2020-01-01'),
         ),
         hasMore: moreAfterFirstPage || firstPageSize >= pageSize,
       );
     }
     if (page == 2) {
       return ArtistAlbumPage(
-        albums: List.generate(
-          5,
-          (i) => ArtistAlbum(id: 'b$i', name: '专辑B$i'),
-        ),
+        albums: List.generate(5, (i) => ArtistAlbum(id: 'b$i', name: '专辑B$i')),
         hasMore: false,
       );
     }
@@ -143,8 +137,7 @@ Widget _page(MusicApi api, {List<ArtistAlbum> initialAlbums = const []}) {
 }
 
 void main() {
-  testWidgets('首屏只请求第 1 页，滚动到底加载第 2 页后停止（issue #188）',
-      (tester) async {
+  testWidgets('首屏只请求第 1 页，滚动到底加载第 2 页后停止（issue #188）', (tester) async {
     final api = _Api();
     await tester.pumpWidget(_page(api));
     await tester.pumpAndSettle();
@@ -167,9 +160,10 @@ void main() {
   testWidgets('首屏复用歌手页已加载的专辑，不重复请求第 1 页', (tester) async {
     final api = _Api();
     await tester.pumpWidget(
-      _page(api, initialAlbums: const [
-        ArtistAlbum(id: 'pre1', name: '预加载专辑'),
-      ]),
+      _page(
+        api,
+        initialAlbums: const [ArtistAlbum(id: 'pre1', name: '预加载专辑')],
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -258,8 +252,7 @@ void main() {
     expect(find.text('第2次第1页-0'), findsOneWidget);
   });
 
-  testWidgets('下拉刷新会作废在途旧分页，旧响应不得回写列表或推进页码',
-      (tester) async {
+  testWidgets('下拉刷新会作废在途旧分页，旧响应不得回写列表或推进页码', (tester) async {
     final api = _RaceApi();
     await tester.pumpWidget(_page(api));
     await tester.pumpAndSettle();
@@ -298,11 +291,7 @@ void main() {
     // 页码未被旧响应推进：再次滚到底仍应请求第 2 页。
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pump();
-    expect(
-      api.requestedPages,
-      [1, 2, 1, 2],
-      reason: '旧响应不得把页码从 1 推进到 2',
-    );
+    expect(api.requestedPages, [1, 2, 1, 2], reason: '旧响应不得把页码从 1 推进到 2');
     api.page2Requests.last.complete(
       const ArtistAlbumPage(
         albums: [ArtistAlbum(id: 'b0', name: '第2页')],

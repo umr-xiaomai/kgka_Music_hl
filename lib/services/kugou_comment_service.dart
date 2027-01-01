@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import '../core/json_codec_offload.dart';
 import 'comment_models.dart';
 
 /// 酷狗评论数据源。
@@ -12,7 +13,8 @@ import 'comment_models.dart';
 /// - 热门：`/r/v1/rank/topliked`
 /// - 楼层回复：`commentsv2/getReplyWithLike`
 class KugouCommentService implements MusicCommentService {
-  KugouCommentService({http.Client? client}) : _client = client ?? http.Client();
+  KugouCommentService({http.Client? client})
+    : _client = client ?? http.Client();
 
   final http.Client _client;
 
@@ -137,12 +139,14 @@ class KugouCommentService implements MusicCommentService {
       throw CommentException('请求失败（HTTP ${response.statusCode}）');
     }
 
-    final body = utf8.decode(response.bodyBytes, allowMalformed: true).trim();
-    if (body.isEmpty) {
+    if (JsonCodecOffload.isBlankUtf8(response.bodyBytes)) {
       throw CommentException('接口返回内容为空');
     }
     try {
-      final decoded = jsonDecode(body);
+      final decoded = await JsonCodecOffload.decodeUtf8Json(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
       if (decoded is Map<String, dynamic>) {
         return decoded;
       }
@@ -181,7 +185,9 @@ class KugouCommentService implements MusicCommentService {
   /// 正文里把 `[at=xxx]` 还原成 `@昵称`，并解码 HTML 实体。
   String _decodeContent(Map<String, dynamic> json) {
     var raw = _asString(json['content']) ?? '';
-    for (final at in _asList(json['atlist']).whereType<Map<String, dynamic>>()) {
+    for (final at in _asList(
+      json['atlist'],
+    ).whereType<Map<String, dynamic>>()) {
       final id = _asString(at['id']);
       final name = _asString(at['name']);
       if (id == null || id.isEmpty || name == null) continue;

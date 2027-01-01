@@ -98,7 +98,8 @@ class PlayerQueueView extends StatefulWidget {
   State<PlayerQueueView> createState() => _PlayerQueueViewState();
 }
 
-class _PlayerQueueViewState extends State<PlayerQueueView> {
+class _PlayerQueueViewState extends State<PlayerQueueView>
+    with AutomaticKeepAliveClientMixin {
   final _scrollController = ScrollController();
   final _listKey = GlobalKey();
 
@@ -107,6 +108,9 @@ class _PlayerQueueViewState extends State<PlayerQueueView> {
     _scrollController.dispose();
     super.dispose();
   }
+
+  @override
+  bool get wantKeepAlive => true;
 
   Future<void> _clear() async {
     final player = widget.player;
@@ -143,6 +147,7 @@ class _PlayerQueueViewState extends State<PlayerQueueView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return ListenableSelector<
       ({
         int queueId,

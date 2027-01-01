@@ -16,8 +16,9 @@ extension KugouQuality on MusicApi {
     bool hashOnly = false,
     bool Function()? cancelled,
     Future<Song?> Function()? loadDetail,
-  }) async {
+  }) => MusicApi.runWithSongUrlProbeCache(() async {
     PlayUrl? substitute;
+    final probed = <(String, AudioQuality), PlayUrl>{};
     for (var index = requested.index; index >= 0; index--) {
       final quality = AudioQuality.values[index];
       if (cancelled?.call() == true) break;
@@ -30,11 +31,14 @@ extension KugouQuality on MusicApi {
           if (cancelled?.call() == true) break;
           source = song.copyWith(highHash: detail?.highHash);
         }
-        final result = await songUrl(
-          source,
-          quality: quality,
-          hashOnly: hashOnly,
-        );
+        final probeKey = (source.resourceHash(quality).toLowerCase(), quality);
+        final result =
+            probed[probeKey] ??
+            (probed[probeKey] = await songUrl(
+              source,
+              quality: quality,
+              hashOnly: hashOnly,
+            ));
         if (result.url.isEmpty) {
           // 已有明确的标准地址才可省略 128K 请求。无码率的 MP3 不能当作无损。
           if (!allowFallback || substitute?.isStandardBitrate == true) break;
@@ -70,9 +74,11 @@ extension KugouQuality on MusicApi {
       // 未提供码率时按标准档处理，避免误入无损缓存或被下载器拒绝。
       return (
         substitute,
-        (substitute.kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard,
+        (substitute.kbps ?? 0) > 128
+            ? AudioQuality.high
+            : AudioQuality.standard,
       );
     }
     return (PlayUrl(url: '', hash: song.hash), requested);
-  }
+  });
 }

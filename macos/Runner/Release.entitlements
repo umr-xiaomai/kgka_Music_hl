@@ -3,5 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!-- 独立分发（Ad-hoc 签名 / DMG）不启用 App Sandbox，确保自定义下载目录、~/Music 本地扫描与访达定位跨重启持续生效 -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 </dict>
 </plist>

@@ -26,29 +26,31 @@ fl.LyricModel convertToFlutterLyricModel(
       words = line.words.map((w) {
         final wordStart = w.time;
         final wordEnd = w.time + w.duration;
-        return fl.LyricWord(
-          text: w.text,
-          start: wordStart,
-          end: wordEnd,
-        );
+        return fl.LyricWord(text: w.text, start: wordStart, end: wordEnd);
       }).toList();
     }
 
     // 根据显示模式决定翻译文本
     String? translationText;
-    if (showTranslation && line.translation != null && line.translation!.isNotEmpty) {
+    if (showTranslation &&
+        line.translation != null &&
+        line.translation!.isNotEmpty) {
       translationText = line.translation;
-    } else if (showRomanization && line.romanization != null && line.romanization!.isNotEmpty) {
+    } else if (showRomanization &&
+        line.romanization != null &&
+        line.romanization!.isNotEmpty) {
       translationText = line.romanization;
     }
 
-    lines.add(fl.LyricLine(
-      start: start,
-      end: end,
-      text: line.text,
-      translation: translationText,
-      words: words,
-    ));
+    lines.add(
+      fl.LyricLine(
+        start: start,
+        end: end,
+        text: line.text,
+        translation: translationText,
+        words: words,
+      ),
+    );
   }
 
   return fl.LyricModel(lines: lines);

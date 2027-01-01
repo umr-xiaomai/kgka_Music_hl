@@ -185,6 +185,7 @@ class AppSegmentedControl<T> extends StatelessWidget {
     required this.labelBuilder,
     required this.onSelected,
     this.expanded = true,
+    this.positionAnimation,
   });
 
   final List<T> values;
@@ -192,6 +193,7 @@ class AppSegmentedControl<T> extends StatelessWidget {
   final String Function(T value) labelBuilder;
   final ValueChanged<T> onSelected;
   final bool expanded;
+  final Animation<double>? positionAnimation;
 
   @override
   Widget build(BuildContext context) {
@@ -203,30 +205,92 @@ class AppSegmentedControl<T> extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         border: Border.all(color: colorScheme.outlineVariant),
       ),
-      child: Row(
-        mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
-        children: [
-          for (final value in values)
-            expanded
-                ? Expanded(child: _segment(context, value))
-                : _segment(context, value),
-        ],
-      ),
+      child: positionAnimation != null && values.length >= 2 && expanded
+          ? AnimatedBuilder(
+              animation: positionAnimation!,
+              builder: (context, _) {
+                final maxIndex = values.length - 1;
+                final t = positionAnimation!.value
+                    .clamp(0.0, maxIndex.toDouble())
+                    .toDouble();
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Align(
+                        alignment: Alignment(-1.0 + 2.0 * t / maxIndex, 0),
+                        child: FractionallySizedBox(
+                          widthFactor: 1 / values.length,
+                          heightFactor: 1,
+                          child: DecoratedBox(
+                            key: const ValueKey<String>(
+                              'app-segmented-control-selection',
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surface,
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.pill,
+                              ),
+                              boxShadow: AppShadow.card,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.max,
+                      children: [
+                        for (var i = 0; i < values.length; i++)
+                          Expanded(
+                            child: _segment(
+                              context,
+                              values[i],
+                              textColor: Color.lerp(
+                                colorScheme.onSurfaceVariant,
+                                colorScheme.onSurface,
+                                (1.0 - (t - i).abs())
+                                    .clamp(0.0, 1.0)
+                                    .toDouble(),
+                              ),
+                              fontWeight: (1.0 - (t - i).abs()) >= .5
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              useAnimatedDecoration: false,
+                              keySelected: false,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            )
+          : Row(
+              mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+              children: [
+                for (final value in values)
+                  expanded
+                      ? Expanded(child: _segment(context, value))
+                      : _segment(context, value),
+              ],
+            ),
     );
   }
 
-  Widget _segment(BuildContext context, T value) {
+  Widget _segment(
+    BuildContext context,
+    T value, {
+    Color? textColor,
+    FontWeight? fontWeight,
+    bool useAnimatedDecoration = true,
+    bool keySelected = true,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
     final isSelected = value == selected;
-    return Semantics(
-      selected: isSelected,
-      button: true,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () => onSelected(value),
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: AnimatedContainer(
+    final segment = useAnimatedDecoration
+        ? AnimatedContainer(
+            key: keySelected && isSelected
+                ? const ValueKey<String>('app-segmented-control-selection')
+                : null,
             duration: AppMotion.fast,
             curve: AppMotion.ease,
             constraints: const BoxConstraints(minHeight: 34),
@@ -237,19 +301,63 @@ class AppSegmentedControl<T> extends StatelessWidget {
               boxShadow: isSelected ? AppShadow.card : null,
             ),
             alignment: Alignment.center,
-            child: Text(
-              labelBuilder(value),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: isSelected
-                    ? colorScheme.onSurface
-                    : colorScheme.onSurfaceVariant,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-              ),
+            child: _label(
+              context,
+              value,
+              textColor:
+                  textColor ??
+                  (isSelected
+                      ? colorScheme.onSurface
+                      : colorScheme.onSurfaceVariant),
+              fontWeight:
+                  fontWeight ??
+                  (isSelected ? FontWeight.w700 : FontWeight.w500),
             ),
-          ),
+          )
+        : Container(
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            alignment: Alignment.center,
+            child: _label(
+              context,
+              value,
+              textColor:
+                  textColor ??
+                  (isSelected
+                      ? colorScheme.onSurface
+                      : colorScheme.onSurfaceVariant),
+              fontWeight:
+                  fontWeight ??
+                  (isSelected ? FontWeight.w700 : FontWeight.w500),
+            ),
+          );
+    return Semantics(
+      selected: isSelected,
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => onSelected(value),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: segment,
         ),
+      ),
+    );
+  }
+
+  Widget _label(
+    BuildContext context,
+    T value, {
+    required Color textColor,
+    required FontWeight fontWeight,
+  }) {
+    return Text(
+      labelBuilder(value),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+        color: textColor,
+        fontWeight: fontWeight,
       ),
     );
   }

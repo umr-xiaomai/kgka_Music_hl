@@ -1,13 +1,162 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/local_music_controller.dart';
+import 'package:kgka_music_hl/core/api_client.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
+import 'package:kgka_music_hl/services/download_service.dart';
+import 'package:kgka_music_hl/services/music_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('单首与批量隐藏叠加目录排除，重启后可单独或全部恢复且不改文件', () async {
+    final root = await Directory.systemTemp.createTemp('ka_hidden_tracks_');
+    addTearDown(() => root.delete(recursive: true));
+    final music = await Directory('${root.path}/Music').create();
+    final sub = await Directory('${music.path}/Sub').create();
+    final audio = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${music.path}/A.mp3');
+    final second = await audio.copy('${music.path}/B.mp3');
+    final third = await audio.copy('${sub.path}/C.mp3');
+    final lyrics = await File('${music.path}/A.lrc').writeAsString('歌词');
+    final audioBytes = await audio.readAsBytes();
+    const key = 'settings.local_music_hidden_track_paths';
+    SharedPreferences.setMockInitialValues({
+      'settings.local_music_custom_folders': [music.path],
+    });
+    final prefs = await SharedPreferences.getInstance();
+    LocalMusicController open() => LocalMusicController(
+      desktopDefaultRootsOverride: const [],
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    var local = open();
+    addTearDown(() => local.dispose());
+    await local.initialized;
+    expect(local.hiddenTrackPaths, isEmpty);
+    expect(local.songs, hasLength(3));
+    final a = local.songs.firstWhere((s) => s.id.endsWith('A.mp3'));
+    final b = local.songs.firstWhere((s) => s.id.endsWith('B.mp3'));
+    final c = local.songs.firstWhere((s) => s.id.endsWith('C.mp3'));
+    final remote = Song(id: b.id, title: '线上', artist: '歌手', hash: 'online');
+    expect(await local.hideTracks([a]), 1);
+    expect(local.songs, unorderedEquals([b, c]));
+    expect(local.hiddenSongs, [a]);
+    expect(await local.hideTracks([a, remote]), 0);
+    expect(() => local.hiddenTrackPaths.clear(), throwsUnsupportedError);
+    expect(() => local.hiddenSongs.clear(), throwsUnsupportedError);
+    expect(
+      await Future.wait([
+        local.hideTracks([a, b, b, c]),
+        local.hideTracks([b]),
+      ]),
+      [2, 0],
+    );
+    expect(local.songs, isEmpty);
+    expect(local.hiddenTrackCount, 3);
+    await local.setFolderExcluded(sub.path, true);
+    expect(await local.scanLocalMusic(), isTrue);
+    expect(local.hiddenSongs.map((s) => s.id), unorderedEquals([a.id, b.id]));
+    expect(local.hiddenTrackCount, 2);
+    expect(local.hiddenTrackPaths, hasLength(3));
+    expect(local.availableFolders, hasLength(2));
+
+    local.dispose();
+    await prefs.reload();
+    expect(prefs.getStringList(key), hasLength(3));
+    local = open();
+    await local.initialized;
+    expect(local.songs, isEmpty);
+    expect(local.hiddenTrackCount, 2);
+    expect(await local.unhideTrack(a.id), isTrue);
+    expect(await local.unhideTrack(a.id), isFalse);
+    expect(local.songs.single.id, a.id);
+    expect(local.hiddenSongs.single.id, b.id);
+    expect(await local.restoreAllHiddenTracks(), 2);
+    expect(await local.restoreAllHiddenTracks(), 0);
+    expect(local.hiddenSongs, isEmpty);
+    expect(local.songs.map((s) => s.id), unorderedEquals([a.id, b.id]));
+    await local.clearExcludedFolders();
+    expect(local.songs, hasLength(3));
+    await prefs.reload();
+    expect(prefs.getStringList(key), isEmpty);
+    for (final file in [audio, second, third]) {
+      expect(await file.readAsBytes(), audioBytes);
+    }
+    expect(await lyrics.readAsString(), '歌词');
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
+
+  test('macOS 合并下载按本地路径隐藏，别名和重启不重现，恢复不改下载索引', () async {
+    final root = await Directory.systemTemp.createTemp('ka_hidden_downloads_');
+    addTearDown(() => root.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final folder = await Directory('${root.path}/tracks').create();
+    final file = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${folder.path}/A.mp3');
+    final alias = await Link('${root.path}/alias').create(folder.path);
+    const song = Song(id: '1', title: '下载', artist: '歌手', hash: 'original');
+    const indexKey = 'ka_music_downloads_index';
+    final service = DownloadService();
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'settings.custom_download_dir': folder.path,
+      indexKey: jsonEncode([
+        {
+          'song': song.toCache(),
+          'quality': AudioQuality.high.apiValue,
+          'filePath': file.path,
+          'playbackStamp': await service.downloadStamp(file.path),
+        },
+      ]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final client = ApiClient();
+    addTearDown(client.close);
+    final downloads = DownloadController(service, MusicApi(client));
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+    final index = prefs.getString(indexKey);
+    expect(index, isNotNull);
+    LocalMusicController open() => LocalMusicController(
+      downloads: downloads,
+      desktopDefaultRootsOverride: const [],
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    var local = open();
+    addTearDown(() => local.dispose());
+    await local.initialized;
+    expect(local.songs.single.source, SongSource.local);
+    expect(local.songs.single.id, file.path);
+    expect(await local.hideTracks(local.songs), 1);
+    expect(await local.addFolder(alias.path), isTrue);
+    expect(local.songs, isEmpty);
+    expect(local.hiddenTrackCount, 1);
+    expect(prefs.getString(indexKey), index);
+    local.dispose();
+    await prefs.reload();
+    local = open();
+    expect(local.songs, isEmpty);
+    await local.initialized;
+    expect(local.songs, isEmpty);
+    expect(local.hiddenSongs.single.id, file.path);
+    expect(await local.unhideTrack('${alias.path}/a.mp3'), isTrue);
+    expect(local.songs.single.id, file.path);
+    await prefs.reload();
+    expect(prefs.getString(indexKey), index);
+    expect(downloads.entryFor(song)?.filePath, file.path);
+    expect(await file.exists(), isTrue);
+  }, skip: !Platform.isMacOS);
 
   test('父目录别名不重复收录，排除后不从别名重现，真实副本保留', () async {
     SharedPreferences.setMockInitialValues({});
@@ -34,7 +183,10 @@ void main() {
     await controller.setFolderExcluded(album.path, true);
     expect(await controller.scanLocalMusic(), isTrue);
     expect(
-      await FileSystemEntity.identical(controller.songs.single.id, '${copy.path}/a.mp3'),
+      await FileSystemEntity.identical(
+        controller.songs.single.id,
+        '${copy.path}/a.mp3',
+      ),
       isTrue,
     );
     await controller.clearExcludedFolders();
@@ -287,4 +439,117 @@ void main() {
       expect(controller.songs.single.id, '${dirA.absolute.path}/song.mp3');
     },
   );
+
+  test('桌面增量扫描命中 mtime+size 索引，跳过重复元数据读取，并识别 .ape 文件', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = await Directory.systemTemp.createTemp('ka_inc_scan_');
+    final coverDir = await Directory.systemTemp.createTemp('ka_inc_cover_');
+    addTearDown(() async {
+      if (root.existsSync()) await root.delete(recursive: true);
+      if (coverDir.existsSync()) await coverDir.delete(recursive: true);
+    });
+
+    final mp3 = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${root.path}/周杰伦 - 晴天.mp3');
+    final ape = await File(
+      '${root.path}/林俊杰 - 江南.ape',
+    ).writeAsBytes([0x4D, 0x41, 0x43, 0x20, 0x00, 0x00]);
+
+    final controller = LocalMusicController(
+      autoInit: false,
+      coverCacheDirOverride: coverDir.path,
+    );
+    addTearDown(controller.dispose);
+
+    expect(await controller.addFolder(root.path), isTrue);
+    expect(
+      controller.songs.map((s) => s.id),
+      unorderedEquals([mp3.path, ape.path]),
+    );
+    expect(controller.lastScanMetadataReads, 2);
+    expect(controller.lastScanCacheHits, 0);
+
+    // 二次扫描文件未改动时应全部命中增量索引，不再调用 readMetadata。
+    expect(await controller.scanLocalMusic(), isTrue);
+    expect(controller.lastScanMetadataReads, 0);
+    expect(controller.lastScanCacheHits, 2);
+
+    // 修改其中一个文件大小/mtime 后，仅重新读取该文件。
+    await ape.writeAsBytes([0x4D, 0x41, 0x43, 0x20, 0x01, 0x02, 0x03, 0x04]);
+    expect(await controller.scanLocalMusic(), isTrue);
+    expect(controller.lastScanMetadataReads, 1);
+    expect(controller.lastScanCacheHits, 1);
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
+
+  test('桌面合并与下载目录冲突时保留下载来源元数据，同时维持本地 id 与 SongSource.local', () async {
+    final root = await Directory.systemTemp.createTemp('ka_provenance_');
+    addTearDown(() => root.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final folder = await Directory('${root.path}/downloads').create();
+    final file = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${folder.path}/provenance.mp3');
+
+    final downloadedSong = Song(
+      id: 'online-1',
+      hash: 'ONLINE_STD_HASH',
+      highHash: 'ONLINE_HQ_HASH',
+      losslessHash: 'ONLINE_SQ_HASH',
+      title: '晴天',
+      artist: '周杰伦',
+      artists: const [ArtistRef(id: '3520', name: '周杰伦')],
+      albumId: 'album-42',
+      albumAudioId: 'audio-99',
+      albumName: '叶惠美',
+      releaseDate: DateTime(2003, 7, 31),
+      duration: const Duration(seconds: 269),
+    );
+    final service = DownloadService();
+    addTearDown(service.dispose);
+    SharedPreferences.setMockInitialValues({
+      'settings.custom_download_dir': folder.path,
+      'ka_music_downloads_index': jsonEncode([
+        {
+          'song': downloadedSong.toCache(),
+          'quality': AudioQuality.high.apiValue,
+          'filePath': file.path,
+          'playbackStamp': await service.downloadStamp(file.path),
+        },
+      ]),
+    });
+
+    final client = ApiClient();
+    addTearDown(client.close);
+    final downloads = DownloadController(service, MusicApi(client));
+    addTearDown(downloads.dispose);
+    await downloads.initialize();
+
+    final local = LocalMusicController(
+      downloads: downloads,
+      desktopDefaultRootsOverride: const [],
+      coverCacheDirOverride: '${root.path}/covers',
+    );
+    addTearDown(local.dispose);
+    await local.initialized;
+
+    // 添加同一目录为自定义本地目录，触发 _mergeDesktopSongs 路径冲突合并。
+    expect(await local.addFolder(folder.path), isTrue);
+    expect(local.songs, hasLength(1));
+    final merged = local.songs.single;
+    expect(merged.id, file.path);
+    expect(merged.source, SongSource.local);
+    expect(merged.hash, 'ONLINE_STD_HASH');
+    expect(merged.highHash, 'ONLINE_HQ_HASH');
+    expect(merged.losslessHash, 'ONLINE_SQ_HASH');
+    expect(merged.albumId, 'album-42');
+    expect(merged.albumAudioId, 'audio-99');
+    expect(merged.releaseDate, DateTime(2003, 7, 31));
+    expect(merged.artists.map((a) => a.id), ['3520']);
+  }, skip: !Platform.isMacOS && !Platform.isWindows && !Platform.isLinux);
 }

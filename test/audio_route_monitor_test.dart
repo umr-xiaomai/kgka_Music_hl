@@ -9,8 +9,7 @@ import 'package:kgka_music_hl/services/audio_route_monitor.dart';
 /// 假 AudioSession：只实现 AudioRouteMonitor 用到的三个接口。
 class _MonitorShim implements AudioSession {
   final noisy = StreamController<void>.broadcast();
-  final devicesChanged =
-      StreamController<AudioDevicesChangedEvent>.broadcast();
+  final devicesChanged = StreamController<AudioDevicesChangedEvent>.broadcast();
   Set<AudioDevice> devices = {};
 
   /// 订阅计数：验证「枚举失败后不得订阅任何 stream」。
@@ -56,20 +55,20 @@ class _MonitorShim implements AudioSession {
 }
 
 AudioDevice _bt(String id) => AudioDevice(
-      id: id,
-      name: 'BT $id',
-      isInput: false,
-      isOutput: true,
-      type: AudioDeviceType.bluetoothA2dp,
-    );
+  id: id,
+  name: 'BT $id',
+  isInput: false,
+  isOutput: true,
+  type: AudioDeviceType.bluetoothA2dp,
+);
 
 AudioDevice _sco(String id) => AudioDevice(
-      id: id,
-      name: 'SCO $id',
-      isInput: true,
-      isOutput: true,
-      type: AudioDeviceType.bluetoothSco,
-    );
+  id: id,
+  name: 'SCO $id',
+  isInput: true,
+  isOutput: true,
+  type: AudioDeviceType.bluetoothSco,
+);
 
 final _speaker = AudioDevice(
   id: 'spk',
@@ -88,9 +87,7 @@ final _wired = AudioDevice(
 );
 
 Future<AudioRouteMonitor> _start(_MonitorShim session) async {
-  final monitor = AudioRouteMonitor(
-    sessionProvider: () async => session,
-  );
+  final monitor = AudioRouteMonitor(sessionProvider: () async => session);
   await monitor.start();
   return monitor;
 }
@@ -134,8 +131,7 @@ void main() {
       session.close();
     });
 
-    test('外部设备移除且无 becomingNoisy 时兜底产生 abandoned（B2）',
-        () async {
+    test('外部设备移除且无 becomingNoisy 时兜底产生 abandoned（B2）', () async {
       final session = _MonitorShim()..devices = {_bt('a')};
       final monitor = await _start(session);
       final events = <AudioRouteChange>[];
@@ -143,10 +139,12 @@ void main() {
 
       // 只有设备移除事件，没有 noisy 广播。
       session.devices = {_speaker};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: const {},
-        devicesRemoved: {_bt('a')},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: const {},
+          devicesRemoved: {_bt('a')},
+        ),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 120));
 
       expect(
@@ -207,10 +205,12 @@ void main() {
       monitor.changes.listen(events.add);
 
       session.devices = {_speaker, _bt('b')};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: {_bt('b')},
-        devicesRemoved: const {},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_bt('b')},
+          devicesRemoved: const {},
+        ),
+      );
       await Future<void>.delayed(Duration.zero);
       expect(
         events.any((e) => e.reason == AudioRouteChangeReason.ready),
@@ -258,10 +258,12 @@ void main() {
       monitor.changes.listen(events.add);
 
       session.devices = {_speaker, _sco('s')};
-      session.devicesChanged.add(AudioDevicesChangedEvent(
-        devicesAdded: {_sco('s')},
-        devicesRemoved: const {},
-      ));
+      session.devicesChanged.add(
+        AudioDevicesChangedEvent(
+          devicesAdded: {_sco('s')},
+          devicesRemoved: const {},
+        ),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 350));
 
       expect(
@@ -410,8 +412,7 @@ void main() {
       }
     });
 
-    test('非移动平台上 start 失败时快照保持 unknown（B9 行为定义）',
-        () async {
+    test('非移动平台上 start 失败时快照保持 unknown（B9 行为定义）', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       final monitor = AudioRouteMonitor(
         sessionProvider: () async => throw StateError('no session'),
@@ -434,17 +435,11 @@ void main() {
     test('设备枚举失败时不订阅任何 stream（API < 23）', () async {
       final session = _MonitorShim()
         ..enumerationError = Exception('Requires API level 23');
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-      );
+      final monitor = AudioRouteMonitor(sessionProvider: () async => session);
       await monitor.start();
 
       expect(session.getDevicesCalls, 1);
-      expect(
-        session.noisySubscriptions,
-        0,
-        reason: '枚举失败后不得订阅 becomingNoisy',
-      );
+      expect(session.noisySubscriptions, 0, reason: '枚举失败后不得订阅 becomingNoisy');
       expect(
         session.devicesChangedSubscriptions,
         0,
@@ -462,9 +457,7 @@ void main() {
     test('枚举失败后 refresh() 不再触发枚举', () async {
       final session = _MonitorShim()
         ..enumerationError = Exception('Requires API level 23');
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-      );
+      final monitor = AudioRouteMonitor(sessionProvider: () async => session);
       await monitor.start();
       final snapshot = await monitor.refresh();
 
@@ -474,100 +467,108 @@ void main() {
       session.close();
     });
 
-    test('Android LE Audio(26/27/30) 被解码为 unknown 时补识别为蓝牙输出，不被 SCO 误判', () async {
-      final bleHeadset = AudioDevice(
-        id: 'ble-1',
-        name: 'Galaxy Buds3 Pro',
-        isInput: false,
-        isOutput: true,
-        type: AudioDeviceType.unknown,
-      );
-      final session = _MonitorShim()..devices = {_speaker, bleHeadset, _sco('sco-1')};
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-        androidDeviceTypesProvider: () async => {'ble-1': 26},
-      );
-      addTearDown(session.close);
-      addTearDown(monitor.dispose);
+    test(
+      'Android LE Audio(26/27/30) 被解码为 unknown 时补识别为蓝牙输出，不被 SCO 误判',
+      () async {
+        final bleHeadset = AudioDevice(
+          id: 'ble-1',
+          name: 'Galaxy Buds3 Pro',
+          isInput: false,
+          isOutput: true,
+          type: AudioDeviceType.unknown,
+        );
+        final session = _MonitorShim()
+          ..devices = {_speaker, bleHeadset, _sco('sco-1')};
+        final monitor = AudioRouteMonitor(
+          sessionProvider: () async => session,
+          androidDeviceTypesProvider: () async => {'ble-1': 26},
+        );
+        addTearDown(session.close);
+        addTearDown(monitor.dispose);
 
-      await monitor.start();
+        await monitor.start();
 
-      expect(monitor.current.known, isTrue);
-      expect(monitor.current.hasExternalOutput, isTrue);
-      expect(monitor.current.hasBluetoothOutput, isTrue);
-      expect(monitor.current.isAmbiguous, isFalse);
-      expect(monitor.current.externalDeviceIds, {'ble-1'});
+        expect(monitor.current.known, isTrue);
+        expect(monitor.current.hasExternalOutput, isTrue);
+        expect(monitor.current.hasBluetoothOutput, isTrue);
+        expect(monitor.current.isAmbiguous, isFalse);
+        expect(monitor.current.externalDeviceIds, {'ble-1'});
 
-      expect(resolveAndroidAudioDeviceType(26), AudioDeviceType.bluetoothLe);
-      expect(resolveAndroidAudioDeviceType(27), AudioDeviceType.bluetoothLe);
-      expect(resolveAndroidAudioDeviceType(30), AudioDeviceType.bluetoothLe);
-      expect(resolveAndroidAudioDeviceType(28), isNull);
-    });
+        expect(resolveAndroidAudioDeviceType(26), AudioDeviceType.bluetoothLe);
+        expect(resolveAndroidAudioDeviceType(27), AudioDeviceType.bluetoothLe);
+        expect(resolveAndroidAudioDeviceType(30), AudioDeviceType.bluetoothLe);
+        expect(resolveAndroidAudioDeviceType(28), isNull);
+      },
+    );
 
-    test('Android LE Audio 断开与重连（audio_session 上报 unknown）仍触发 abandoned 与 ready', () async {
-      final ble1 = AudioDevice(
-        id: 'ble-1',
-        name: 'Galaxy Buds',
-        isInput: false,
-        isOutput: true,
-        type: AudioDeviceType.unknown,
-      );
-      final ble2 = AudioDevice(
-        id: 'ble-2',
-        name: 'Galaxy Buds',
-        isInput: false,
-        isOutput: true,
-        type: AudioDeviceType.unknown,
-      );
-      var rawTypes = <String, int>{'ble-1': 26};
-      final session = _MonitorShim()..devices = {_speaker, ble1, _sco('sco-1')};
-      final monitor = AudioRouteMonitor(
-        sessionProvider: () async => session,
-        androidDeviceTypesProvider: () async => rawTypes,
-      );
-      addTearDown(session.close);
-      addTearDown(monitor.dispose);
-      await monitor.start();
+    test(
+      'Android LE Audio 断开与重连（audio_session 上报 unknown）仍触发 abandoned 与 ready',
+      () async {
+        final ble1 = AudioDevice(
+          id: 'ble-1',
+          name: 'Galaxy Buds',
+          isInput: false,
+          isOutput: true,
+          type: AudioDeviceType.unknown,
+        );
+        final ble2 = AudioDevice(
+          id: 'ble-2',
+          name: 'Galaxy Buds',
+          isInput: false,
+          isOutput: true,
+          type: AudioDeviceType.unknown,
+        );
+        var rawTypes = <String, int>{'ble-1': 26};
+        final session = _MonitorShim()
+          ..devices = {_speaker, ble1, _sco('sco-1')};
+        final monitor = AudioRouteMonitor(
+          sessionProvider: () async => session,
+          androidDeviceTypesProvider: () async => rawTypes,
+        );
+        addTearDown(session.close);
+        addTearDown(monitor.dispose);
+        await monitor.start();
 
-      final events = <AudioRouteChange>[];
-      monitor.changes.listen(events.add);
+        final events = <AudioRouteChange>[];
+        monitor.changes.listen(events.add);
 
-      // 无 becomingNoisy 时移除 LE Audio：通过已追踪 externalDeviceIds 兜底触发 abandoned。
-      rawTypes = {};
-      session.devices = {_speaker, _sco('sco-1')};
-      session.devicesChanged.add(
-        AudioDevicesChangedEvent(
-          devicesAdded: const {},
-          devicesRemoved: {ble1},
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(
-        events.any((e) => e.reason == AudioRouteChangeReason.abandoned),
-        isTrue,
-      );
-      expect(monitor.current.hasExternalOutput, isFalse);
-      expect(monitor.current.isAmbiguous, isTrue);
+        // 无 becomingNoisy 时移除 LE Audio：通过已追踪 externalDeviceIds 兜底触发 abandoned。
+        rawTypes = {};
+        session.devices = {_speaker, _sco('sco-1')};
+        session.devicesChanged.add(
+          AudioDevicesChangedEvent(
+            devicesAdded: const {},
+            devicesRemoved: {ble1},
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(
+          events.any((e) => e.reason == AudioRouteChangeReason.abandoned),
+          isTrue,
+        );
+        expect(monitor.current.hasExternalOutput, isFalse);
+        expect(monitor.current.isAmbiguous, isTrue);
 
-      // 重新连接 LE Audio（unknown 输出）：防抖后经原生类型表确认为 bluetoothLe 并发 ready。
-      events.clear();
-      rawTypes = {'ble-2': 27};
-      session.devices = {_speaker, ble2, _sco('sco-1')};
-      session.devicesChanged.add(
-        AudioDevicesChangedEvent(
-          devicesAdded: {ble2},
-          devicesRemoved: const {},
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      expect(
-        events.any((e) => e.reason == AudioRouteChangeReason.ready),
-        isTrue,
-      );
-      expect(monitor.current.hasExternalOutput, isTrue);
-      expect(monitor.current.hasBluetoothOutput, isTrue);
-      expect(monitor.current.isAmbiguous, isFalse);
-    });
+        // 重新连接 LE Audio（unknown 输出）：防抖后经原生类型表确认为 bluetoothLe 并发 ready。
+        events.clear();
+        rawTypes = {'ble-2': 27};
+        session.devices = {_speaker, ble2, _sco('sco-1')};
+        session.devicesChanged.add(
+          AudioDevicesChangedEvent(
+            devicesAdded: {ble2},
+            devicesRemoved: const {},
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        expect(
+          events.any((e) => e.reason == AudioRouteChangeReason.ready),
+          isTrue,
+        );
+        expect(monitor.current.hasExternalOutput, isTrue);
+        expect(monitor.current.hasBluetoothOutput, isTrue);
+        expect(monitor.current.isAmbiguous, isFalse);
+      },
+    );
 
     test('Android 非媒体 unknown 输出设备不误判为外部媒体输出，不发 ready', () async {
       final nonMedia = AudioDevice(

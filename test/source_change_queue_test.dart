@@ -10,7 +10,6 @@ import 'package:just_audio/just_audio.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
-import 'package:kgka_music_hl/services/download_ownership.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
 import 'package:kgka_music_hl/services/file_cache_store.dart';
 import 'package:kgka_music_hl/services/music_api.dart';
@@ -87,6 +86,8 @@ class _Handler extends Fake implements MusicAudioHandler {
   final _Player audioPlayer = _Player();
   @override
   Song? loadedSong;
+  @override
+  Song? publishedSong;
 
   /// 非 null 时，loadSong 会等待它。
   Completer<void>? sourceLoad;
@@ -112,8 +113,9 @@ class _Handler extends Fake implements MusicAudioHandler {
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     loadCalls++;
     // 下一轮开始时若旧重置仍在跑，说明队列被提前放行了（缺陷）。
@@ -126,6 +128,7 @@ class _Handler extends Fake implements MusicAudioHandler {
     await sourceLoad?.future;
     loadedUrl = url;
     loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
     audioPlayer.setProcessingState(ProcessingState.ready);
   }
 
@@ -174,7 +177,10 @@ class _Handler extends Fake implements MusicAudioHandler {
     required List<Song> queueSongs,
     required int queueIndex,
     Song? currentSong,
-  }) async {}
+  }) async {
+    if (currentSong != null) publishedSong = currentSong;
+  }
+
   @override
   void updateLyricMetadata({
     String? lyricText,
@@ -182,6 +188,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     String? romanizationText,
     String? fullLyricLrc,
   }) {}
+  @override
+  void cancelPendingPlay() {}
+
   @override
   Future<void> pause({bool userInitiated = true}) async {
     audioPlayer.setPlaying(false);
@@ -193,8 +202,9 @@ class _Handler extends Fake implements MusicAudioHandler {
   }
 
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     audioPlayer.setPlaying(true);
+    return audioPlayer.playing;
   }
 
   @override
@@ -222,8 +232,12 @@ class _Api extends Fake implements MusicApi {
     if (failHigher && quality == AudioQuality.high) {
       throw StateError('高品质无地址');
     }
-    return PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash);
+    return PlayUrl(
+      url: 'https://example.test/${song.hash}.mp3',
+      hash: song.hash,
+    );
   }
+
   @override
   Future<SongClimax?> songClimax(String hash) async => null;
   @override
@@ -285,7 +299,9 @@ void main() {
     player.audioQuality = AudioQuality.lossless;
     await player.playSong(_song('fallback'));
     expect(api.qualities, [
-      AudioQuality.lossless, AudioQuality.high, AudioQuality.standard,
+      AudioQuality.lossless,
+      AudioQuality.high,
+      AudioQuality.standard,
     ]);
     expect(handler.loadedSong?.hash, 'fallback');
     expect(player.audioQuality, AudioQuality.lossless);
@@ -793,32 +809,39 @@ void main() {
     expect(prefs.getInt('playback.current_position'), 45000);
   });
 
-  test('原音频被同路径文件替换后，点歌交给音频引擎的是线上地址', () async {
+  test('原音频损坏或非音频后，点歌交给音频引擎的是线上地址且保留元数据', () async {
+    await isolatedPlaybackFiles();
     final dir = await Directory.systemTemp.createTemp('ka_source_');
     addTearDown(() => dir.delete(recursive: true));
-    final audio = await File('test/fixtures/lyrics.mp3').copy('${dir.path}${Platform.pathSeparator}a.mp3');
+    final audio = await File(
+      'test/fixtures/lyrics.mp3',
+    ).copy('${dir.path}${Platform.pathSeparator}a.mp3');
     final song = _song('a');
-    final original = await DownloadOwnership.capture(audio.path, null);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('ka_music_downloads_index', jsonEncode([
-      {
-        'song': song.toCache(),
-        'filePath': audio.path,
-        'ownership': original.toCache(),
-      },
-    ]));
     final service = DownloadService();
     addTearDown(service.dispose);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'ka_music_downloads_index',
+      jsonEncode([
+        {
+          'song': song.toCache(),
+          'filePath': audio.path,
+          'playbackStamp': await service.downloadStamp(audio.path),
+        },
+      ]),
+    );
     final downloads = DownloadController(service, _Api());
+    addTearDown(downloads.dispose);
     await downloads.initialize();
     player.downloadController = downloads;
     await player.playSong(song);
     expect(handler.loadedUrl, audio.path);
     await player.playSong(_song('b'));
-    await File('test/fixtures/lyrics.flac').copy(audio.path);
+    await audio.writeAsString('not-an-audio-file');
     await player.playSong(song);
     expect(handler.loadedUrl, 'https://example.test/a.mp3');
-    expect(downloads.isDownloaded(song), isFalse);
+    // 播放路径不做破坏性降级：侧车元数据仍保留，重扫或恢复有效音频后可重新命中。
+    expect(downloads.isDownloaded(song), isTrue);
   });
 
   test('一次音源切换卡死后，后续切歌不会被永久挡住', () async {
@@ -938,11 +961,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 120));
 
     expect(player.currentSong, same(c));
-    expect(
-      handler.loadedSong,
-      same(c),
-      reason: '迟到的旧重置不得覆盖新一轮的成功状态',
-    );
+    expect(handler.loadedSong, same(c), reason: '迟到的旧重置不得覆盖新一轮的成功状态');
     if (!stalled.isCompleted) stalled.complete();
   });
 }

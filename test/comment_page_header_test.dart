@@ -89,10 +89,7 @@ void main() {
   });
 
   testWidgets('专辑评论页顶部固定为专辑评论，没有副标题时不显示酷狗占位', (tester) async {
-    await _pump(
-      tester,
-      const CommentSubject.album(id: 'al_1', title: '范特西'),
-    );
+    await _pump(tester, const CommentSubject.album(id: 'al_1', title: '范特西'));
 
     expect(find.text('专辑评论'), findsOneWidget);
     expect(find.text('范特西'), findsOneWidget);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -88,6 +89,77 @@ void main() {
     });
   }
 
+  for (final path in ['/playlist/tracks/add', '/playlist/tracks/del']) {
+    test('$path 可空字段不否定成功，也不能单独确认或掩盖拒绝', () async {
+      Object? response;
+      final client = ApiClient(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(response), 200),
+        ),
+      );
+      addTearDown(client.close);
+      final api = MusicApi(client);
+      final write = mutations[path]!;
+      response = {'status': 1, 'error_code': null};
+      await write(api);
+      response = {
+        'data': {'status': null, 'error_code': '0'},
+      };
+      await write(api);
+      for (response in [
+        {'status': null, 'error_code': null},
+        {'status': 1, 'error_code': []},
+        {'status': '?', 'error_code': 0},
+        {'status': 1, 'errorCode': null},
+      ]) {
+        await expectLater(
+          write(api),
+          throwsA(isA<PlaylistWriteUnconfirmed>()),
+          reason: '$response',
+        );
+      }
+      response = {'status': null, 'error_code': 0, 'errcode': 42};
+      await expectLater(
+        write(api),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, '错误码', contains('42')),
+        ),
+      );
+    });
+  }
+
+  test('删曲只凭 listid 确认时要求符合 int64 格式', () async {
+    Object? id;
+    final client = ApiClient(
+      client: MockClient(
+        (_) async => http.Response(jsonEncode({'listid': id}), 200),
+      ),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    for (id in [
+      [],
+      {},
+      true,
+      1.5,
+      '',
+      ' ',
+      'abc',
+      '01',
+      '0x10',
+      '9223372036854775808',
+    ]) {
+      await expectLater(
+        api.removeFromPlaylist('1', song),
+        throwsA(isA<PlaylistWriteUnconfirmed>()),
+        reason: 'listid=$id',
+      );
+    }
+    for (id in [1, '1']) {
+      await api.removeFromPlaylist('1', song);
+    }
+  });
+
   for (final entry in mutations.entries) {
     test('${entry.key} 校验外层与 data 内层，任何一层拒绝都不能成功', () async {
       Object? response;
@@ -100,8 +172,16 @@ void main() {
       );
       addTearDown(client.close);
       final api = MusicApi(client);
+      if (!entry.key.startsWith('/playlist/tracks/')) {
+        response = {'status': 1, 'error_code': null};
+        await expectLater(
+          entry.value(api),
+          throwsA(isA<PlaylistWriteUnconfirmed>()),
+        );
+      }
       for (response in [
         {'success': false, 'error_code': 123},
+        {'status': 0, 'msg': 'failed'},
         {
           'status': 0,
           'data': {'status': 1},
@@ -149,5 +229,70 @@ void main() {
     addTearDown(client.close);
     expect(await MusicApi(client).userPlaylists(), isEmpty);
     expect(count, 2);
+  });
+
+  test('非幂等歌单写接口默认硬超时在 60-90 秒区间内', () {
+    expect(
+      ApiClient.defaultNonIdempotentWriteTimeout,
+      greaterThanOrEqualTo(const Duration(seconds: 60)),
+    );
+    expect(
+      ApiClient.defaultNonIdempotentWriteTimeout,
+      lessThanOrEqualTo(const Duration(seconds: 90)),
+    );
+  });
+
+  for (final entry in mutations.entries) {
+    test('${entry.key} 超时后抛出 PlaylistWriteUnconfirmed 且不重试', () async {
+      var calls = 0;
+      final client = ApiClient(
+        nonIdempotentWriteTimeout: const Duration(milliseconds: 25),
+        client: MockClient((_) {
+          calls++;
+          return Completer<http.Response>().future;
+        }),
+      );
+      addTearDown(client.close);
+
+      await expectLater(
+        entry.value(MusicApi(client)),
+        throwsA(isA<PlaylistWriteUnconfirmed>()),
+      );
+      expect(calls, 1);
+    });
+  }
+
+  test('歌单写接口半开连接超时后中止底层连接、不重试并抛出 PlaylistWriteUnconfirmed', () async {
+    final prior = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prior);
+    SharedPreferences.setMockInitialValues({});
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final previous = AppConfig.customBaseUrl;
+    addTearDown(() => AppConfig.saveCustomBaseUrl(previous));
+    await AppConfig.saveCustomBaseUrl('http://127.0.0.1:${server.port}');
+
+    var attempts = 0;
+    final closed = Completer<void>();
+    server.listen((req) async {
+      attempts++;
+      final socket = await req.response.detachSocket(writeHeaders: false);
+      await socket.drain<void>();
+      await socket.close();
+      if (!closed.isCompleted) closed.complete();
+    });
+
+    final client = ApiClient(
+      nonIdempotentWriteTimeout: const Duration(milliseconds: 120),
+    );
+    addTearDown(client.close);
+
+    await expectLater(
+      MusicApi(client).createPlaylist('半开连接测试'),
+      throwsA(isA<PlaylistWriteUnconfirmed>()),
+    );
+    await closed.future.timeout(const Duration(seconds: 3));
+    expect(attempts, 1);
   });
 }

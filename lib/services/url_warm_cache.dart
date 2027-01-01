@@ -5,10 +5,7 @@ import '../models/music_models.dart';
 /// 播放直链带签名且有时效，因此预热项只保留很短时间，并且是「一次性」的：
 /// 命中后立即失效，避免两个请求复用同一条可能已被消费的签名地址。
 class UrlWarmCache {
-  UrlWarmCache({
-    this.ttl = const Duration(minutes: 5),
-    this.maxEntries = 4,
-  });
+  UrlWarmCache({this.ttl = const Duration(minutes: 5), this.maxEntries = 4});
 
   /// 预热地址的有效期。超过即视为过期，交给正常解析流程。
   final Duration ttl;
@@ -24,12 +21,7 @@ class UrlWarmCache {
       '${hash}_${quality.apiValue}';
 
   /// 存一条预热地址。空地址或空 hash 直接忽略。
-  void store(
-    String hash,
-    AudioQuality quality,
-    PlayUrl url, {
-    DateTime? now,
-  }) {
+  void store(String hash, AudioQuality quality, PlayUrl url, {DateTime? now}) {
     if (hash.isEmpty || url.url.isEmpty) return;
     final at = now ?? DateTime.now();
     _entries[_key(hash, quality)] = _WarmEntry(url: url, at: at);

@@ -184,13 +184,16 @@ class FileCacheStore {
     // 带着错误完成，会成为未处理的异步错误（`whenComplete` 也会把错误
     // 复制到它返回的那个无人监听的 future 上），进而中断外层正在等待的
     // Future.wait。真正的结果通过 `completer` 单独交付。
-    final next = previous.catchError((Object _) {}).then((_) async {
-      try {
-        completer.complete(await action());
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    }).catchError((Object _) {});
+    final next = previous
+        .catchError((Object _) {})
+        .then((_) async {
+          try {
+            completer.complete(await action());
+          } catch (error, stackTrace) {
+            completer.completeError(error, stackTrace);
+          }
+        })
+        .catchError((Object _) {});
     _chains[key] = next;
     // 链尾完成后清理，避免 map 无限增长。
     next.whenComplete(() {
@@ -282,8 +285,7 @@ class FileCacheStore {
             // errno 32 / ERROR_SHARING_VIOLATION 与 ERROR_ACCESS_DENIED 都靠
             // 重试处理；其它错误（磁盘满、路径非法）重试也没意义。
             final transient =
-                error.osError?.errorCode == 32 ||
-                error.osError?.errorCode == 5;
+                error.osError?.errorCode == 32 || error.osError?.errorCode == 5;
             if (!transient || attempt == maxAttempts - 1) {
               rethrow;
             }
@@ -303,9 +305,7 @@ class FileCacheStore {
           await file.writeAsString(value, flush: flush);
           return true;
         } catch (fallbackError) {
-          debugPrint(
-            '[KA Music][cache] write failed for $key: $fallbackError',
-          );
+          debugPrint('[KA Music][cache] write failed for $key: $fallbackError');
           return false;
         }
       }
@@ -358,7 +358,7 @@ class FileCacheStore {
   Future<List<String>> keys() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return const <String>[];
+      if (dir == null || !await dir.exists()) return const <String>[];
       final result = <String>[];
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
@@ -382,7 +382,7 @@ class FileCacheStore {
   Future<int> removeWhere(bool Function(String key) test) async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       // 先等待所有匹配 key 的在途写操作完成，避免删完后又被并发写回。
       final awaited = <Future<void>>{};
       while (true) {
@@ -423,7 +423,7 @@ class FileCacheStore {
   Future<void> clear() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return;
+      if (dir == null || !await dir.exists()) return;
       // 先等排队的写入结束，避免删完之后又被补写回来。
       await Future.wait(_chains.values.map((f) => f.catchError((Object _) {})));
       await for (final entity in dir.list()) {
@@ -442,7 +442,7 @@ class FileCacheStore {
   Future<int> totalBytes() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       var total = 0;
       await for (final entity in dir.list()) {
         if (entity is File) {
@@ -461,7 +461,7 @@ class FileCacheStore {
   Future<int> count() async {
     try {
       final dir = await _tryDirectory();
-      if (dir == null || !dir.existsSync()) return 0;
+      if (dir == null || !await dir.exists()) return 0;
       var n = 0;
       await for (final entity in dir.list()) {
         if (entity is File && !entity.path.endsWith('.tmp')) n++;

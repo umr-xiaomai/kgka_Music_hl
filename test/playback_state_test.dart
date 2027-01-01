@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/player_controller.dart';
+import 'package:kgka_music_hl/core/playback_queue.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 
 void main() {
@@ -151,7 +152,10 @@ void main() {
         pendingResume: const Duration(seconds: 120),
       );
       expect(raw, isNotNull);
-      expect(parseSavedPosition(raw, 'HASH_LOADED'), const Duration(seconds: 42));
+      expect(
+        parseSavedPosition(raw, 'HASH_LOADED'),
+        const Duration(seconds: 42),
+      );
     });
 
     test('音源未加载但有待恢复进度时，写回恢复进度而不是 0', () {
@@ -190,12 +194,8 @@ void main() {
   });
 
   group('重建队列时保留手动插入的歌曲', () {
-    Song song(String hash) => Song(
-      id: hash,
-      title: hash,
-      artist: '测试歌手',
-      hash: hash,
-    );
+    Song song(String hash) =>
+        Song(id: hash, title: hash, artist: '测试歌手', hash: hash);
 
     test('用来源歌单补全后，用户插入的歌曲不会丢', () {
       final a = song('A');
@@ -251,6 +251,71 @@ void main() {
         currentSong: a,
       );
       expect(merged.map((s) => s.hash), ['A', 'B']);
+    });
+  });
+
+  group('重复来源的播放步骤', () {
+    Song song(String hash) =>
+        Song(id: hash, title: hash, artist: '测试歌手', hash: hash);
+
+    test('媒体当前步骤与失败的重复曲目选中步骤分开定位待播', () {
+      final a = song('A');
+      final b = song('B');
+      final d = song('D');
+      final x = song('X');
+      final queue = PlaybackQueue();
+      queue.reset([a, b, a, d]);
+
+      final current = QueueStep(a, 0);
+      queue.select(current);
+      queue.mediaQueue(current);
+      queue.confirm(a);
+      queue.select(QueueStep(a, 2));
+      queue.pending = [x];
+
+      final media = queue.mediaQueue(queue.mediaCurrent);
+      expect(media.index, 0);
+      expect(media.songs, [a, x, b, a, d]);
+    });
+
+    test('刷新重复来源后选中首个 A 时已发布的第二个 A 仍按锚点插入待播', () {
+      final a = song('A');
+      final queue = PlaybackQueue();
+      queue.reset([a, song('B'), a, song('D')]);
+      queue.select(queue.stepAt(2)!);
+      queue.mediaQueue(queue.selected);
+      queue.confirm(a);
+      queue.select(queue.stepAt(0)!);
+
+      final copy = song('A');
+      final x = song('X');
+      final refreshed = [copy, song('B'), copy, song('D')];
+      queue.replaceSource(refreshed, shuffle: false);
+      queue.pending = [x];
+      final media = queue.mediaQueue(queue.mediaCurrent);
+
+      expect(queue.visibleIndexOf(a), 0);
+      expect(queue.mediaCurrent?.anchor, 2);
+      expect(media.index, 2);
+      expect(media.songs, [...refreshed.take(3), x, refreshed.last]);
+    });
+
+    test('删除重复来源元素时按出现位置平移锚点', () {
+      final a = song('A');
+      final b = song('B');
+      final d = song('D');
+      final queue = PlaybackQueue();
+      queue.reset([a, b, a, d]);
+
+      final current = QueueStep(a, 0);
+      queue.select(current);
+      queue.mediaQueue(current);
+      queue.confirm(a);
+      queue.replaceSource([a, b, a], shuffle: false);
+
+      expect(queue.selected?.anchor, 0);
+      expect(queue.mediaCurrent?.anchor, 0);
+      expect(queue.mediaQueue(queue.mediaCurrent).index, 0);
     });
   });
 }

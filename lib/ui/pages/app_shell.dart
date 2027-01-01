@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show ValueListenable, TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../design_tokens.dart';
@@ -66,17 +66,27 @@ class _AppShellState extends State<AppShell>
     with SingleTickerProviderStateMixin {
   var _index = 1; // 0=我的, 1=推荐(首页), 2=电台, 3=排行榜
   final _navigatorKey = GlobalKey<NavigatorState>();
+  final _innerNavigatorObserver = _InnerNavigatorObserver();
 
   // 播放页覆盖层与桌面右侧队列抽屉
   final ValueNotifier<({bool visible, bool occluded})> _playerOverlayState =
       ValueNotifier((visible: false, occluded: false));
+  final ValueNotifier<bool> _playerTransitionActive = ValueNotifier(false);
+  final ValueNotifier<bool> _effectsFrozen = ValueNotifier(false);
   bool get _playerVisible => _playerOverlayState.value.visible;
   bool get _shellOccluded => _playerOverlayState.value.occluded;
+  bool get _playerOverlayCoversInner =>
+      _playerVisible && _playerController.value >= 1.0;
   bool _waitingForPlayback = false;
   PlayerRoute? _linkedPlayerRoute;
   Route<void>? _settingsRoute;
   Route<void>? _searchRoute;
   bool _desktopQueueVisible = false;
+  final FocusScopeNode _playerFocusScope = FocusScopeNode(
+    debugLabel: 'playerOverlay',
+  );
+  FocusNode? _playerTriggerFocusNode;
+  var _playerFocusEpoch = 0;
   late final AnimationController _playerController;
   double _playerDragStartValue = 1.0; // 手势开始时动画值
   double _playerDragDistance = 0; // 跟随手指的累计拖动距离
@@ -130,6 +140,9 @@ class _AppShellState extends State<AppShell>
   void initState() {
     super.initState();
     _rebuildCachedPages();
+    _playerTransitionActive.addListener(_syncEffectsFrozen);
+    MacosSystemService.windowResizingNotifier.addListener(_syncEffectsFrozen);
+    _syncEffectsFrozen();
     _playerController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -142,9 +155,7 @@ class _AppShellState extends State<AppShell>
     AppEvents.escapeRequest.addListener(_onEscapeRequest);
     // 冷启动深链（如小部件点击或外部链接）可能早于本组件挂载：统一等待会话与队列恢复。
     widget.auth.addListener(_onOpenPlayerRequest);
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _onOpenPlayerRequest(),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onOpenPlayerRequest());
   }
 
   NavigatorState _activeNavigator(BuildContext context) {
@@ -155,7 +166,7 @@ class _AppShellState extends State<AppShell>
 
   void _openSearch(BuildContext context, {String initialKeyword = ''}) {
     final navigator = _activeNavigator(context);
-    _closePlayer();
+    _closePlayer(restoreTriggerFocus: false);
     if (_searchRoute?.isCurrent == true && initialKeyword.isEmpty) {
       return;
     }
@@ -234,7 +245,7 @@ class _AppShellState extends State<AppShell>
 
   void _onOpenSettingsRequest() {
     if (!mounted || widget.auth.isRestoring || !widget.auth.isLoggedIn) return;
-    _closePlayer();
+    _closePlayer(restoreTriggerFocus: false);
     _openSettings(context);
   }
 
@@ -273,12 +284,35 @@ class _AppShellState extends State<AppShell>
     AppEvents.escapeRequest.removeListener(_onEscapeRequest);
     _playerController.removeListener(_syncShellOccluded);
     _playerController.dispose();
+    _playerTransitionActive.removeListener(_syncEffectsFrozen);
+    MacosSystemService.windowResizingNotifier.removeListener(
+      _syncEffectsFrozen,
+    );
+    _effectsFrozen.dispose();
+    _playerTransitionActive.dispose();
+    _playerFocusScope.dispose();
     _playerOverlayState.dispose();
     super.dispose();
   }
 
+  void _syncEffectsFrozen() {
+    final frozen =
+        _playerTransitionActive.value ||
+        MacosSystemService.windowResizingNotifier.value;
+    if (_effectsFrozen.value != frozen) {
+      _effectsFrozen.value = frozen;
+    }
+  }
+
   void _syncShellOccluded() {
-    final occluded = _playerVisible && _playerController.value >= 1.0;
+    final occluded = _playerOverlayCoversInner;
+    final transitioning =
+        _playerVisible &&
+        (_playerController.isAnimating ||
+            (_playerController.value > 0 && _playerController.value < 1));
+    if (_playerTransitionActive.value != transitioning) {
+      _playerTransitionActive.value = transitioning;
+    }
     if (occluded != _shellOccluded && mounted) {
       _setOverlayState(occluded: occluded);
     }
@@ -289,23 +323,71 @@ class _AppShellState extends State<AppShell>
       Toast.info('当前暂无正在播放的歌曲');
       return;
     }
+    final desktop = AdaptiveLayout.isDesktop;
+    if (desktop && !_playerVisible) {
+      final focused = FocusManager.instance.primaryFocus;
+      _playerTriggerFocusNode =
+          focused != null && focused.canRequestFocus && focused.context != null
+          ? focused
+          : null;
+    }
+    final focusEpoch = ++_playerFocusEpoch;
     _setOverlayState(visible: true, occluded: false);
     _playerController.forward(from: 0);
+    if (!desktop) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_playerVisible ||
+          focusEpoch != _playerFocusEpoch ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      final hadFocusedChild = _playerFocusScope.focusedChild != null;
+      _playerFocusScope.requestFocus();
+      if (!hadFocusedChild) {
+        _playerFocusScope.nextFocus();
+      }
+    });
   }
 
-  void _closePlayer() {
+  void _closePlayer({bool restoreTriggerFocus = true}) {
     if (!_playerVisible) return;
     if (_playerController.status == AnimationStatus.reverse ||
         _playerController.isDismissed) {
       return;
     }
+    final focusEpoch = _playerFocusEpoch;
+    final trigger = restoreTriggerFocus ? _playerTriggerFocusNode : null;
+    final innerRevision = _innerNavigatorObserver.revision;
+    final innerRoute = _innerNavigatorObserver.currentRoute;
     if (_shellOccluded) {
       _setOverlayState(occluded: false);
     }
+    _playerTransitionActive.value = true;
     _playerController.reverse().then((_) {
-      if (mounted && _playerController.isDismissed) {
-        _setOverlayState(visible: false, occluded: false);
+      if (!mounted ||
+          !_playerController.isDismissed ||
+          !_playerVisible ||
+          focusEpoch != _playerFocusEpoch) {
+        return;
       }
+      _setOverlayState(visible: false, occluded: false);
+      if (trigger == null ||
+          _innerNavigatorObserver.revision != innerRevision ||
+          !identical(_innerNavigatorObserver.currentRoute, innerRoute)) {
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _playerVisible ||
+            focusEpoch != _playerFocusEpoch ||
+            !(ModalRoute.of(context)?.isCurrent ?? true)) {
+          return;
+        }
+        if (trigger.canRequestFocus && trigger.context != null) {
+          trigger.requestFocus();
+        }
+      });
     });
   }
 
@@ -314,27 +396,35 @@ class _AppShellState extends State<AppShell>
       valueListenable: _playerOverlayState,
       child: RepaintBoundary(child: shell),
       builder: (context, overlay, cachedShell) {
+        Widget shellLayer = ExcludeSemantics(
+          excluding: overlay.visible,
+          child: TickerMode(
+            enabled: !_playerOverlayCoversInner,
+            child: Offstage(offstage: overlay.occluded, child: cachedShell),
+          ),
+        );
+        if (AdaptiveLayout.isDesktop) {
+          shellLayer = ExcludeFocus(
+            excluding: overlay.visible,
+            child: shellLayer,
+          );
+        }
+        Widget playerOverlay = PlayerRouteSemantics(
+          animation: _playerController,
+          child: _buildPlayerOverlay(),
+        );
+        if (AdaptiveLayout.isDesktop) {
+          playerOverlay = FocusScope(
+            node: _playerFocusScope,
+            child: playerOverlay,
+          );
+        }
         return Stack(
           children: [
             // 底层页面单独隔离成合成层：播放页滑入/滑出时只重绘覆盖层；
             // 完全展开遮挡后关闭底层 Ticker 与 Offstage，避免黑胶旋转、进度环和模糊底栏空转。
-            ExcludeSemantics(
-              excluding: overlay.visible,
-              child: TickerMode(
-                enabled: !overlay.occluded,
-                child: Offstage(
-                  offstage: overlay.occluded,
-                  child: cachedShell,
-                ),
-              ),
-            ),
-            if (overlay.visible)
-              Positioned.fill(
-                child: PlayerRouteSemantics(
-                  animation: _playerController,
-                  child: _buildPlayerOverlay(),
-                ),
-              ),
+            shellLayer,
+            if (overlay.visible) Positioned.fill(child: playerOverlay),
           ],
         );
       },
@@ -490,7 +580,7 @@ class _AppShellState extends State<AppShell>
       onEscape: _handleEscape,
       onOpenSearch: () => _openSearch(context),
       onOpenSettings: () {
-        _closePlayer();
+        _closePlayer(restoreTriggerFocus: false);
         _openSettings(context);
       },
       child: _buildShell(context),
@@ -554,6 +644,7 @@ class _AppShellState extends State<AppShell>
                   Expanded(
                     child: Navigator(
                       key: _navigatorKey,
+                      observers: [_innerNavigatorObserver],
                       onGenerateRoute: (settings) {
                         return MaterialPageRoute(
                           builder: (navContext) {
@@ -595,18 +686,24 @@ class _AppShellState extends State<AppShell>
     final useNavRail = size.width >= 720;
     final useDesktopBar = useNavRail && AdaptiveLayout.isDesktop;
     final portraitIndex = _getPortraitIndex();
+    final contentLeftInset = useNavRail
+        ? AppLayout.desktopDockContentInset
+        : 0.0;
 
     Widget pageArea = Stack(
       children: [
         Positioned.fill(
-          child: _LazyIndexedStack(
-            index: portraitIndex,
-            children: _portraitPages,
+          child: Padding(
+            padding: EdgeInsets.only(left: contentLeftInset),
+            child: _LazyIndexedStack(
+              index: portraitIndex,
+              children: _portraitPages,
+            ),
           ),
         ),
         if (useNavRail && !useDesktopBar)
           Positioned(
-            left: 0,
+            left: contentLeftInset,
             right: 0,
             bottom: bottomInset + 16,
             child: MiniPlayer(
@@ -669,38 +766,6 @@ class _AppShellState extends State<AppShell>
       ],
     );
 
-    Widget mainContent = pageArea;
-    if (useNavRail) {
-      final railAndContent = Row(
-        children: [
-          _KaNavigationRail(
-            currentIndex: portraitIndex,
-            auth: widget.auth,
-            onTap: _setPortraitIndex,
-            onSearch: useDesktopBar ? () => _openSearch(context) : null,
-            onSettings: () => _openSettings(context),
-          ),
-          Expanded(child: pageArea),
-        ],
-      );
-      mainContent = useDesktopBar
-          ? Column(
-              children: [
-                Expanded(child: railAndContent),
-                DesktopPlayerBar(
-                  player: widget.player,
-                  auth: widget.auth,
-                  onOpenPlayer: _openPlayer,
-                  queueOpen: _desktopQueueVisible,
-                  onToggleQueue: () => setState(
-                    () => _desktopQueueVisible = !_desktopQueueVisible,
-                  ),
-                ),
-              ],
-            )
-          : railAndContent;
-    }
-
     return _wrapPlayerOverlay(
       // 底层 Scaffold 会被缓存，返回拦截仍须随浮层开关同步更新。
       ValueListenableBuilder<({bool visible, bool occluded})>(
@@ -715,8 +780,83 @@ class _AppShellState extends State<AppShell>
         child: Scaffold(
           extendBody: true,
           backgroundColor: Colors.transparent,
-          body: LiquidGlassBackground(
-            child: AdaptiveContentPadding(child: mainContent),
+          body: ListenableSelector<bool>(
+            listenable: widget.theme,
+            selector: () => widget.theme.liquidGlassEnabled,
+            builder: (context, isLiquid, _) {
+              if (!useNavRail) {
+                return LiquidGlassBackground(
+                  child: AdaptiveContentPadding(child: pageArea),
+                );
+              }
+              return LayoutBuilder(
+                builder: (context, constraints) {
+                  final isMac = MacosSystemService.isMacOS;
+                  final topInset = MediaQuery.paddingOf(context).top;
+                  final dockTop = topInset + (isMac ? 6.0 : 12.0);
+                  final dockBottomMargin = useDesktopBar
+                      ? AppLayout.desktopDockMarginBottom
+                      : bottomInset + AppLayout.desktopDockMarginBottom;
+                  final railAreaHeight = useDesktopBar
+                      ? (constraints.maxHeight -
+                                AppLayout.desktopPlayerBarHeight)
+                            .clamp(0.0, double.infinity)
+                      : constraints.maxHeight;
+                  final dockHeight =
+                      (railAreaHeight - dockTop - dockBottomMargin).clamp(
+                        0.0,
+                        double.infinity,
+                      );
+
+                  final railAndContent = Stack(
+                    children: [
+                      Positioned.fill(child: pageArea),
+                      if (dockHeight > 0)
+                        Positioned(
+                          left: AppLayout.desktopDockMarginLeft,
+                          top: dockTop,
+                          width: AppLayout.desktopDockWidth,
+                          height: dockHeight,
+                          child: _KaNavigationRail(
+                            currentIndex: portraitIndex,
+                            auth: widget.auth,
+                            onTap: _setPortraitIndex,
+                            onSearch: useDesktopBar
+                                ? () => _openSearch(context)
+                                : null,
+                            onSettings: () => _openSettings(context),
+                            transitionActive: _effectsFrozen,
+                            liquidGlassEnabled: isLiquid,
+                          ),
+                        ),
+                    ],
+                  );
+
+                  final mainContent = useDesktopBar
+                      ? Column(
+                          children: [
+                            Expanded(child: railAndContent),
+                            DesktopPlayerBar(
+                              player: widget.player,
+                              auth: widget.auth,
+                              onOpenPlayer: _openPlayer,
+                              queueOpen: _desktopQueueVisible,
+                              effectsFrozen: _effectsFrozen,
+                              onToggleQueue: () => setState(
+                                () => _desktopQueueVisible =
+                                    !_desktopQueueVisible,
+                              ),
+                            ),
+                          ],
+                        )
+                      : railAndContent;
+
+                  return LiquidGlassBackground(
+                    child: AdaptiveContentPadding(child: mainContent),
+                  );
+                },
+              );
+            },
           ),
           bottomNavigationBar: useNavRail
               ? null
@@ -725,6 +865,7 @@ class _AppShellState extends State<AppShell>
                   onTap: _setPortraitIndex,
                   player: widget.player,
                   onOpenPlayer: _openPlayer,
+                  transitionActive: _playerTransitionActive,
                 ),
         ),
       ),
@@ -883,6 +1024,36 @@ class _AppShellState extends State<AppShell>
         ],
       ),
     );
+  }
+}
+
+class _InnerNavigatorObserver extends NavigatorObserver {
+  int revision = 0;
+  Route<dynamic>? currentRoute;
+
+  void _update(Route<dynamic>? route) {
+    revision++;
+    currentRoute = route;
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _update(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _update(previousRoute);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (identical(currentRoute, route)) _update(previousRoute);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (identical(currentRoute, oldRoute)) _update(newRoute);
   }
 }
 
@@ -1114,10 +1285,7 @@ class _NonEditingCallbackAction<T extends Intent> extends Action<T> {
 /// - 处于中文/日文 IME 组合输入态时放行给原生输入法取消候选词；
 /// - 处于普通文本编辑聚焦态时先失焦，二次按 Esc 再关闭弹窗或退出当前页。
 class _EscapeCallbackAction extends Action<_EscapeIntent> {
-  _EscapeCallbackAction({
-    required this.onEscape,
-    required this.scopeFocusNode,
-  });
+  _EscapeCallbackAction({required this.onEscape, required this.scopeFocusNode});
 
   final VoidCallback onEscape;
   final FocusNode scopeFocusNode;
@@ -1145,7 +1313,8 @@ class _EscapeCallbackAction extends Action<_EscapeIntent> {
     final editable = _focusedEditable();
     if (editable != null && focused != null) {
       final enclosing = focused.enclosingScope;
-      final staysInsideScope = enclosing != null &&
+      final staysInsideScope =
+          enclosing != null &&
           (enclosing == scopeFocusNode ||
               enclosing.ancestors.contains(scopeFocusNode));
       focused.unfocus();
@@ -1191,124 +1360,195 @@ class _OpenSettingsIntent extends Intent {
   const _OpenSettingsIntent();
 }
 
-/// 桌面主导航：参考 Levyra 的窄侧栏结构，使用 BitChord 的中性选中态。
+/// 桌面主导航：macOS / Windows / Linux 三端统一的悬浮圆角胶囊 Dock。
+///
+/// 统一采用 Flutter 应用内毛玻璃（`RepaintBoundary` + `ClipRRect` +
+/// `BackdropFilter(sigma: 24)`），采样应用自身 `LiquidGlassBackground`（中性背景
+/// 与顶部微弱主题色晕染，或用户自定义背景图），并在播放页过场动画期间按
+/// [transitionActive] 冻结模糊以保持流畅帧率。
 class _KaNavigationRail extends StatelessWidget {
   const _KaNavigationRail({
     required this.currentIndex,
     required this.auth,
     required this.onTap,
     required this.onSettings,
+    required this.transitionActive,
+    required this.liquidGlassEnabled,
     this.onSearch,
   });
+
+  static const dockKey = ValueKey<String>('desktop_floating_dock');
+
+  static const List<BoxShadow> _lightShadow = [
+    BoxShadow(
+      color: Color(0x16000000),
+      blurRadius: 28,
+      spreadRadius: -6,
+      offset: Offset(0, 12),
+    ),
+    BoxShadow(color: Color(0x0A000000), blurRadius: 8, offset: Offset(0, 2)),
+  ];
+
+  static const List<BoxShadow> _darkShadow = [
+    BoxShadow(
+      color: Color(0x4D000000),
+      blurRadius: 36,
+      spreadRadius: -8,
+      offset: Offset(0, 16),
+    ),
+    BoxShadow(color: Color(0x26000000), blurRadius: 12, offset: Offset(0, 3)),
+  ];
 
   final int currentIndex;
   final AuthController auth;
   final ValueChanged<int> onTap;
   final VoidCallback onSettings;
+  final ValueListenable<bool> transitionActive;
+  final bool liquidGlassEnabled;
   final VoidCallback? onSearch;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final profile = auth.profile;
-    final isMac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
-    return Container(
-      width: 88,
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLowest,
-        border: Border(right: BorderSide(color: colorScheme.outlineVariant)),
-      ),
-      child: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return Column(
+    final radius = BorderRadius.circular(AppRadius.xxl);
+
+    final borderColor = liquidGlassEnabled
+        ? (isDark
+              ? Colors.white.withValues(alpha: .14)
+              : colorScheme.outlineVariant.withValues(alpha: .85))
+        : colorScheme.outlineVariant;
+    final dockShadow = isDark ? _darkShadow : _lightShadow;
+
+    final innerContent = Column(
+      children: [
+        const SizedBox(height: 14),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Image.asset(
+            'lib/assets/logo_app.png',
+            width: 42,
+            height: 42,
+            cacheWidth: 128,
+            cacheHeight: 128,
+            fit: BoxFit.cover,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(height: isMac ? 4 : 14),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
-                  child: Image.asset(
-                    'lib/assets/logo_app.png',
-                    width: 44,
-                    height: 44,
-                    cacheWidth: 128,
-                    cacheHeight: 128,
-                    fit: BoxFit.cover,
+                if (onSearch != null) ...[
+                  _KaRailDestination(
+                    label: '搜索',
+                    icon: Icons.search_rounded,
+                    selectedIcon: Icons.search_rounded,
+                    selected: false,
+                    onTap: onSearch!,
                   ),
+                  const SizedBox(height: 4),
+                ],
+                _KaRailDestination(
+                  label: '首页',
+                  icon: Icons.home_outlined,
+                  selectedIcon: Icons.home_rounded,
+                  selected: currentIndex == 0,
+                  onTap: () => onTap(0),
                 ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (onSearch != null) ...[
-                          _KaRailDestination(
-                            label: '搜索',
-                            icon: Icons.search_rounded,
-                            selectedIcon: Icons.search_rounded,
-                            selected: false,
-                            onTap: onSearch!,
-                          ),
-                          const SizedBox(height: 4),
-                        ],
-                        _KaRailDestination(
-                          label: '首页',
-                          icon: Icons.home_outlined,
-                          selectedIcon: Icons.home_rounded,
-                          selected: currentIndex == 0,
-                          onTap: () => onTap(0),
-                        ),
-                        const SizedBox(height: 4),
-                        _KaRailDestination(
-                          label: '排行榜',
-                          icon: Icons.leaderboard_rounded,
-                          selectedIcon: Icons.leaderboard_rounded,
-                          selected: currentIndex == 1,
-                          onTap: () => onTap(1),
-                        ),
-                        const SizedBox(height: 4),
-                        _KaRailDestination(
-                          label: '电台',
-                          icon: Icons.radio_rounded,
-                          selectedIcon: Icons.radio_rounded,
-                          selected: currentIndex == 2,
-                          onTap: () => onTap(2),
-                        ),
-                        const SizedBox(height: 4),
-                        _KaRailDestination(
-                          label: '我的',
-                          icon: Icons.library_music_outlined,
-                          selectedIcon: Icons.library_music_rounded,
-                          selected: currentIndex == 3,
-                          onTap: () => onTap(3),
-                        ),
-                        const SizedBox(height: 12),
-                        _KaRailDestination(
-                          label: '设置',
-                          icon: Icons.settings_outlined,
-                          selectedIcon: Icons.settings_rounded,
-                          selected: false,
-                          onTap: onSettings,
-                        ),
-                      ],
-                    ),
-                  ),
+                const SizedBox(height: 4),
+                _KaRailDestination(
+                  label: '排行榜',
+                  icon: Icons.leaderboard_rounded,
+                  selectedIcon: Icons.leaderboard_rounded,
+                  selected: currentIndex == 1,
+                  onTap: () => onTap(1),
                 ),
-                const SizedBox(height: 10),
-                Tooltip(
-                  message: profile?.nickname ?? 'KA Music 用户',
-                  child: Artwork(
-                    url: profile?.avatarUrl,
-                    size: 40,
-                    borderRadius: AppRadius.pill,
-                    icon: Icons.person_rounded,
-                  ),
+                const SizedBox(height: 4),
+                _KaRailDestination(
+                  label: '电台',
+                  icon: Icons.radio_rounded,
+                  selectedIcon: Icons.radio_rounded,
+                  selected: currentIndex == 2,
+                  onTap: () => onTap(2),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 4),
+                _KaRailDestination(
+                  label: '我的',
+                  icon: Icons.library_music_outlined,
+                  selectedIcon: Icons.library_music_rounded,
+                  selected: currentIndex == 3,
+                  onTap: () => onTap(3),
+                ),
+                const SizedBox(height: 12),
+                _KaRailDestination(
+                  label: '设置',
+                  icon: Icons.settings_outlined,
+                  selectedIcon: Icons.settings_rounded,
+                  selected: false,
+                  onTap: onSettings,
+                ),
               ],
-            );
-          },
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Tooltip(
+          message: profile?.nickname ?? 'KA Music 用户',
+          child: Artwork(
+            url: profile?.avatarUrl,
+            size: 38,
+            borderRadius: AppRadius.pill,
+            icon: Icons.person_rounded,
+          ),
+        ),
+        const SizedBox(height: 14),
+      ],
+    );
+
+    return RepaintBoundary(
+      key: dockKey,
+      child: DecoratedBox(
+        decoration: BoxDecoration(borderRadius: radius, boxShadow: dockShadow),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: transitionActive,
+            builder: (context, freezeEffects, _) {
+              final surfaceColor = liquidGlassEnabled
+                  ? (isDark
+                        ? colorScheme.surfaceContainerHigh.withValues(
+                            alpha: freezeEffects ? .92 : .72,
+                          )
+                        : colorScheme.surface.withValues(
+                            alpha: freezeEffects ? .94 : .78,
+                          ))
+                  : (isDark
+                        ? colorScheme.surfaceContainerLow
+                        : colorScheme.surface);
+
+              final body = DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  color: surfaceColor,
+                  border: Border.all(color: borderColor, width: 1.0),
+                ),
+                child: innerContent,
+              );
+
+              if (liquidGlassEnabled && !freezeEffects) {
+                return BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                  child: body,
+                );
+              }
+              return body;
+            },
+          ),
         ),
       ),
     );
@@ -1391,12 +1631,14 @@ class _KaBottomDock extends StatelessWidget {
     required this.onTap,
     required this.player,
     required this.onOpenPlayer,
+    required this.transitionActive,
   });
 
   final int currentIndex;
   final ValueChanged<int> onTap;
   final PlayerController player;
   final VoidCallback onOpenPlayer;
+  final ValueListenable<bool> transitionActive;
 
   @override
   Widget build(BuildContext context) {
@@ -1425,14 +1667,17 @@ class _KaBottomDock extends StatelessWidget {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(AppRadius.pill),
-              child: Builder(
-                builder: (context) {
+              child: ValueListenableBuilder<bool>(
+                valueListenable: transitionActive,
+                builder: (context, freezeEffects, _) {
                   final isLiquid = ThemeController.instance.liquidGlassEnabled;
                   final body = DecoratedBox(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(AppRadius.pill),
                       color: colorScheme.surface.withValues(
-                        alpha: isLiquid ? .76 : .98,
+                        alpha: isLiquid && freezeEffects
+                            ? .90
+                            : (isLiquid ? .76 : .98),
                       ),
                       border: Border.all(color: colorScheme.outlineVariant),
                     ),
@@ -1456,6 +1701,7 @@ class _KaBottomDock extends StatelessWidget {
                           child: _CenterPlayerDisc(
                             player: player,
                             onOpenPlayer: onOpenPlayer,
+                            freezeEffects: freezeEffects,
                           ),
                         ),
                         _KaDockDestination(
@@ -1476,7 +1722,7 @@ class _KaBottomDock extends StatelessWidget {
                     ),
                   );
 
-                  if (isLiquid) {
+                  if (isLiquid && !freezeEffects) {
                     return BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
                       child: body,
@@ -1495,10 +1741,15 @@ class _KaBottomDock extends StatelessWidget {
 
 /// 底栏中央圆形黑胶唱片封面与环形进度条控制器。
 class _CenterPlayerDisc extends StatefulWidget {
-  const _CenterPlayerDisc({required this.player, required this.onOpenPlayer});
+  const _CenterPlayerDisc({
+    required this.player,
+    required this.onOpenPlayer,
+    required this.freezeEffects,
+  });
 
   final PlayerController player;
   final VoidCallback onOpenPlayer;
+  final bool freezeEffects;
 
   @override
   State<_CenterPlayerDisc> createState() => _CenterPlayerDiscState();
@@ -1566,7 +1817,10 @@ class _CenterPlayerDiscState extends State<_CenterPlayerDisc>
   }
 
   void _syncRotation() {
-    if (widget.player.isPlaying && !_appInBackground && _tickerEnabled) {
+    if (widget.player.isPlaying &&
+        !_appInBackground &&
+        _tickerEnabled &&
+        !widget.freezeEffects) {
       if (!_rotationController.isAnimating) {
         _rotationController.repeat();
       }

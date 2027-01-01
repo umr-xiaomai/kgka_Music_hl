@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -24,7 +23,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import androidx.core.graphics.ColorUtils
 import com.hoilai.mm.music.widget.BaseMusicWidgetProvider
 import com.ryanheise.audioservice.AudioService
 
@@ -75,15 +73,13 @@ internal object PlaybackShadeNotification {
 
     private data class Card(
         val id: String?, val title: String, val artist: String, val playing: Boolean,
-        val artUri: String?, val artwork: Artwork?, val night: Boolean,
+        val artUri: String?, val artwork: Bitmap?, val night: Boolean,
         val compactCover: Boolean, val compactArtist: Boolean
     )
 
-    private data class Artwork(val cover: Bitmap, val accent: Int)
-
     // MediaSession 已由 audio_service 加载封面。只保留一张小图，两种布局共享，
     // 避免给 RemoteViews 传原位图或因蓝牙标题刷新反复缩放。
-    private fun thumbnail(source: Bitmap): Artwork? {
+    private fun thumbnail(source: Bitmap): Bitmap? {
         if (source.isRecycled || source.config == Bitmap.Config.HARDWARE) return null
         val size = 160
         val scaled = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -96,16 +92,7 @@ internal object PlaybackShadeNotification {
         })
         canvas.drawBitmap(source, Rect(x, y, x + side, y + side), Rect(0, 0, size, size),
             Paint(Paint.FILTER_BITMAP_FLAG))
-        var red = 0
-        var green = 0
-        var blue = 0
-        for (row in 20..140 step 40) for (column in 20..140 step 40) {
-            val pixel = scaled.getPixel(column, row)
-            red += Color.red(pixel)
-            green += Color.green(pixel)
-            blue += Color.blue(pixel)
-        }
-        return Artwork(scaled, Color.rgb(red / 16, green / 16, blue / 16))
+        return scaled
     }
 
     private class Observer(val context: Context, val controller: MediaControllerCompat) :
@@ -224,15 +211,10 @@ internal object PlaybackShadeNotification {
             val hideCover = compact && !card.compactCover
             views.setViewVisibility(R.id.shade_cover, if (hideCover) View.GONE else View.VISIBLE)
             if (!hideCover && card.artwork != null) {
-                views.setImageViewBitmap(R.id.shade_cover, card.artwork.cover)
+                views.setImageViewBitmap(R.id.shade_cover, card.artwork)
             } else if (!hideCover) {
                 views.setImageViewResource(R.id.shade_cover, R.drawable.shade_placeholder)
             }
-            val accent = card.artwork?.accent ?: Color.rgb(49, 102, 162)
-            val fill = if (card.night) ColorUtils.blendARGB(accent, Color.WHITE, .68f)
-                else ColorUtils.blendARGB(accent, Color.BLACK, .60f)
-            views.setInt(R.id.shade_disc, "setColorFilter", fill)
-            views.setInt(R.id.shade_toggle, "setColorFilter", if (card.night) Color.BLACK else Color.WHITE)
             views.setImageViewResource(R.id.shade_toggle,
                 if (playing) R.drawable.audio_service_pause else R.drawable.audio_service_play_arrow)
             views.setContentDescription(R.id.shade_toggle, if (playing) "暂停" else "播放")

@@ -15,6 +15,59 @@ http.Response _response(Map<String, Object> data) => http.Response(
 );
 
 void main() {
+  test('多页导出复查只返回匹配的版本和总数仍可导出，拒绝和冲突仍中止', () async {
+    const metadata = {
+      'list_info': {'list_ver': 7},
+      'count': 201,
+    };
+    Object check = metadata;
+    final requests = <String>[];
+    final client = ApiClient(
+      client: MockClient((request) async {
+        final query = request.url.queryParameters;
+        requests.add("${query['page']}/${query['pagesize']}");
+        if (query['pagesize'] == '1') return _response({'data': check});
+        return _response({
+          ...metadata,
+          'songs': [
+            for (var i = 0; i < (query['page'] == '1' ? 200 : 1); i++)
+              {'name': '曲目 $i', 'hash': 'same'},
+          ],
+        });
+      }),
+    );
+    addTearDown(client.close);
+    final api = MusicApi(client);
+    expect(await api.playlistSongsForExport('list'), hasLength(201));
+    expect(requests, ['1/200', '2/200', '1/1']);
+    for (check in [
+      {...metadata, 'errorCode': 42},
+      {...metadata, 'count': '?'},
+      {...metadata, 'songs': '[]'},
+      {
+        ...metadata,
+        'songs': [null],
+      },
+      {...metadata, 'songs': []},
+      {...metadata, 'count': 202},
+      {
+        ...metadata,
+        'list_info': {'list_ver': 8},
+      },
+      {'count': 201},
+    ]) {
+      await expectLater(
+        api.playlistSongsForExport('list'),
+        throwsA(isA<ApiException>()),
+      );
+    }
+    check = metadata;
+    await expectLater(
+      api.playlistSongPage('list', pageSize: 1),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
   test(
     'TXT contains every row in source order across playlist pages',
     () async {

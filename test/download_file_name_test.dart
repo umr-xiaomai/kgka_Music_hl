@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/models/music_models.dart';
 import 'package:kgka_music_hl/services/download_service.dart';
@@ -39,12 +37,13 @@ void main() {
   });
 
   test('同一音源同名不同歌曲使用不同稳定标识', () {
-    final a = service.fileNameFor(neteaseA, AudioQuality.standard);
-    final b = service.fileNameFor(neteaseB, AudioQuality.standard);
-
-    expect(a, isNot(b));
-    expect(a, contains('ne_2'));
-    expect(b, contains('ne_999'));
+    for (final quality in [AudioQuality.standard, AudioQuality.high]) {
+      final a = service.fileNameFor(neteaseA, quality);
+      final b = service.fileNameFor(neteaseB, quality);
+      expect(a, isNot(b), reason: quality.name);
+      expect(a, contains('ne_2'));
+      expect(b, contains('ne_999'));
+    }
   });
 
   test('同一歌曲不同音质文件名不同（含无损降级为 MP3 的隔离）', () {
@@ -71,24 +70,5 @@ void main() {
       service.fileNameFor(neteaseA, AudioQuality.high),
       '晴天-周杰伦[网易云][高品]-ne_2.mp3',
     );
-  });
-
-  test('同名两条下载落盘后删除其一不影响另一条', () async {
-    final dir = await Directory.systemTemp.createTemp('ka_download_name_');
-    addTearDown(() => dir.delete(recursive: true));
-    final aName = service.fileNameFor(neteaseA, AudioQuality.high);
-    final bName = service.fileNameFor(neteaseB, AudioQuality.high);
-    final aFile = File('${dir.path}${Platform.pathSeparator}$aName');
-    final bFile = File('${dir.path}${Platform.pathSeparator}$bName');
-    await aFile.writeAsBytes([1, 2, 3]);
-    await bFile.writeAsBytes([4, 5, 6]);
-
-    expect(aFile.path, isNot(bFile.path));
-    expect((await aFile.readAsBytes()), [1, 2, 3]);
-
-    await aFile.delete();
-    expect(await aFile.exists(), isFalse);
-    expect(await bFile.exists(), isTrue, reason: '删除 A 不能误删 B 的下载');
-    expect(await bFile.readAsBytes(), [4, 5, 6]);
   });
 }

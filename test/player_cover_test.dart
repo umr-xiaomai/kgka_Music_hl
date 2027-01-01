@@ -73,12 +73,12 @@ Future<(PlaybackRig, AuthController, ThemeController)> _setup(
   return (rig, auth, theme);
 }
 
-Song _song(String id) => Song(
+Song _song(String id, {String? coverUrl}) => Song(
   id: id,
   hash: id,
   title: '曲目$id',
   artist: '歌手',
-  coverUrl: 'https://covers.invalid/$id.png',
+  coverUrl: coverUrl ?? 'https://covers.invalid/$id.png',
 );
 
 final _raw = find.descendant(
@@ -100,6 +100,40 @@ void _expectCover(WidgetTester tester, ui.Image? expected, String stage) {
 }
 
 void main() {
+  testWidgets('点播网易云封面只预热播放页大图和当前背景的缓存键', (tester) async {
+    final (rig, _, theme) = await _setup(tester);
+    try {
+      final song = _song(
+        'prewarm',
+        coverUrl: 'http://p1.music.126.net/prewarm.jpg?param=120y120',
+      );
+      final cache = PaintingBinding.instance.imageCache;
+      for (final preview in [360, 720]) {
+        if (preview == 720) await theme.setPlayerBackgroundBlur(0);
+        final keys = {
+          for (final size in [1024, preview])
+            size: await Artwork.provider(
+              song.coverUrl!,
+              size,
+              size,
+            ).obtainKey(ImageConfiguration.empty),
+        };
+        final playback = rig.player.playSong(song);
+        // 测试绑定拒绝图片请求前，检查点播已登记的实际 ImageCache 键。
+        final pending = cache.pendingImageCount;
+        final hits = [
+          for (final entry in keys.entries)
+            if (cache.containsKey(entry.value)) entry.key,
+        ];
+        await advancePlayback(tester, playback);
+        expect(hits, [1024, preview]);
+        expect(pending, 2, reason: '不应再额外加载 480 旧键或另一档背景');
+      }
+    } finally {
+      await rig.dispose();
+    }
+  });
+
   for (final crossfade in [false, true]) {
     testWidgets('切歌过渡 $crossfade 时大图迟到先显示新歌的背景原图，连续切歌不回显旧封面', (tester) async {
       final (rig, auth, theme) = await _setup(tester);

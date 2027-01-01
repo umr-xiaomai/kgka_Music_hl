@@ -105,7 +105,10 @@ class NextTrackPrebuffer {
 
   bool get isPreparing {
     final entry = _prepared;
-    return entry != null && !entry.cancelled && !entry.failed && !entry.prefixDone;
+    return entry != null &&
+        !entry.cancelled &&
+        !entry.failed &&
+        !entry.prefixDone;
   }
 
   NextTrackPrebufferStats get stats => NextTrackPrebufferStats(
@@ -510,7 +513,9 @@ class NextTrackPrebuffer {
                 : Uint8List.fromList(rawChunk);
           } else {
             data = rawChunk is Uint8List
-                ? Uint8List.fromList(Uint8List.sublistView(rawChunk, 0, remaining))
+                ? Uint8List.fromList(
+                    Uint8List.sublistView(rawChunk, 0, remaining),
+                  )
                 : Uint8List.fromList(rawChunk.sublist(0, remaining));
           }
           entry.appendChunk(data);
@@ -722,7 +727,9 @@ class NextTrackPrebuffer {
 
       final filePart = segments[2];
       final dot = filePart.indexOf('.');
-      final sessionId = int.tryParse(dot > 0 ? filePart.substring(0, dot) : filePart);
+      final sessionId = int.tryParse(
+        dot > 0 ? filePart.substring(0, dot) : filePart,
+      );
       final entry = _active;
       if (sessionId == null ||
           entry == null ||
@@ -744,7 +751,10 @@ class NextTrackPrebuffer {
         final parsed = _parseClientRange(rangeHeader.trim(), total);
         if (parsed == _ClientRangeResult.unsatisfiable) {
           response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+          response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes */$total',
+          );
           await response.close();
           return;
         }
@@ -974,7 +984,9 @@ class NextTrackPrebuffer {
             break;
           }
           if (chunk.isEmpty) continue;
-          final toWrite = chunk.length <= remaining ? chunk : chunk.sublist(0, remaining);
+          final toWrite = chunk.length <= remaining
+              ? chunk
+              : chunk.sublist(0, remaining);
           response.add(toWrite);
           capture?.add(toWrite);
           wroteAny = true;

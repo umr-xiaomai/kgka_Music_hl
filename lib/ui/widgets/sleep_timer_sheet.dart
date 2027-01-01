@@ -35,7 +35,9 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> {
   void initState() {
     super.initState();
     widget.player.addListener(_onPlayerUpdate);
-    _finishSong = widget.player.isSleepFinishCurrentSong || widget.player.sleepFinishCurrentSongOption;
+    _finishSong =
+        widget.player.isSleepFinishCurrentSong ||
+        widget.player.sleepFinishCurrentSongOption;
   }
 
   @override
@@ -47,7 +49,9 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> {
   void _onPlayerUpdate() {
     if (mounted) {
       setState(() {
-        _finishSong = widget.player.isSleepFinishCurrentSong || widget.player.sleepFinishCurrentSongOption;
+        _finishSong =
+            widget.player.isSleepFinishCurrentSong ||
+            widget.player.sleepFinishCurrentSongOption;
       });
     }
   }
@@ -65,7 +69,8 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final player = widget.player;
-    final isActive = player.isSleepTimerActive || player.isSleepFinishCurrentSong;
+    final isActive =
+        player.isSleepTimerActive || player.isSleepFinishCurrentSong;
 
     return SafeArea(
       child: ConstrainedBox(
@@ -78,84 +83,84 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-            Row(
-              children: [
-                Icon(Icons.bedtime_rounded, color: colorScheme.primary),
-                const SizedBox(width: 10),
-                Text(
-                  '定时播放',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
+              Row(
+                children: [
+                  Icon(Icons.bedtime_rounded, color: colorScheme.primary),
+                  const SizedBox(width: 10),
+                  Text(
+                    '定时播放',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                if (isActive)
-                  TextButton(
-                    onPressed: () {
-                      player.cancelSleepTimer();
-                      Navigator.of(context).pop();
-                    },
-                    child: const Text('关闭定时'),
-                  ),
-              ],
-            ),
-            if (isActive) ...[
-              const SizedBox(height: 8),
-              _ActiveTimerDisplay(player: player),
-            ],
-            const SizedBox(height: 16),
-            // Finish song toggle
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(AppRadius.md),
+                  const Spacer(),
+                  if (isActive)
+                    TextButton(
+                      onPressed: () {
+                        player.cancelSleepTimer();
+                        Navigator.of(context).pop();
+                      },
+                      child: const Text('关闭定时'),
+                    ),
+                ],
               ),
-              child: SwitchListTile(
-                value: _finishSong,
-                onChanged: (v) {
-                  setState(() => _finishSong = v);
-                  widget.player.updateSleepTimerOption(v);
-                },
-                title: const Text('播完当前歌曲再停止'),
-                subtitle: const Text('定时结束后，等当前歌曲播放完毕再暂停'),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 2,
-                ),
-                shape: RoundedRectangleBorder(
+              if (isActive) ...[
+                const SizedBox(height: 8),
+                _ActiveTimerDisplay(player: player),
+              ],
+              const SizedBox(height: 16),
+              // Finish song toggle
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainer,
                   borderRadius: BorderRadius.circular(AppRadius.md),
                 ),
+                child: SwitchListTile(
+                  value: _finishSong,
+                  onChanged: (v) {
+                    setState(() => _finishSong = v);
+                    widget.player.updateSleepTimerOption(v);
+                  },
+                  title: const Text('播完当前歌曲再停止'),
+                  subtitle: const Text('定时结束后，等当前歌曲播放完毕再暂停'),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            // Time presets
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _TimerChip(
-                  label: '15 分钟',
-                  onTap: () => _setTimer(const Duration(minutes: 15)),
-                ),
-                _TimerChip(
-                  label: '30 分钟',
-                  onTap: () => _setTimer(const Duration(minutes: 30)),
-                ),
-                _TimerChip(
-                  label: '45 分钟',
-                  onTap: () => _setTimer(const Duration(minutes: 45)),
-                ),
-                _TimerChip(
-                  label: '60 分钟',
-                  onTap: () => _setTimer(const Duration(minutes: 60)),
-                ),
-                _TimerChip(
-                  label: '90 分钟',
-                  onTap: () => _setTimer(const Duration(minutes: 90)),
-                ),
-              ],
-            ),
-          ],
+              const SizedBox(height: 16),
+              // Time presets
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  _TimerChip(
+                    label: '15 分钟',
+                    onTap: () => _setTimer(const Duration(minutes: 15)),
+                  ),
+                  _TimerChip(
+                    label: '30 分钟',
+                    onTap: () => _setTimer(const Duration(minutes: 30)),
+                  ),
+                  _TimerChip(
+                    label: '45 分钟',
+                    onTap: () => _setTimer(const Duration(minutes: 45)),
+                  ),
+                  _TimerChip(
+                    label: '60 分钟',
+                    onTap: () => _setTimer(const Duration(minutes: 60)),
+                  ),
+                  _TimerChip(
+                    label: '90 分钟',
+                    onTap: () => _setTimer(const Duration(minutes: 90)),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -187,7 +192,8 @@ class _ActiveTimerDisplay extends StatelessWidget {
         } else if (remaining != null && remaining > Duration.zero) {
           final m = remaining.inMinutes;
           final s = remaining.inSeconds.remainder(60);
-          text = '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+          text =
+              '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
         } else {
           text = '已关闭';
         }

@@ -46,6 +46,7 @@ class _Player extends Fake with ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     played.add((song: song, queue: queue));
   }

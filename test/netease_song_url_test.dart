@@ -25,13 +25,13 @@ void main() {
   group('NetEaseSong fee 与 VIP 标识', () {
     test('fee=1/4 标记 needsVip，fee=0/8 不标', () {
       NetEaseSong vipSong(Object? fee) => NetEaseSong.fromJson({
-            'id': 1,
-            'name': 'T',
-            'ar': [{}],
-            'al': {},
-            'dt': 1000,
-            'fee': fee,
-          });
+        'id': 1,
+        'name': 'T',
+        'ar': [{}],
+        'al': {},
+        'dt': 1000,
+        'fee': fee,
+      });
       expect(vipSong(1).needsVip, isTrue);
       expect(vipSong(4).needsVip, isTrue);
       expect(vipSong(0).needsVip, isFalse, reason: '免费曲不标');
@@ -131,11 +131,7 @@ void main() {
               'url': 'http://m802.music.126.net/demo/trial.mp3',
               'br': 128012,
               'size': 500000,
-              'freeTrialInfo': {
-                'fragmentType': -1,
-                'start': 0,
-                'end': 30,
-              },
+              'freeTrialInfo': {'fragmentType': -1, 'start': 0, 'end': 30},
             },
           ],
         });
@@ -230,11 +226,7 @@ void main() {
         requested.add(int.parse(uri.queryParameters['br']!));
         return jsonResponse({
           'data': [
-            {
-              'id': 1,
-              'url': 'http://m800.music.126.net/a.mp3',
-              'size': 720813,
-            },
+            {'id': 1, 'url': 'http://m800.music.126.net/a.mp3', 'size': 720813},
           ],
         });
       });
@@ -286,10 +278,7 @@ void main() {
         return jsonResponse({
           'code': 200,
           'data': [
-            {
-              'id': 999999,
-              'url': 'http://m802.music.126.net/other.mp3',
-            },
+            {'id': 999999, 'url': 'http://m802.music.126.net/other.mp3'},
           ],
         });
       });
@@ -303,10 +292,7 @@ void main() {
         return jsonResponse({
           'code': 200,
           'data': [
-            {
-              'url': 'http://m802.music.126.net/no-id.mp3',
-              'size': 720813,
-            },
+            {'url': 'http://m802.music.126.net/no-id.mp3', 'size': 720813},
           ],
         });
       });
@@ -321,10 +307,7 @@ void main() {
         return jsonResponse({
           'code': 200,
           'data': [
-            {
-              'id': 'abc',
-              'url': 'http://m802.music.126.net/bad-id.mp3',
-            },
+            {'id': 'abc', 'url': 'http://m802.music.126.net/bad-id.mp3'},
           ],
         });
       });

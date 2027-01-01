@@ -39,9 +39,8 @@ class PlaybackRig {
 
 class ControllableAudioPlayer extends Fake implements AudioPlayer {
   final _playerState = StreamController<PlayerState>.broadcast(sync: true);
-  final _processingState = StreamController<ProcessingState>.broadcast(
-    sync: true,
-  );
+  // 与 just_audio 的派生状态流一样异步投递。曲终回调可以立即请求暂停。
+  final _processingState = StreamController<ProcessingState>.broadcast();
   final _playbackEvent = StreamController<PlaybackEvent>.broadcast(sync: true);
   final _position = StreamController<Duration>.broadcast(sync: true);
   final _buffered = StreamController<Duration>.broadcast(sync: true);
@@ -56,8 +55,12 @@ class ControllableAudioPlayer extends Fake implements AudioPlayer {
   double _speed = 1.0;
   int seekCount = 0;
   int playCallCount = 0;
+  final loadAttempts = <String>[];
   Duration? lastSeekTarget;
   String? loadedUrl;
+  Completer<void>? nextLoad;
+  Completer<void>? nextSeek;
+  int stopCallCount = 0;
   bool failNextSetUrl = false;
   bool failFirstPlayAttempt = false;
 
@@ -138,6 +141,10 @@ class ControllableAudioPlayer extends Fake implements AudioPlayer {
     bool preload = true,
     dynamic tag,
   }) async {
+    loadAttempts.add(url);
+    final gate = nextLoad;
+    nextLoad = null;
+    if (gate != null) await gate.future;
     if (failNextSetUrl) {
       failNextSetUrl = false;
       throw StateError('load failed');
@@ -172,6 +179,7 @@ class ControllableAudioPlayer extends Fake implements AudioPlayer {
 
   @override
   Future<void> stop() async {
+    stopCallCount++;
     _playing = false;
     _state = ProcessingState.idle;
     _emit();
@@ -181,6 +189,9 @@ class ControllableAudioPlayer extends Fake implements AudioPlayer {
   Future<void> seek(Duration? position, {int? index}) async {
     seekCount++;
     lastSeekTarget = position;
+    final gate = nextSeek;
+    nextSeek = null;
+    if (gate != null) await gate.future;
     _pos = position ?? Duration.zero;
     if (_state == ProcessingState.completed) {
       _state = ProcessingState.ready;
@@ -210,25 +221,33 @@ class StubSession extends Fake implements AudioSession {
   final interruptions = StreamController<AudioInterruptionEvent>.broadcast(
     sync: true,
   );
+  final noisy = StreamController<void>.broadcast();
+  final devicesChanged = StreamController<AudioDevicesChangedEvent>.broadcast();
+  Set<AudioDevice> devices = const {};
+
   @override
   Stream<AudioInterruptionEvent> get interruptionEventStream =>
       interruptions.stream;
   @override
-  Stream<void> get becomingNoisyEventStream => const Stream.empty();
+  Stream<void> get becomingNoisyEventStream => noisy.stream;
   @override
   Stream<Set<AudioDevice>> get devicesStream => const Stream.empty();
   @override
   Stream<AudioDevicesChangedEvent> get devicesChangedEventStream =>
-      const Stream.empty();
+      devicesChanged.stream;
   @override
   Future<void> configure(AudioSessionConfiguration configuration) async {}
   @override
   Future<Set<AudioDevice>> getDevices({
     bool includeInputs = true,
     bool includeOutputs = true,
-  }) async => {};
+  }) async => devices;
 
-  Future<void> close() => interruptions.close();
+  Future<void> close() async {
+    await interruptions.close();
+    await noisy.close();
+    await devicesChanged.close();
+  }
 }
 
 /// 等待微任务发起播放，再推进起播确认时间。超出窗口直接失败，避免挂起测试。

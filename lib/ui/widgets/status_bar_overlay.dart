@@ -33,13 +33,15 @@ class StatusBarOverlay extends StatelessWidget {
 
     // Android：该属性描述的是前景（图标/文字）的明暗。
     // 深色背景 → 白色前景；浅色背景 → 黑色前景。
-    final iconBrightness =
-        isDarkBackground ? Brightness.light : Brightness.dark;
+    final iconBrightness = isDarkBackground
+        ? Brightness.light
+        : Brightness.dark;
 
     // iOS：该属性描述的是状态栏背后【背景】的明暗，系统据此自动选取对比前景色。
     // 因此它必须与 iconBrightness 相反，否则 iOS 会画出与背景同色、完全看不见的文字。
-    final iosBarBrightness =
-        isDarkBackground ? Brightness.dark : Brightness.light;
+    final iosBarBrightness = isDarkBackground
+        ? Brightness.dark
+        : Brightness.light;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle(

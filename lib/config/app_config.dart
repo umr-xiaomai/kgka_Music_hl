@@ -73,6 +73,9 @@ class AppConfig {
         uri.host.isEmpty) {
       return '请输入以 http:// 或 https:// 开头的完整服务器地址';
     }
+    if (uri.userInfo.isNotEmpty) {
+      return 'API 地址不能包含用户名或密码';
+    }
     return null;
   }
 

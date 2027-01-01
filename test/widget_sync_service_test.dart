@@ -118,27 +118,33 @@ void main() {
       tempDirProvider: () async => tempDir,
     );
     try {
-      player.setSong(const Song(
-        id: 'song-a',
-        hash: 'hash-a',
-        title: '旧歌 A',
-        artist: '歌手',
-        coverUrl: 'content://media/external/audio/albumart/101',
-      ));
+      player.setSong(
+        const Song(
+          id: 'song-a',
+          hash: 'hash-a',
+          title: '旧歌 A',
+          artist: '歌手',
+          coverUrl: 'content://media/external/audio/albumart/101',
+        ),
+      );
       service.start();
       await firstArtStarted.future.timeout(const Duration(seconds: 2));
       expect(artCallCount, 1);
       expect(updates, isEmpty);
 
       // 封面仍在拉取时切到新歌 B。
-      player.setSong(const Song(
-        id: 'song-b',
-        hash: 'hash-b',
-        title: '新歌 B',
-        artist: '歌手',
-        coverUrl: 'content://media/external/audio/albumart/202',
-      ));
-      firstCoverCompleter.complete(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]));
+      player.setSong(
+        const Song(
+          id: 'song-b',
+          hash: 'hash-b',
+          title: '新歌 B',
+          artist: '歌手',
+          coverUrl: 'content://media/external/audio/albumart/202',
+        ),
+      );
+      firstCoverCompleter.complete(
+        Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+      );
       await updateDone.future.timeout(const Duration(seconds: 2));
 
       expect(updates, hasLength(1));
@@ -226,9 +232,7 @@ void main() {
     );
   }
 
-  testWidgets('Android 无桌面小部件时零同步、零封面拉取与零临时文件；添加后立即恢复，移除后再次休眠', (
-    tester,
-  ) async {
+  testWidgets('Android 无桌面小部件时零同步、零封面拉取与零临时文件；添加后立即恢复，移除后再次休眠', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     const widgetChannel = MethodChannel(WidgetSyncService.channelName);
     const localChannel = MethodChannel('kgka_music_hl/local_music');
@@ -268,25 +272,29 @@ void main() {
       tempDirProvider: () async => tempDir,
     );
     try {
-      player.setSong(const Song(
-        id: 'idle-a',
-        hash: 'hash-idle-a',
-        title: '歌曲 A',
-        artist: '歌手',
-        coverUrl: 'content://media/external/audio/albumart/301',
-      ));
+      player.setSong(
+        const Song(
+          id: 'idle-a',
+          hash: 'hash-idle-a',
+          title: '歌曲 A',
+          artist: '歌手',
+          coverUrl: 'content://media/external/audio/albumart/301',
+        ),
+      );
       service.start();
       await tester.pump();
       await tester.pump(const Duration(seconds: 30));
 
       // 无小部件期间，即使切歌和经过多个 15s 周期也绝不发 update 或取封面。
-      player.setSong(const Song(
-        id: 'idle-b',
-        hash: 'hash-idle-b',
-        title: '歌曲 B',
-        artist: '歌手',
-        coverUrl: 'content://media/external/audio/albumart/302',
-      ));
+      player.setSong(
+        const Song(
+          id: 'idle-b',
+          hash: 'hash-idle-b',
+          title: '歌曲 B',
+          artist: '歌手',
+          coverUrl: 'content://media/external/audio/albumart/302',
+        ),
+      );
       await tester.pump(const Duration(seconds: 20));
       expect(updateCalls, isEmpty);
       expect(artCalls, 0);
@@ -322,13 +330,15 @@ void main() {
         disableBytes,
         (_) {},
       );
-      player.setSong(const Song(
-        id: 'idle-c',
-        hash: 'hash-idle-c',
-        title: '歌曲 C',
-        artist: '歌手',
-        coverUrl: 'content://media/external/audio/albumart/303',
-      ));
+      player.setSong(
+        const Song(
+          id: 'idle-c',
+          hash: 'hash-idle-c',
+          title: '歌曲 C',
+          artist: '歌手',
+          coverUrl: 'content://media/external/audio/albumart/303',
+        ),
+      );
       await tester.pump(const Duration(seconds: 30));
       expect(updateCalls, hasLength(1));
       expect(artCalls, 1);

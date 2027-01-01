@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../core/json_codec_offload.dart';
 import 'comment_models.dart';
 
 /// 网易云评论数据源。
@@ -130,12 +130,14 @@ class NeteaseCommentService implements MusicCommentService {
       throw CommentException('请求失败（HTTP ${response.statusCode}）');
     }
 
-    final body = utf8.decode(response.bodyBytes, allowMalformed: true).trim();
-    if (body.isEmpty) {
+    if (JsonCodecOffload.isBlankUtf8(response.bodyBytes)) {
       throw CommentException('接口返回内容为空');
     }
     try {
-      final decoded = jsonDecode(body);
+      final decoded = await JsonCodecOffload.decodeUtf8Json(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
       if (decoded is Map<String, dynamic>) return decoded;
       if (decoded is Map) return decoded.cast<String, dynamic>();
       throw CommentException('接口返回格式异常');

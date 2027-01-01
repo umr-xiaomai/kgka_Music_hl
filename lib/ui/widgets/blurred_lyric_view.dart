@@ -965,7 +965,7 @@ class _BlurredLineImageCache {
     double viewWidth,
   ) {
     if (identical(_layout, layout) &&
-        identical(_style, style) &&
+        _stylesEquivalent(_style, style) &&
         _dprKey == dprKey &&
         _viewWidth == viewWidth) {
       return;

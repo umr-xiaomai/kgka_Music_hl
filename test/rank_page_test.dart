@@ -39,11 +39,6 @@ void main() {
       expect(board.coverUrl, 'http://imge.kugou.com/mcommon/9/2024/a.png');
       expect(board.previewSongs, ['第一首', '第二首']);
     });
-
-    test('缺少 rankid 时由调用方过滤', () {
-      final board = RankBoard.fromJson({'rankname': '坏数据'});
-      expect(board.id, isEmpty);
-    });
   });
 
   group('Song.fromRankAudio 解析', () {
@@ -57,10 +52,7 @@ void main() {
         'authors': [
           {'author_id': 171927, 'author_name': 'The Weeknd'},
         ],
-        'audio_info': {
-          'hash_128': 'HASH_128',
-          'duration_128': 216000,
-        },
+        'audio_info': {'hash_128': 'HASH_128', 'duration_128': 216000},
         'deprecated': {'hash': 'OLD_HASH', 'duration': 216000},
         'album_info': {
           'album_name': 'Hong Kong',

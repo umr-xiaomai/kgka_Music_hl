@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../design_tokens.dart';
 
 import '../../controllers/auth_controller.dart';
+import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
@@ -12,6 +13,7 @@ import 'artwork.dart';
 import 'settings_tiles.dart';
 import 'song_artwork.dart';
 import 'toast.dart';
+import 'playlist_feedback.dart';
 
 class SongSheetAction {
   const SongSheetAction({
@@ -20,6 +22,7 @@ class SongSheetAction {
     this.subtitle,
     this.danger = false,
     this.isGrid = false,
+    this.enabled = true,
     required this.onTap,
   });
 
@@ -28,7 +31,70 @@ class SongSheetAction {
   final String? subtitle;
   final bool danger;
   final bool isGrid;
+  final bool enabled;
   final FutureOr<void> Function() onTap;
+
+  Color _color(BuildContext context, Color normal) {
+    if (!enabled) return Theme.of(context).disabledColor;
+    return danger ? Theme.of(context).colorScheme.error : normal;
+  }
+}
+
+SongSheetAction buildSongDownloadAction({
+  required BuildContext context,
+  required Song song,
+  required DownloadController downloads,
+  required AudioQuality quality,
+}) {
+  final downloaded = downloads.isDownloaded(song);
+  return SongSheetAction(
+    icon: downloaded ? Icons.download_done_rounded : Icons.download_rounded,
+    title: downloaded ? '已下载' : '下载',
+    onTap: () => handleSongDownloadTap(
+      context: context,
+      song: song,
+      downloads: downloads,
+      quality: quality,
+    ),
+  );
+}
+
+Future<void> handleSongDownloadTap({
+  required BuildContext context,
+  required Song song,
+  required DownloadController downloads,
+  required AudioQuality quality,
+}) async {
+  if (!downloads.isDownloaded(song)) {
+    downloads.download(song, quality);
+    return;
+  }
+  final existing = downloads.entryFor(song);
+  final existingQualityLabel = existing?.quality.label;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('重新下载？'),
+      content: Text(
+        existingQualityLabel != null
+            ? '《${song.title}》已下载（当前音质：$existingQualityLabel）。确认后将以「${quality.label}」重新下载并替换原文件。'
+            : '《${song.title}》已下载。确认后将以「${quality.label}」重新下载并替换原文件。',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('重新下载'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) {
+    downloads.download(song, quality, force: true);
+  }
 }
 
 Future<void> showDesktopSongContextMenu({
@@ -81,28 +147,30 @@ Future<void> showDesktopSongContextMenu({
       for (final action in actions)
         PopupMenuItem<SongSheetAction>(
           value: action,
+          enabled: action.enabled,
           height: 38,
-          child: Row(
-            children: [
-              Icon(
-                action.icon,
-                size: 18,
-                color: action.danger
-                    ? colorScheme.error
-                    : colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  action.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: action.danger ? colorScheme.error : null,
+          child: Tooltip(
+            message: action.enabled ? '' : action.subtitle ?? '',
+            child: Row(
+              children: [
+                Icon(
+                  action.icon,
+                  size: 18,
+                  color: action._color(context, colorScheme.onSurfaceVariant),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    action.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: action.danger ? colorScheme.error : null,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
     ],
@@ -116,8 +184,10 @@ Future<void> showSongActionSheet({
   required BuildContext context,
   required Song song,
   required List<SongSheetAction> actions,
+  bool showShare = true,
 }) async {
-  final isLandscape = MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height;
+  final isLandscape =
+      MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height;
   // 左侧滑入弹窗是车机专属交互，普通横屏用标准底部弹窗。
   final isCarMode = isLandscape && ThemeController.instance.carModeEnabled;
 
@@ -152,10 +222,13 @@ Future<void> showSongActionSheet({
       },
       transitionBuilder: (context, animation, secondaryAnimation, child) {
         return SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(-1.0, 0.0),
-            end: Offset.zero,
-          ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+          position:
+              Tween<Offset>(
+                begin: const Offset(-1.0, 0.0),
+                end: Offset.zero,
+              ).animate(
+                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+              ),
           child: child,
         );
       },
@@ -214,23 +287,26 @@ Future<void> showSongActionSheet({
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        tooltip: '分享歌曲',
-                        style: IconButton.styleFrom(
-                          backgroundColor: colorScheme.surfaceContainer,
-                          foregroundColor: colorScheme.onSurfaceVariant,
+                      if (showShare) ...[
+                        const SizedBox(width: 8),
+                        IconButton(
+                          tooltip: '分享歌曲',
+                          style: IconButton.styleFrom(
+                            backgroundColor: colorScheme.surfaceContainer,
+                            foregroundColor: colorScheme.onSurfaceVariant,
+                          ),
+                          icon: const Icon(Icons.share_outlined, size: 20),
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            final shareText =
+                                '🎵 推荐歌曲：《${song.title}》 - ${song.artist}'
+                                '${song.albumName != null && song.albumName!.isNotEmpty ? '（专辑：${song.albumName}）' : ''}\n'
+                                '来自 KA Music';
+                            Clipboard.setData(ClipboardData(text: shareText));
+                            Toast.success('已复制歌曲分享信息到剪贴板');
+                          },
                         ),
-                        icon: const Icon(Icons.share_outlined, size: 20),
-                        onPressed: () {
-                          Navigator.of(sheetContext).pop();
-                          final shareText = '🎵 推荐歌曲：《${song.title}》 - ${song.artist}'
-                              '${song.albumName != null && song.albumName!.isNotEmpty ? '（专辑：${song.albumName}）' : ''}\n'
-                              '来自 KA Music';
-                          Clipboard.setData(ClipboardData(text: shareText));
-                          Toast.success('已复制歌曲分享信息到剪贴板');
-                        },
-                      ),
+                      ],
                     ],
                   ),
                   // 网格操作：每项一张 neutral 卡片，图标与列表操作共用 SettingsIcon 样式。
@@ -262,23 +338,29 @@ Future<void> showSongActionSheet({
                     const SizedBox(height: 16),
                     SettingsCard(
                       children: [
-                        for (var index = 0;
-                            index < listActions.length;
-                            index++) ...[
+                        for (
+                          var index = 0;
+                          index < listActions.length;
+                          index++
+                        ) ...[
                           if (index > 0) const SettingsDivider(),
                           SettingsTile(
                             icon: listActions[index].icon,
-                            iconColor: listActions[index].danger
-                                ? colorScheme.error
-                                : null,
-                            titleColor: listActions[index].danger
-                                ? colorScheme.error
-                                : null,
+                            iconColor: listActions[index]._color(
+                              sheetContext,
+                              colorScheme.primary,
+                            ),
+                            titleColor: listActions[index]._color(
+                              sheetContext,
+                              colorScheme.onSurface,
+                            ),
                             title: listActions[index].title,
                             subtitle: listActions[index].subtitle,
-                            onTap: () => Navigator.of(
-                              sheetContext,
-                            ).pop(listActions[index]),
+                            onTap: listActions[index].enabled
+                                ? () => Navigator.of(
+                                    sheetContext,
+                                  ).pop(listActions[index])
+                                : null,
                           ),
                         ],
                       ],
@@ -306,15 +388,15 @@ class _GridItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final iconColor = action.danger ? colorScheme.error : colorScheme.primary;
-    final textColor = action.danger ? colorScheme.error : colorScheme.onSurface;
+    final iconColor = action._color(context, colorScheme.primary);
+    final textColor = action._color(context, colorScheme.onSurface);
 
     return Material(
       color: colorScheme.surfaceContainer,
       borderRadius: BorderRadius.circular(AppRadius.lg),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => Navigator.of(context).pop(action),
+        onTap: action.enabled ? () => Navigator.of(context).pop(action) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
           child: Column(
@@ -360,12 +442,11 @@ Future<void> showAddToPlaylistSheet({
 }) async {
   if (song.source != SongSource.kugou) {
     Toast.info(
-      song.source == SongSource.local
-          ? '本地歌曲暂不支持添加到歌单'
-          : '其他平台歌曲暂不支持添加到歌单',
+      song.source == SongSource.local ? '本地歌曲暂不支持添加到歌单' : '其他平台歌曲暂不支持添加到歌单',
     );
     return;
   }
+  final account = auth.accountGeneration;
   final playlists = auth.createdPlaylists
       .where((playlist) => playlist.listId?.isNotEmpty == true)
       .toList();
@@ -436,16 +517,16 @@ Future<void> showAddToPlaylistSheet({
     },
   );
 
-  if (picked == null || !context.mounted) return;
+  if (picked == null || !context.mounted || account != auth.accountGeneration) {
+    return;
+  }
 
   try {
-    await auth.addSongToPlaylist(picked, song);
-    if (auth.errorMessage != null) {
-      Toast.error(auth.errorMessage!);
-      return;
-    }
-    Toast.success('已添加到 ${picked.title}');
+    final result = await auth.addSongToPlaylist(picked, song);
+    if (!context.mounted || account != auth.accountGeneration) return;
+    showPlaylistWriteFeedback(result, '已添加到 ${picked.title}');
   } catch (error) {
+    if (!context.mounted || account != auth.accountGeneration) return;
     Toast.error('添加失败：$error');
   }
 }
@@ -489,7 +570,8 @@ Widget _buildCarActionDialogContent(
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded),
                 style: IconButton.styleFrom(
-                  backgroundColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                  backgroundColor: colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.5),
                 ),
               ),
               const SizedBox(width: 12),
@@ -551,14 +633,14 @@ class _CarGridActionItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final color = action.danger ? colorScheme.error : colorScheme.onSurface;
+    final color = action._color(context, colorScheme.onSurface);
 
     return Material(
       color: colorScheme.surfaceContainer,
       borderRadius: BorderRadius.circular(AppRadius.lg),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => Navigator.of(context).pop(action),
+        onTap: action.enabled ? () => Navigator.of(context).pop(action) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
           child: Column(

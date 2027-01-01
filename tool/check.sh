@@ -11,6 +11,8 @@ for target in "$@"; do
   esac
 done
 flutter --no-version-check pub get --enforce-lockfile
+dart format --output=none --set-exit-if-changed lib test tool
+dart run tool/check_version.dart
 flutter --no-version-check analyze --no-pub --no-fatal-infos
 bash tool/test.sh all
 if [[ "$(uname -s)" == Darwin ]]; then

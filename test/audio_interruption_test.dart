@@ -20,6 +20,8 @@ import 'package:kgka_music_hl/services/playback_guard.dart';
 import 'package:kgka_music_hl/ui/pages/home_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/playback.dart';
+
 class _Session extends Fake implements AudioSession {
   final interruptions = StreamController<AudioInterruptionEvent>.broadcast();
   final noisy = StreamController<void>.broadcast();
@@ -244,12 +246,15 @@ class _Player extends Fake implements AudioPlayer {
 /// 返回合法 `https://` 地址，确保走 `MusicAudioHandler._setSource` 的 `setUrl` 分支，
 /// 避免 Windows 上 `AudioSource.file('test://...')` 因冒号抛非法路径异常。
 class _RealTransportApi extends _Api {
+  Completer<void>? pendingUrl;
+
   @override
   Future<NeteaseSongUrlResult> neteaseSongUrlDetailed(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
   }) async {
     neteaseQualities.add(quality);
+    await pendingUrl?.future;
     return NeteaseSongUrlResult.success(
       PlayUrl(url: 'https://example.test/${song.hash}.mp3', hash: song.hash),
     );
@@ -355,16 +360,20 @@ class _Handler extends Fake implements MusicAudioHandler {
 
   @override
   Song? loadedSong;
+  @override
+  Song? publishedSong;
 
   @override
   Future<void> loadSong({
     required Song song,
     required String url,
-    required List<Song> queueSongs,
-    required int queueIndex,
+    List<Song> queueSongs = const [],
+    int queueIndex = 0,
+    MediaQueueResolver? queueOnLoaded,
   }) async {
     await sourceLoad?.future;
     loadedSong = song;
+    if (queueOnLoaded == null || queueOnLoaded() != null) publishedSong = song;
     audioPlayer.setProcessingState(ProcessingState.ready);
   }
 
@@ -399,7 +408,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     required List<Song> queueSongs,
     required int queueIndex,
     Song? currentSong,
-  }) async {}
+  }) async {
+    if (currentSong != null) publishedSong = currentSong;
+  }
 
   @override
   void detachTransportControls() {}
@@ -412,6 +423,9 @@ class _Handler extends Fake implements MusicAudioHandler {
     String? romanizationText,
     String? fullLyricLrc,
   }) {}
+  @override
+  void cancelPendingPlay() {}
+
   @override
   Future<void> pause({bool userInitiated = true}) async {
     pauseCalls++;
@@ -441,14 +455,15 @@ class _Handler extends Fake implements MusicAudioHandler {
 
   /// controller 内部起播：过闸门、计数，但不触发 transport 回调。
   @override
-  Future<void> playInternal(PlayOrigin origin) async {
+  Future<bool> playInternal(PlayOrigin origin) async {
     final decision = gate?.call(origin);
     if (decision != null && decision != PlayDecision.allow) {
-      return;
+      return false;
     }
     automaticPlays++;
     audioPlayer.setPlaying(true);
     await pendingPlay?.future;
+    return audioPlayer.playing;
   }
 
   @override
@@ -478,6 +493,8 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
   @override
   bool get canStartAutomatically => true;
   @override
+  bool get isRecognitionActive => false;
+  @override
   bool get isPlaying => false;
   @override
   bool get isPersonalFmActive => false;
@@ -498,6 +515,7 @@ class _HomePlayer extends ChangeNotifier implements PlayerController {
     QueueOrigin? origin,
     bool userInitiated = true,
     PlayOrigin? playOrigin,
+    bool Function()? isStillValid,
   }) async {
     requestedSong = song;
     requestedQueue = queue;
@@ -612,6 +630,45 @@ const localB = Song(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final command in ['播放', '下一首']) {
+    testWidgets('仅通话蓝牙冷启动取链时系统$command不能开启外放', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final api = _RealTransportApi();
+      final rig = PlaybackRig(api);
+      rig.session.devices = {
+        AudioDevice(
+          id: 'sco',
+          name: 'HFP',
+          isInput: true,
+          isOutput: true,
+          // ignore: experimental_member_use
+          type: AudioDeviceType.bluetoothSco,
+        ),
+      };
+      try {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        rig.player.restoreFromServerQueue([localA, localB]);
+        final url = api.pendingUrl = Completer<void>();
+        final preparing = rig.player.prepareRestoredSong(autoPlay: true);
+        await tester.pump();
+        expect(api.neteaseQualities, hasLength(1));
+        expect(rig.audio.playing, isFalse);
+        final request = command == '播放'
+            ? rig.handler.play()
+            : rig.handler.skipToNext();
+        await tester.pump();
+        url.complete();
+        await advancePlayback(tester, Future.wait([request, preparing]));
+        expect(rig.audio.playCallCount, 0);
+        expect(rig.audio.playing, isFalse);
+        expect(rig.handler.loadedSong, same(localA));
+        expect(rig.player.currentSong, same(localA));
+      } finally {
+        await rig.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
   group('音频中断', _otherCases);
   group('焦点恢复', () => _timedCases(TargetPlatform.windows));
   group('路由恢复', () => _timedCases(TargetPlatform.android));
@@ -995,6 +1052,60 @@ void _timedCases(TargetPlatform platform) {
       expect(handler.audioPlayer.playing, isTrue);
       expect(handler.automaticPlays, 1);
     });
+
+    for (final (first, resume, connect, unplug) in const [
+      (PauseCause.user, false, false, false),
+      (PauseCause.user, true, false, false),
+      (PauseCause.disconnect, false, true, false),
+      (PauseCause.disconnect, true, true, true),
+    ]) {
+      final order = first == PauseCause.user ? 'pause→noisy' : 'noisy→pause';
+      timedTest('$order 重连第 299ms 恢复=$resume、自播=$connect、再拔出=$unplug', (
+        tester,
+      ) async {
+        session.currentDevices = {
+          AudioDevice(
+            id: 'wired',
+            name: '有线耳机',
+            isInput: false,
+            isOutput: true,
+            // ignore: experimental_member_use
+            type: AudioDeviceType.wiredHeadphones,
+          ),
+        };
+        await tester.pump();
+        handler.audioPlayer.setPlaying(true);
+        await player.setAutoPlayOnDeviceConnected(true);
+
+        // 系统补发的 pause 可能在 noisy 前或后，媒体键均不得在扬声器上起播。
+        if (first == PauseCause.user) await handler.pause();
+        session.currentDevices = {};
+        session.noisy.add(null);
+        await tester.pump();
+        if (first == PauseCause.disconnect) await handler.pause();
+        await handler.play();
+        expect(handler.audioPlayer.playing, isFalse);
+        expect(handler.automaticPlays, 0);
+        expect(await PlayerController.isPausedByDisconnect(), isTrue);
+
+        session.addBluetoothMediaDevice();
+        await tester.pump(const Duration(milliseconds: 250)); // 路由确认
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(handler.automaticPlays, 0);
+        expect(await PlayerController.isPausedByDisconnect(), isTrue);
+        await player.setAutoResumeAfterInterruption(resume);
+        await player.setAutoPlayOnDeviceConnected(connect);
+        if (unplug) {
+          session.currentDevices = {};
+          session.noisy.add(null);
+        }
+        await tester.pump(const Duration(milliseconds: 1));
+        final shouldPlay = !unplug && (resume || connect);
+        expect(handler.audioPlayer.playing, shouldPlay);
+        expect(handler.automaticPlays, shouldPlay ? 1 : 0);
+        expect(await PlayerController.isPausedByDisconnect(), !shouldPlay);
+      });
+    }
 
     // 重建会话前停掉旧监听，保留上一次的偏好和断连标记。
     Future<void> restartWithSavedSettings({bool bluetooth = false}) async {
@@ -1389,9 +1500,7 @@ void _timedCases(TargetPlatform platform) {
       expect(handler.audioPlayer.playing, isTrue);
     });
 
-    timedTest('仅通话蓝牙（手表/车机 HFP）常驻连接时，手动起播后曲终应正常切下一首，但连接本身不自播', (
-      tester,
-    ) async {
+    timedTest('仅通话蓝牙（手表/车机 HFP）常驻连接时，手动起播后曲终应正常切下一首，但连接本身不自播', (tester) async {
       await tester.pump();
       player.autoPlayOnDeviceConnected = true;
       session.addScoOnlyDevice();
@@ -1488,9 +1597,7 @@ void _timedCases(TargetPlatform platform) {
       expect(handler.audioPlayer.playing, isTrue);
     });
 
-    timedTest('无 BUS 的定制车机（仅通话蓝牙共存）播放中方控连按切歌生效，暂停后空闲态仍防外放', (
-      tester,
-    ) async {
+    timedTest('无 BUS 的定制车机（仅通话蓝牙共存）播放中方控连按切歌生效，暂停后空闲态仍防外放', (tester) async {
       session.addScoOnlyDevice();
       await tester.pump(const Duration(milliseconds: 350));
 
@@ -1588,10 +1695,7 @@ void _timedCases(TargetPlatform platform) {
         handler.audioPlayer.emitPosition(const Duration(milliseconds: 179600));
         handler.audioPlayer.emitPosition(const Duration(milliseconds: 179800));
         await tester.pump();
-        expect(
-          gateLogs.where((l) => l.contains('trackTransition')).length,
-          1,
-        );
+        expect(gateLogs.where((l) => l.contains('trackTransition')).length, 1);
       } finally {
         debugPrint = originalDebugPrint;
       }
@@ -1784,9 +1888,7 @@ void _otherCases() {
     expect(engine.playing, isTrue);
   });
 
-  testWidgets('睡眠定时播完当曲暂停停在 completed 后，系统媒体键播放应从曲首重播且之后可正常切歌', (
-    tester,
-  ) async {
+  testWidgets('睡眠定时播完当曲暂停停在 completed 后，系统媒体键播放应从曲首重播且之后可正常切歌', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     SharedPreferences.setMockInitialValues({});
     final engine = _RealTransportPlayer();

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kgka_music_hl/controllers/download_controller.dart';
@@ -33,10 +34,7 @@ class _QualityApi extends MusicApi {
     final response = responses[quality];
     if (response is Exception) throw response;
     if (response is PlayUrl) return response;
-    return PlayUrl(
-      url: response is String ? response : '',
-      hash: song.hash,
-    );
+    return PlayUrl(url: response is String ? response : '', hash: song.hash);
   }
 
   @override
@@ -82,6 +80,7 @@ class _FixtureService extends DownloadService {
     required Song song,
     String? lyricsText,
     bool saveLyricsFile = false,
+    Uint8List? coverBytes,
   }) async {
     final source = sourcePath ?? filePath;
     if (source != filePath) {
@@ -164,7 +163,9 @@ void main() {
       );
       api.responses[AudioQuality.high] = '';
       await controller.download(song, AudioQuality.lossless);
-      final tier = (kbps ?? 0) > 128 ? AudioQuality.high : AudioQuality.standard;
+      final tier = (kbps ?? 0) > 128
+          ? AudioQuality.high
+          : AudioQuality.standard;
       expect(service.transferred, [tier]);
       expect(controller.entryFor(song)?.quality, tier);
       expect(controller.entryFor(song)?.status, DownloadStatus.downloaded);
