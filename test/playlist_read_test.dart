@@ -124,6 +124,8 @@ void main() {
         case 'GET /playlist/track/all':
           expect(request.uri.queryParameters['id'], 'global');
           response = pageResponse?.call(request.uri) ?? tracks;
+        case 'GET /register/dev':
+          response = true;
         case 'GET /user/detail':
         case 'GET /user/vip/detail':
           response = _ok({});

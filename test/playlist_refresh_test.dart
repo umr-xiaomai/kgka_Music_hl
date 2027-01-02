@@ -114,6 +114,7 @@ void main() {
       _tracks: _rows([_song]),
       'POST /login/token': {'userid': '7', 'token': 'renewed'},
       'POST /login/logout': {'status': 1},
+      'GET /register/dev': true,
       'GET /user/detail': {'nickname': '隔离账号'},
       'GET /user/vip/detail': {},
       for (final path in ['create', 'add', 'tracks/add', 'tracks/del'])

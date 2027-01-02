@@ -51,9 +51,73 @@ class MusicApi {
     );
   }
 
+  /// 酷狗风控要求完成安全验证（滑块/验证码等）时返回的业务错误码。
+  static const int verificationRequiredErrorCode = 20028;
+
   final ApiClient _client;
   final _userId = ValueNotifier<String?>(null);
   final Map<String, Future<Song?>> _inflightSongDetails = {};
+  final Set<String> _registeredDeviceSessions = {};
+  final Map<String, Future<bool>> _inflightDeviceRegistrations = {};
+
+  /// 从异常（尤其是后端以 HTTP 400 透传的酷狗 JSON）中提取业务错误码。
+  static int? extractErrorCode(Object? error) {
+    final json = _decodeApiErrorJson(error);
+    if (json == null) return null;
+    final direct =
+        asInt(json['error_code']) ??
+        asInt(json['errcode']) ??
+        asInt(json['errorCode']);
+    if (direct != null) return direct;
+    final data = json['data'];
+    if (data is Map) {
+      final inner = asMap(data);
+      return asInt(inner['error_code']) ??
+          asInt(inner['errcode']) ??
+          asInt(inner['errorCode']);
+    }
+    return null;
+  }
+
+  /// 从异常 JSON 中提取非空的业务错误文案。
+  static String? extractErrorMessage(Object? error) {
+    final json = _decodeApiErrorJson(error);
+    if (json == null) return null;
+    String? pick(Map<String, dynamic> map) {
+      for (final key in const [
+        'error_msg',
+        'errmsg',
+        'error',
+        'message',
+        'msg',
+      ]) {
+        final value = asString(map[key])?.trim();
+        if (value != null && value.isNotEmpty) return value;
+      }
+      return null;
+    }
+
+    final direct = pick(json);
+    if (direct != null) return direct;
+    final data = json['data'];
+    return data is Map ? pick(asMap(data)) : null;
+  }
+
+  /// 判断异常是否属于酷狗 `20028` 安全验证拦截。
+  static bool isVerificationRequiredError(Object? error) =>
+      extractErrorCode(error) == verificationRequiredErrorCode;
+
+  static Map<String, dynamic>? _decodeApiErrorJson(Object? error) {
+    if (error is! ApiException) return null;
+    final raw = error.message.trim();
+    if (!raw.startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? asMap(decoded) : null;
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// 只在账号归属变化时通知。凭证续期不会切断同账号的听歌计时。
   ValueListenable<String?> get userId => _userId;
@@ -63,6 +127,8 @@ class MusicApi {
 
   void setSession(LoginSession? session, {bool isRenewal = false}) {
     if (session == null) {
+      _registeredDeviceSessions.clear();
+      _inflightDeviceRegistrations.clear();
       _client.clearSession();
       _userId.value = null;
       return;
@@ -75,6 +141,8 @@ class MusicApi {
         _client.sessionId = sid;
       }
     } else {
+      _registeredDeviceSessions.clear();
+      _inflightDeviceRegistrations.clear();
       _client.replaceSession(
         token: session.token,
         t1: session.t1,
@@ -85,6 +153,78 @@ class MusicApi {
     _userId.value = session.isValid && id != null && id.isNotEmpty && id != '0'
         ? id
         : null;
+  }
+
+  String? get _deviceRegistrationKey {
+    final sid = _client.sessionId?.trim();
+    final tok = _client.token?.trim();
+    final identity = (sid != null && sid.isNotEmpty)
+        ? sid
+        : (tok != null && tok.isNotEmpty ? tok : null);
+    if (identity == null) return null;
+    return '${AppConfig.effectiveBaseUrl}|$identity';
+  }
+
+  static bool _isDeviceRegisteredResponse(Object? raw) {
+    if (raw is bool) return raw;
+    if (raw is String) return raw.trim().toLowerCase() == 'true';
+    if (raw is Map) {
+      final map = asMap(raw);
+      final data = map['data'];
+      if (data is bool) return data;
+      final status = asInt(map['status']);
+      final errorCode = asInt(map['error_code']) ?? asInt(map['errcode']);
+      if (status == 1 && (errorCode == null || errorCode == 0)) return true;
+    }
+    return false;
+  }
+
+  /// 初始化当前会话的酷狗设备标识（`GET /register/dev`）。
+  Future<bool> registerDevice() async {
+    final raw = await _client.get('/register/dev');
+    return _isDeviceRegisteredResponse(raw);
+  }
+
+  /// 确保当前活跃会话已完成设备标识注册，避免长期以占位 `dfid="-"` 触发风控。
+  ///
+  /// 同一会话在进程内成功后不再重复请求；失败返回 `false` 供后续重试，
+  /// 且在途切号后不会污染新会话缓存。
+  Future<bool> ensureDeviceRegistered() {
+    final key = _deviceRegistrationKey;
+    if (key == null) return Future<bool>.value(false);
+    if (_registeredDeviceSessions.contains(key)) {
+      return Future<bool>.value(true);
+    }
+    final existing = _inflightDeviceRegistrations[key];
+    if (existing != null) return existing;
+
+    final generation = _client.sessionGeneration;
+    late final Future<bool> future;
+    future = () async {
+      try {
+        final ok = await registerDevice();
+        if (ok && generation == _client.sessionGeneration) {
+          _registeredDeviceSessions.add(key);
+          final latestKey = _deviceRegistrationKey;
+          if (latestKey != null) {
+            _registeredDeviceSessions.add(latestKey);
+          }
+          return true;
+        }
+        return false;
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint('[KA Music][device] registerDevice failed: $error');
+        }
+        return false;
+      } finally {
+        if (identical(_inflightDeviceRegistrations[key], future)) {
+          _inflightDeviceRegistrations.remove(key);
+        }
+      }
+    }();
+    _inflightDeviceRegistrations[key] = future;
+    return future;
   }
 
   Future<void> sendLoginCode(String mobile) async {
@@ -1679,7 +1819,8 @@ class MusicApi {
             'free_part': false,
           }),
         );
-        if (asInt(json['errcode'] ?? json['error_code']) == 20028) {
+        if (asInt(json['errcode'] ?? json['error_code']) ==
+            verificationRequiredErrorCode) {
           throw ApiException('酷狗要求验证，请完成验证后重试');
         }
         final result = PlayUrl.fromJson(json);

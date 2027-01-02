@@ -131,6 +131,7 @@ void main() {
           body = {'status': 1};
         case '/playlist/similar':
         case '/login/logout':
+        case '/register/dev':
         case '/user/detail':
         case '/user/vip/detail':
         case '/lyric':
